@@ -1,186 +1,210 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import NavIcon from '../../components/layout/NavIcon';
 import { api } from '../../api/client';
 import { useToast } from '../../components/ui/Toast';
 import Button from '../../components/ui/Button';
 import FormField from '../../components/ui/FormField';
 import Spinner from '../../components/ui/Spinner';
-import Stepper from '../../components/ui/Stepper';
-import ProductSearchBar from '../../components/ui/ProductSearchBar';
 import { getCachedProducts } from '../../offline/catalogue.js';
 import { logDeliveryLocalFirst } from '../../offline/deliveries.js';
+import { loadArticleMatches, matchFor } from '../../offline/articleMatches.js';
+import { paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
+import { formatPeso } from '../../utils/money';
+import ArticleMatchModal from './ArticleMatchModal';
+import SivTotals from './SivTotals';
+import {
+  CANCEL_REASONS, deliveryToSiv, emptyEmptiesLine, emptyLine, filledLines, formToPayload,
+  formTotals, stockedCases, sivToFormState, unmatchedLines, validateSivForm,
+} from './sivForm.js';
 
-const INPUT = `w-full h-12 px-4 border border-slate-300 rounded-lg text-base text-slate-900
+const INPUT = `w-full h-12 px-3 border border-slate-300 rounded-lg text-base text-slate-900 bg-white
                focus:outline-none focus:ring-2 focus:ring-blue-600`;
+const INPUT_ERR = 'border-red-500';
+const SECTION_TITLE = 'text-sm font-bold text-slate-600 uppercase tracking-widest';
 
-const today = () => new Date().toISOString().slice(0, 10);
+const peso = (cents) => formatPeso(cents / 100);
+const centsOf = (v) => { try { return toCentavos(v) ?? 0; } catch { return 0; } };
 
-// Local YYYY-MM-DD (matches the date the detail panel displays, regardless of tz).
-const toDateInput = (iso) => new Date(iso).toLocaleDateString('en-CA');
+// Apply remembered matches to the lines: a line takes the product its article number is
+// matched to, unless the operator answered or changed it on this SIV.
+function applyMatches(lines, matches) {
+  return lines.map((l) => {
+    const key = paperNumberKey(l.article_no);
+    if (!key) return l;
+    if (l.match_source && l._matchKey === key) return l;
+    const m = matchFor(matches, l.article_no);
+    if (m) return { ...l, product_id: String(m.product_id), match_source: '', _matchKey: key };
+    // A typed article number that changed away from the one answered for: ask again.
+    if (l._matchKey && l._matchKey !== key) return { ...l, product_id: '', match_source: '', _matchKey: undefined };
+    return l;
+  });
+}
 
-// Map a saved delivery item (from the API) back into editable form state.
-const itemFromRow = (row) => ({
-  _key:              row.id ?? Math.random(),
-  product_id:        String(row.product_id),
-  product_name:      row.product_name || '',
-  sku:               row.sku || '',
-  quantity_received: String(Number(row.quantity_received)),
-  unit_cost:         row.unit_cost != null ? String(Number(row.unit_cost)) : '',
-  notes:             row.notes || '',
-});
-
-export default function DeliveryFormModal({ onClose, onSaved, delivery = null }) {
+/**
+ * Enter one SIV, or correct one already entered.
+ *
+ * @param {object}  [delivery]  a saved entry to correct (GET /incoming/:id)
+ * @param {object}  [prefill]   a plain SIV object to start from — see sivForm.js; the one
+ *                              place a later photo reading fills this form
+ * @param {(key:string)=>object|null} [findDuplicate]  live SIV already holding a Delivery No
+ */
+export default function DeliveryFormModal({ onClose, onSaved, delivery = null, prefill = null, findDuplicate }) {
   const { addToast } = useToast();
   const isEdit = !!delivery;
+  // An entry made before SIV entry has no Delivery No and can be corrected without one.
+  const deliveryNoRequired = !isEdit || Boolean(delivery.delivery_no);
 
-  const [products, setProducts]     = useState([]);
-  const [loading, setLoading]       = useState(true);
-  const [saving, setSaving]         = useState(false);
-
-  const [supplierName, setSupplierName] = useState(delivery?.supplier_name ?? '');
-  const [receivedAt, setReceivedAt]     = useState(delivery ? toDateInput(delivery.received_at) : today());
-  const [notes, setNotes]               = useState(delivery?.notes ?? '');
-  const [items, setItems]               = useState(
-    delivery?.items?.length ? delivery.items.map(itemFromRow) : []
-  );
-  // _key of a line to briefly highlight after add / qty bump.
-  const [flashKey, setFlashKey]         = useState(null);
-  const flashTimer                      = useRef(null);
-  const [errors, setErrors]             = useState({});
+  const [products, setProducts] = useState([]);
+  const [matches, setMatches]   = useState(new Map());
+  const [loading, setLoading]   = useState(true);
+  const [saving, setSaving]     = useState(false);
+  const [form, setForm]         = useState(() => sivToFormState(
+    isEdit ? deliveryToSiv(delivery) : (prefill || {})
+  ));
+  const [errors, setErrors]     = useState({});
+  const [question, setQuestion] = useState(null); // { mode: 'confirm'|'change', questions }
 
   // ADR 0015 §8 — the product picker falls back to the catalogue this device already
-  // holds (Slice 3.2's sync populates it), so a truck can be unloaded and logged with
-  // no line at all. It used to fail here with "Failed to load products" and leave the
-  // modal permanently empty.
+  // holds, and the matches to the copy it read last, so a truck can be entered blind.
   useEffect(() => {
-    api.get('/products')
-      .then((prods) => setProducts(prods.filter((p) => p.is_active)))
-      .catch(async () => {
-        const cached = await getCachedProducts();
-        if (cached.length === 0) {
-          addToast('Offline and this device has no product list yet — connect once to set it up.', 'error');
-          return;
-        }
-        setProducts(cached);
+    Promise.all([
+      api.get('/products')
+        .then((prods) => prods.filter((p) => p.is_active))
+        .catch(async () => {
+          const cached = await getCachedProducts();
+          if (cached.length === 0) {
+            addToast('Offline and this device has no product list yet — connect once to set it up.', 'error');
+          }
+          return cached;
+        }),
+      loadArticleMatches(),
+    ])
+      .then(([prods, held]) => {
+        setProducts(prods);
+        setMatches(held);
+        setForm((f) => ({ ...f, lines: applyMatches(f.lines, held) }));
       })
       .finally(() => setLoading(false));
   }, []); // eslint-disable-line
 
-  const flash = (key) => {
-    setFlashKey(key);
-    if (flashTimer.current) clearTimeout(flashTimer.current);
-    flashTimer.current = setTimeout(() => setFlashKey(null), 1000);
-  };
+  const productById = useMemo(() => new Map(products.map((p) => [String(p.id), p])), [products]);
+  const totals = formTotals(form);
+  const lineErrors = errors.lineErrors || {};
 
-  const removeItem = (key) => setItems((prev) => prev.filter((i) => i._key !== key));
+  const setField = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
+  const updateLine = (key, field, value) => setForm((f) => {
+    const lines = f.lines.map((l) => (l._key === key ? { ...l, [field]: value } : l));
+    return { ...f, lines: field === 'article_no' ? applyMatches(lines, matches) : lines };
+  });
+  const addLine = () => setForm((f) => ({ ...f, lines: [...f.lines, emptyLine()] }));
+  const removeLine = (key) => setForm((f) => {
+    const lines = f.lines.filter((l) => l._key !== key);
+    return { ...f, lines: lines.length ? lines : [emptyLine()] };
+  });
 
-  const updateItem = (key, field, value) =>
-    setItems((prev) => prev.map((i) => i._key === key ? { ...i, [field]: value } : i));
+  const updateEmpties = (key, field, value) => setForm((f) => ({
+    ...f,
+    empties: f.empties.map((e) => (e._key === key ? { ...e, [field]: value } : e)),
+  }));
+  const addEmpties = () => setForm((f) => ({ ...f, empties: [...f.empties, emptyEmptiesLine()] }));
+  const removeEmpties = (key) => setForm((f) => ({ ...f, empties: f.empties.filter((e) => e._key !== key) }));
 
-  // Tap a product to prepend a line; re-tap bumps its quantity by one case.
-  const addProduct = (product) => {
-    const item = {
-      _key:              Math.random(),
-      product_id:        String(product.id),
-      product_name:      product.name,
-      sku:               product.sku || '',
-      quantity_received: '1',
-      unit_cost:         '',
-      notes:             '',
+  // Answers from the match question go onto every line with that article number.
+  const applyAnswers = (answers, source) => {
+    const next = {
+      ...form,
+      lines: form.lines.map((l) => {
+        const key = paperNumberKey(l.article_no) || l._key;
+        return answers[key]
+          ? { ...l, product_id: String(answers[key]), match_source: source, _matchKey: paperNumberKey(l.article_no) }
+          : l;
+      }),
     };
-    setItems((prev) => [item, ...prev]);
-    flash(item._key);
+    setForm(next);
+    return next;
   };
 
-  // The + on the search-bar row (tap or hold) adds half a case. Functional update so press-and-
-  // hold repeats step correctly off the latest quantity.
-  const bumpProduct = (product) => {
-    setItems((prev) => prev.map((i) =>
-      i.product_id === String(product.id)
-        ? { ...i, quantity_received: String(Math.round(((Number(i.quantity_received) || 0) + 0.5) * 10) / 10) }
-        : i
-    ));
-  };
-
-  // The − drops half a case; the line is removed once it reaches 0 (never negative).
-  const subProduct = (product) => {
-    setItems((prev) => {
-      const i = prev.find((x) => x.product_id === String(product.id));
-      if (!i) return prev;
-      const next = Math.round(((Number(i.quantity_received) || 0) - 0.5) * 10) / 10;
-      return next <= 0
-        ? prev.filter((x) => x._key !== i._key)
-        : prev.map((x) => (x._key === i._key ? { ...x, quantity_received: String(next) } : x));
+  const askChange = (line) => {
+    const key = paperNumberKey(line.article_no) || line._key;
+    setQuestion({
+      mode: 'change',
+      questions: [{ key, article_no: line.article_no || '—', description: line.description, product_id: line.product_id }],
     });
   };
 
-  const validate = () => {
-    const e = {};
-    if (!supplierName.trim()) e.supplierName = 'Supplier name is required.';
-    if (!receivedAt) e.receivedAt = 'Date received is required.';
-    if (items.length === 0) e.items = 'Add at least one product.';
-    if (items.some((i) => !Number(i.quantity_received) || Number(i.quantity_received) <= 0))
-      e.items = 'All quantities must be greater than 0.';
-    return e;
-  };
-
-  const handleSubmit = async () => {
-    const errs = validate();
-    if (Object.keys(errs).length) { setErrors(errs); return; }
-
+  const save = async (state) => {
     setSaving(true);
-    const payload = {
-      supplier_name: supplierName.trim(),
-      notes:         notes.trim() || null,
-      received_at:   receivedAt,
-      items: items.map((i) => ({
-        product_id:        Number(i.product_id),
-        quantity_received: Number(i.quantity_received),
-        unit_cost:         i.unit_cost !== '' ? Number(i.unit_cost) : null,
-        notes:             i.notes.trim() || null,
-      })),
-    };
+    const payload = formToPayload(state);
     try {
       if (isEdit) {
-        // §8 keeps editing an already-logged delivery online-only: it reconciles stock
-        // on a record other devices can already see, which is the shape of a void, not
-        // the shape of logging a truck.
+        // Correcting an SIV already entered re-reconciles stock on a record every device
+        // shares, so it needs a connection (ADR 0015 §8), exactly as editing did before.
         await api.patch(`/incoming/${delivery.id}`, payload);
-        addToast('Delivery updated.', 'success');
+        addToast(`${payload.delivery_no ? `SIV ${payload.delivery_no}` : 'Entry'} corrected; stock updated.`, 'success');
       } else {
         // One code path online and blind: issue this device's delivery reference,
-        // queue it, drain. Connected, that lands in about a second and the operator
-        // sees the ordinary toast.
+        // queue it, drain. Connected, that lands in about a second.
         const profileKey = await api.getActiveProfile();
-        const { synced, deliveryRef } = await logDeliveryLocalFirst(payload, { profileKey });
+        const { synced, deliveryRef, refused } = await logDeliveryLocalFirst(payload, { profileKey });
+        if (refused) {
+          setErrors({ form: refused, ...(/Delivery No/.test(refused) ? { delivery_no: refused } : {}) });
+          addToast(refused, 'error');
+          return;
+        }
         addToast(
           synced
-            ? 'Delivery logged.'
-            : `Delivery ${deliveryRef} saved on this device \u00b7 will sync when connected.`,
+            ? `SIV ${payload.delivery_no} confirmed. Stock is up.`
+            : `SIV ${payload.delivery_no} saved on this device (${deliveryRef}) · will sync when connected.`,
           'success'
         );
       }
       onSaved();
     } catch (err) {
-      addToast(err.message || `Failed to ${isEdit ? 'update' : 'log'} delivery.`, 'error');
+      if (err?.data?.code === 'duplicate_delivery_no') setErrors({ delivery_no: err.message });
+      addToast(err.message || `Failed to ${isEdit ? 'correct' : 'confirm'} the SIV.`, 'error');
     } finally {
       setSaving(false);
     }
   };
 
+  const handleConfirm = () => {
+    const errs = validateSivForm(form, { deliveryNoRequired, findDuplicate });
+    setErrors(errs);
+    if (Object.keys(errs).length) return;
+
+    const unmatched = unmatchedLines(form);
+    if (unmatched.length) {
+      const seen = new Map();
+      for (const l of unmatched) {
+        const key = paperNumberKey(l.article_no) || l._key;
+        if (!seen.has(key)) seen.set(key, { key, article_no: l.article_no, description: l.description });
+      }
+      setQuestion({ mode: 'confirm', questions: [...seen.values()] });
+      return;
+    }
+    save(form);
+  };
+
+  const onAnswer = (answers) => {
+    const mode = question.mode;
+    setQuestion(null);
+    const next = applyAnswers(answers, mode === 'change' ? 'changed' : 'asked');
+    if (mode === 'confirm') save(next);
+  };
+
+  const title = isEdit ? (delivery.delivery_no ? `Correct SIV ${delivery.delivery_no}` : 'Correct entry') : 'Enter SIV';
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50"
       role="dialog" aria-modal="true" aria-labelledby="delivery-modal-title"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      onClick={(e) => { if (e.target === e.currentTarget && !question) onClose(); }}
+      data-testid="siv-form"
     >
-      <div className="bg-white w-full sm:rounded-xl sm:max-w-2xl h-[95vh] sm:h-auto sm:max-h-[95vh] flex flex-col shadow-2xl">
+      <div className="bg-white w-full sm:rounded-xl sm:max-w-3xl h-[95vh] sm:h-auto sm:max-h-[95vh] flex flex-col shadow-2xl">
 
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-5 border-b border-slate-400 shrink-0">
-          <h2 id="delivery-modal-title" className="text-xl font-bold text-slate-900">
-            {isEdit ? 'Edit Delivery' : 'Log Delivery'}
-          </h2>
+        <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-400 shrink-0">
+          <h2 id="delivery-modal-title" className="text-xl font-bold text-slate-900">{title}</h2>
           <button
             onClick={onClose}
             aria-label="Close"
@@ -193,155 +217,306 @@ export default function DeliveryFormModal({ onClose, onSaved, delivery = null })
         </div>
 
         {loading ? (
-          <div className="flex-1 flex items-center justify-center"><Spinner size="lg" /></div>
+          <div className="flex-1 flex items-center justify-center py-20"><Spinner size="lg" /></div>
         ) : (
           <>
             <div className="flex-1 overflow-y-auto">
 
-              {/* ── Delivery header fields ───────────────────────────── */}
-              <div className="px-6 py-5 border-b border-slate-400 space-y-4">
-                <p className="text-sm font-bold text-slate-500 uppercase tracking-widest">Delivery Info</p>
-
-                <FormField label="Supplier Name" error={errors.supplierName}>
-                  <input
-                    type="text"
-                    value={supplierName}
-                    onChange={(e) => setSupplierName(e.target.value)}
-                    className={INPUT}
-                    placeholder="e.g. Coca-Cola, San Miguel Corp…"
-                    autoFocus
-                  />
-                </FormField>
-
-                <FormField label="Date Received" error={errors.receivedAt}>
-                  <input
-                    type="date"
-                    value={receivedAt}
-                    onChange={(e) => setReceivedAt(e.target.value)}
-                    className={INPUT}
-                  />
-                </FormField>
-
-                <FormField label="Notes" hint="Optional">
-                  <textarea
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    rows={2}
-                    className="w-full px-4 py-3 border border-slate-300 rounded-lg text-base text-slate-900
-                               focus:outline-none focus:ring-2 focus:ring-blue-600 resize-none"
-                    placeholder="Any additional notes…"
-                  />
-                </FormField>
-              </div>
-
-              {/* ── Line items ──────────────────────────────────────── */}
-              <div className="px-6 py-5">
-                <div className="flex items-center justify-between mb-3">
-                  <p className="text-sm font-bold text-slate-500 uppercase tracking-widest">Products Received</p>
-                  {items.length > 0 && (
-                    <p className="text-sm text-slate-500">
-                      {items.length} {items.length === 1 ? 'product' : 'products'}
-                    </p>
-                  )}
+              {/* ── Top of the paper ─────────────────────────────────── */}
+              <section className="px-4 sm:px-6 py-5 border-b border-slate-400 space-y-4">
+                <p className={SECTION_TITLE}>From the top of the SIV</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <FormField label="Delivery No" required={deliveryNoRequired} error={errors.delivery_no}>
+                    <input type="text" inputMode="numeric" value={form.delivery_no} onChange={setField('delivery_no')}
+                           className={`${INPUT} ${errors.delivery_no ? INPUT_ERR : ''}`} autoFocus={!isEdit}
+                           data-testid="siv-delivery-no" />
+                  </FormField>
+                  <FormField label="Ord.No" hint="Optional">
+                    <input type="text" inputMode="numeric" value={form.order_no} onChange={setField('order_no')} className={INPUT} />
+                  </FormField>
+                  <FormField label="Load No" hint="SIVs with the same Load No came on one truck">
+                    <input type="text" inputMode="numeric" value={form.load_no} onChange={setField('load_no')} className={INPUT}
+                           data-testid="siv-load-no" />
+                  </FormField>
+                  <FormField label="Payment terms (days)" hint={'"7 day from billing day" → 7'} error={errors.payment_terms_days}>
+                    <input type="number" min="1" step="1" inputMode="numeric" value={form.payment_terms_days}
+                           onChange={setField('payment_terms_days')} className={INPUT} />
+                  </FormField>
+                  <FormField label="Date on the paper" hint="As printed">
+                    <input type="date" value={form.invoice_date} onChange={setField('invoice_date')} className={INPUT} />
+                  </FormField>
+                  <FormField label="Day the truck came" required error={errors.received_at}>
+                    <input type="date" value={form.received_at} onChange={setField('received_at')} className={INPUT} />
+                  </FormField>
+                  <FormField label="Supplier" required error={errors.supplier_name}>
+                    <input type="text" value={form.supplier_name} onChange={setField('supplier_name')} className={INPUT} />
+                  </FormField>
+                  <FormField label="Notes" hint="Optional">
+                    <input type="text" value={form.notes} onChange={setField('notes')} className={INPUT} />
+                  </FormField>
                 </div>
+              </section>
 
-                <ProductSearchBar
-                  products={products}
-                  quantityFor={(p) => {
-                    const it = items.find((i) => i.product_id === String(p.id));
-                    return it ? Number(it.quantity_received) || 0 : 0;
-                  }}
-                  onAdd={addProduct}
-                  onBump={bumpProduct}
-                  onSub={subProduct}
-                />
-
-                {errors.items && (
-                  <p className="text-sm text-red-600 mt-3">{errors.items}</p>
-                )}
-
-                {items.length === 0 ? (
-                  <p className="mt-4 text-sm text-slate-500 text-center py-6 bg-slate-50 rounded-lg border border-dashed border-slate-200">
-                    Search above and tap products to add them to this delivery.
+              {/* ── Items ────────────────────────────────────────────── */}
+              <section className="px-4 sm:px-6 py-5 border-b border-slate-400">
+                <div className="flex items-center justify-between mb-3">
+                  <p className={SECTION_TITLE}>Items</p>
+                  <p className="text-sm text-slate-600">
+                    {filledLines(form).length} item{filledLines(form).length === 1 ? '' : 's'}
                   </p>
-                ) : (
-                  <div className="space-y-3 mt-4">
-                    {items.map((item) => (
-                      <div
-                        key={item._key}
-                        className={`p-3 rounded-lg border transition-colors
-                          ${flashKey === item._key ? 'bg-blue-50 border-blue-300' : 'bg-slate-50 border-slate-200'}`}
-                      >
-                        {/* Line 1: product + remove */}
-                        <div className="flex items-center gap-2 mb-2">
-                          <div className="min-w-0 flex-1">
-                            <p className="font-semibold text-slate-800 truncate" title={item.product_name}>
-                              {item.sku || item.product_name}
-                            </p>
-                            {item.sku && (
-                              <p className="text-sm text-slate-500 truncate">{item.product_name}</p>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => removeItem(item._key)}
-                            aria-label={`Remove ${item.sku || item.product_name}`}
-                            className="w-12 h-12 flex items-center justify-center rounded-lg text-slate-500
-                                       hover:text-red-600 hover:bg-red-50 shrink-0"
-                          >
-                            <NavIcon name="close" className="w-6 h-6" />
-                          </button>
-                        </div>
+                </div>
+                {errors.lines && <p role="alert" className="text-sm text-red-600 font-medium mb-3">{errors.lines}</p>}
 
-                        {/* Line 2: qty + unit cost */}
-                        <div className="grid grid-cols-2 gap-2">
-                          <FormField label="Qty Received (cases)">
-                            <Stepper
-                              value={item.quantity_received}
-                              onChange={(v) => updateItem(item._key, 'quantity_received', v)}
-                              step={0.5}
-                              min={0.5}
-                              label={`Quantity received in cases for ${item.sku || item.product_name}`}
-                            />
-                          </FormField>
-                          <FormField label="Unit Cost / case (₱)" hint="Optional">
-                            <input
-                              type="number" min="0" step="0.01"
-                              value={item.unit_cost}
-                              onChange={(e) => updateItem(item._key, 'unit_cost', e.target.value)}
-                              className={INPUT}
-                              placeholder="optional"
-                            />
-                          </FormField>
-                        </div>
+                <div className="space-y-4">
+                  {form.lines.map((line, i) => (
+                    <SivLine
+                      key={line._key}
+                      index={i}
+                      line={line}
+                      errors={lineErrors[line._key] || {}}
+                      product={productById.get(String(line.product_id))}
+                      matched={Boolean(matchFor(matches, line.article_no))}
+                      onChange={(field, value) => updateLine(line._key, field, value)}
+                      onRemove={() => removeLine(line._key)}
+                      onChangeMatch={() => askChange(line)}
+                    />
+                  ))}
+                </div>
+                <Button variant="secondary" className="mt-4 w-full sm:w-auto" onClick={addLine} data-testid="siv-add-line">
+                  + Add item
+                </Button>
+              </section>
 
-                        {/* Line 3: item notes */}
-                        <div className="mt-2">
-                          <input
-                            type="text"
-                            value={item.notes}
-                            onChange={(e) => updateItem(item._key, 'notes', e.target.value)}
-                            className={INPUT}
-                            placeholder="Item notes (optional)…"
-                            aria-label={`Notes for ${item.sku || item.product_name}`}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              {/* ── Empties ─────────────────────────────────────────── */}
+              <section className="px-4 sm:px-6 py-5 border-b border-slate-400">
+                <p className={SECTION_TITLE}>Empties</p>
+                <p className="text-sm text-slate-600 mt-1 mb-3">
+                  Optional — the EMPTIES block, as printed. Saved for the record; it does not change stock.
+                </p>
+                <div className="space-y-3">
+                  {form.empties.map((e) => (
+                    <EmptiesLine key={e._key} line={e}
+                                 onChange={(field, value) => updateEmpties(e._key, field, value)}
+                                 onRemove={() => removeEmpties(e._key)} />
+                  ))}
+                </div>
+                <Button variant="secondary" className="mt-3 w-full sm:w-auto" onClick={addEmpties}>
+                  + Add empties line
+                </Button>
+              </section>
+
+              {/* ── Totals ──────────────────────────────────────────── */}
+              <section className="px-4 sm:px-6 py-5">
+                <p className={`${SECTION_TITLE} mb-3`}>Transaction summary</p>
+                <SivTotals
+                  totals={totals}
+                  containersInput={(
+                    <input type="text" inputMode="decimal" value={form.containers_amount}
+                           onChange={setField('containers_amount')} placeholder="0.00"
+                           className={`${INPUT} text-right tabular-nums ${errors.containers_amount ? INPUT_ERR : ''}`}
+                           aria-label="Containers" />
+                  )}
+                  printedInput={(
+                    <input type="text" inputMode="decimal" value={form.printed_total}
+                           onChange={setField('printed_total')}
+                           className={`${INPUT} text-right tabular-nums ${errors.printed_total ? INPUT_ERR : ''}`}
+                           aria-label="Total as printed" data-testid="siv-printed-total" />
+                  )}
+                  errors={errors}
+                />
+              </section>
             </div>
 
-            {/* Footer */}
-            <div className="flex gap-3 justify-end px-6 py-4 border-t border-slate-400 shrink-0 bg-white">
+            <div className="flex gap-3 justify-end px-4 sm:px-6 py-4 border-t border-slate-400 shrink-0 bg-white">
+              {errors.form && <p role="alert" className="mr-auto self-center text-sm text-red-600 font-medium">{errors.form}</p>}
               <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-              <Button onClick={handleSubmit} loading={saving}>{isEdit ? 'Save Changes' : 'Log Delivery'}</Button>
+              <Button onClick={handleConfirm} loading={saving} data-testid="siv-confirm">
+                {isEdit ? 'Save correction' : 'Confirm SIV'}
+              </Button>
             </div>
           </>
         )}
       </div>
 
+      {question && (
+        <ArticleMatchModal
+          questions={question.questions}
+          products={products}
+          title={question.mode === 'change' ? 'Change which product this is' : undefined}
+          confirmLabel={question.mode === 'change' ? 'Use this product' : undefined}
+          onAnswer={onAnswer}
+          onClose={() => setQuestion(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function SivLine({ index, line, errors, product, matched, onChange, onRemove, onChangeMatch }) {
+  const set = (field) => (e) => onChange(field, e.target.value);
+  const cases = Number(line.cases);
+  const validCases = Number.isInteger(cases) && cases > 0;
+  const priceTyped = String(line.unit_price).trim() !== '';
+  const free = priceTyped && centsOf(line.unit_price) === 0;
+  const amount = validCases ? cases * centsOf(line.unit_price) : 0;
+  const discount = validCases ? cases * Math.abs(centsOf(line.discount_per_case)) : 0;
+  const cancelled = Number(line.cancelled_cases) || 0;
+  const into = stockedCases(line);
+  const label = `item ${index + 1}`;
+
+  return (
+    <div className="p-3 sm:p-4 rounded-lg border border-slate-300 bg-slate-50" data-testid="siv-line">
+      <div className="flex items-start gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)] gap-3 flex-1 min-w-0">
+          <FormField label="Article No" error={errors.article_no}>
+            <input type="text" inputMode="numeric" value={line.article_no} onChange={set('article_no')}
+                   className={`${INPUT} ${errors.article_no ? INPUT_ERR : ''}`} aria-label={`Article No, ${label}`}
+                   data-testid="siv-article-no" />
+          </FormField>
+          <FormField label="Description" hint="As printed">
+            <input type="text" value={line.description} onChange={set('description')} className={INPUT} />
+          </FormField>
+        </div>
+        <button
+          type="button" onClick={onRemove} aria-label={`Remove ${label}`}
+          className="mt-7 w-12 h-12 shrink-0 flex items-center justify-center rounded-lg text-slate-500
+                     hover:text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+        >
+          <NavIcon name="close" className="w-6 h-6" />
+        </button>
+      </div>
+
+      {/* Which of our products this goes into */}
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 min-h-[48px]" data-testid="siv-line-product">
+        {product ? (
+          <>
+            <p className="text-base text-slate-800 min-w-0 break-words">
+              Our product: <span className="font-semibold">{product.sku ? `${product.sku} · ` : ''}{product.name}</span>
+              {line.match_source === 'asked' && <span className="text-sm text-slate-600"> (new match)</span>}
+              {line.match_source === 'changed' && <span className="text-sm text-slate-600"> (changed)</span>}
+              {!line.match_source && matched && <span className="text-sm text-slate-600"> (remembered)</span>}
+            </p>
+            {line.article_no.trim() && (
+              <Button variant="ghost" size="sm" onClick={onChangeMatch} className="text-blue-800 underline">
+                Change
+              </Button>
+            )}
+          </>
+        ) : line.article_no.trim() ? (
+          <p className="text-base text-amber-800">
+            New article — you will be asked which of our products it is when you confirm.
+          </p>
+        ) : null}
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-1">
+        <FormField label="Cases" required error={errors.cases}>
+          <input type="number" min="1" step="1" inputMode="numeric" value={line.cases} onChange={set('cases')}
+                 className={`${INPUT} ${errors.cases ? INPUT_ERR : ''}`} aria-label={`Cases, ${label}`}
+                 data-testid="siv-cases" />
+        </FormField>
+        <FormField label="Unit price / case (₱)" required error={errors.unit_price}>
+          <input type="text" inputMode="decimal" value={line.unit_price} onChange={set('unit_price')}
+                 className={`${INPUT} text-right tabular-nums ${errors.unit_price ? INPUT_ERR : ''}`}
+                 aria-label={`Unit price per case, ${label}`} data-testid="siv-unit-price" />
+        </FormField>
+        <FormField label="Cash discount / case (₱)" error={errors.discount_per_case} className="col-span-2 sm:col-span-1">
+          <div className="flex items-center gap-1">
+            <span className="text-lg font-semibold text-slate-700" aria-hidden="true">−</span>
+            <input type="text" inputMode="decimal" value={line.discount_per_case}
+                   onChange={(e) => onChange('discount_per_case', e.target.value.replace(/^[-−]\s*/, ''))}
+                   placeholder="0.00"
+                   className={`${INPUT} text-right tabular-nums ${errors.discount_per_case ? INPUT_ERR : ''}`}
+                   aria-label={`Cash discount per case, ${label}`} data-testid="siv-discount" />
+          </div>
+        </FormField>
+        <FormField label="BO (cases)" error={errors.bo_cases}>
+          <input type="number" min="0" step="1" inputMode="numeric" value={line.bo_cases} onChange={set('bo_cases')}
+                 className={`${INPUT} ${errors.bo_cases ? INPUT_ERR : ''}`} aria-label={`BO cases, ${label}`}
+                 data-testid="siv-bo" />
+        </FormField>
+        <FormField label="Cancelled (cases)" error={errors.cancelled_cases}>
+          <input type="number" min="0" step="1" inputMode="numeric" value={line.cancelled_cases} onChange={set('cancelled_cases')}
+                 className={`${INPUT} ${errors.cancelled_cases ? INPUT_ERR : ''}`} aria-label={`Cancelled cases, ${label}`}
+                 data-testid="siv-cancelled" />
+        </FormField>
+        {cancelled > 0 && (
+          <FormField label="Why cancelled" required error={errors.cancel_reason} className="col-span-2 sm:col-span-1">
+            <select value={line.cancel_reason} onChange={set('cancel_reason')}
+                    className={`${INPUT} ${errors.cancel_reason ? INPUT_ERR : ''}`} aria-label={`Why cancelled, ${label}`}
+                    data-testid="siv-cancel-reason">
+              <option value="">Choose…</option>
+              {CANCEL_REASONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+            </select>
+          </FormField>
+        )}
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-base">
+        <div className="flex flex-wrap items-center gap-2">
+          {free && (
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-sm font-semibold border bg-emerald-50 text-emerald-800 border-emerald-300">
+              Free goods
+            </span>
+          )}
+          {validCases && (
+            <span className="text-slate-700">
+              Into stock: <span className="font-semibold tabular-nums">{into}</span> case{into === 1 ? '' : 's'}
+            </span>
+          )}
+        </div>
+        {validCases && priceTyped && (
+          <span className="text-slate-800 tabular-nums whitespace-nowrap">
+            {peso(amount)}{discount ? <span className="text-slate-600"> · {peso(-discount)}</span> : null}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function EmptiesLine({ line, onChange, onRemove }) {
+  const set = (field) => (e) => onChange(field, e.target.value);
+  const delivered = Number(line.delivered);
+  const returned = Number(line.returned) || 0;
+  const netHint = String(line.delivered).trim() !== '' && Number.isFinite(delivered) ? String(delivered - returned) : '';
+  return (
+    <div className="p-3 rounded-lg border border-slate-300 bg-white" data-testid="siv-empties-line">
+      <div className="flex items-start gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 flex-1 min-w-0">
+          <FormField label="Code">
+            <input type="text" value={line.code} onChange={set('code')} className={INPUT} />
+          </FormField>
+          <FormField label="Description" className="col-span-1 sm:col-span-3">
+            <input type="text" value={line.description} onChange={set('description')} className={INPUT} />
+          </FormField>
+          <FormField label="Delivered">
+            <input type="number" step="1" inputMode="numeric" value={line.delivered} onChange={set('delivered')} className={INPUT} />
+          </FormField>
+          <FormField label="Returned">
+            <input type="number" step="1" inputMode="numeric" value={line.returned} onChange={set('returned')} className={INPUT} />
+          </FormField>
+          <FormField label="Net">
+            <input type="number" step="1" inputMode="numeric" value={line.net} onChange={set('net')}
+                   placeholder={netHint} className={INPUT} />
+          </FormField>
+          <FormField label="Deposit / case (₱)">
+            <input type="text" inputMode="decimal" value={line.deposit_per_case} onChange={set('deposit_per_case')}
+                   className={`${INPUT} text-right tabular-nums`} />
+          </FormField>
+          <FormField label="Amount (₱)" className="col-span-2 sm:col-span-1">
+            <input type="text" inputMode="decimal" value={line.amount} onChange={set('amount')}
+                   className={`${INPUT} text-right tabular-nums`} />
+          </FormField>
+        </div>
+        <button
+          type="button" onClick={onRemove} aria-label="Remove empties line"
+          className="mt-7 w-12 h-12 shrink-0 flex items-center justify-center rounded-lg text-slate-500
+                     hover:text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+        >
+          <NavIcon name="close" className="w-6 h-6" />
+        </button>
+      </div>
     </div>
   );
 }

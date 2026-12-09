@@ -487,6 +487,6 @@ test('DeliveryDetailPanel: renders without crashing when delivery.items is null 
 
   const content = text();
   assert.ok(content.includes('San Miguel Brewery Inc.'));
-  assert.ok(content.includes('Products Received (0)'));
+  assert.ok(content.includes('Items (0)')); // the SIV panel's heading (was 'Products Received')
   unmount();
 });
