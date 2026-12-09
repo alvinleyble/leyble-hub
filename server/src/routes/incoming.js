@@ -102,7 +102,7 @@ function sivLineRow(it, index) {
   const reason = blankToNull(it.cancel_reason);
   if (cancelled > 0 && !reason) throw badRequest(`Line ${n}: give a reason for the Cancelled cases`);
   if (reason && !CANCEL_REASONS.has(reason)) throw badRequest(`Line ${n}: unknown Cancelled reason`);
-  // Typed "8" or "-8" (the paper prints it negative); stored as the positive amount.
+  // Typed "10" or "-10" (the paper prints it negative); stored as the positive amount.
   const unitPrice = money(it.unit_price ?? it.unit_cost, `Line ${n}: unit price`, { required: true });
   if (unitPrice < 0) throw badRequest(`Line ${n}: unit price cannot be negative`);
   const discount = Math.abs(money(it.discount_per_case, `Line ${n}: discount`) || 0);

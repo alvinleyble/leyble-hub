@@ -956,7 +956,7 @@ into the bundle — documented in `e2e/appium/README.md`.
 | Customers | ✅ Done | Wholesaler custom pricing panel (separate delivery/pickup price tabs), order history |
 | Personnel | ✅ Done | ID image upload, order history |
 | Outgoing Orders | ✅ Done | Delivery + pickup types; editable at all statuses (inventory auto-reconciles, incl. Edit/Cancel inside the batch-review queues); price adjustment field; per-bottle deposit + bottle-return close flow (Review Deliveries queue); 80mm thermal receipt |
-| Incoming Supplies | ✅ Done | Log deliveries, auto-restock; supports 0.5-case quantities |
+| Incoming Supplies | ✅ Done | One entry per Coca-Cola SIV (migration 053): lines by article number in whole cases, BO and Cancelled kept out of stock, printed Total checked; auto-restock. Pre-SIV entries (0.5-case quantities) stay readable and voidable |
 | Tickets | ✅ Done | Create, view, resolve |
 | Audit Log | ✅ Done | Read-only, filterable. Two append-only sources: `inventory_audit_logs` (stock deltas, `GET /api/v1/audit`) and `activity_logs` (cross-entity change log for orders/customers/products/personnel/tickets, `GET /api/v1/audit/activity`) |
 

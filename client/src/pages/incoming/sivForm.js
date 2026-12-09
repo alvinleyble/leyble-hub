@@ -16,7 +16,7 @@
 //     empties: [{ code, description, delivered, returned, net, deposit_per_case, amount }],
 //   }
 //
-// Every field is optional. Money may be a number or text ("1,234.50", "-8.00"). A line
+// Every field is optional. Money may be a number or text ("1,234.50", "-10.00"). A line
 // with no product_id is matched to our product from its article number (articleMatches.js),
 // and asked about at confirmation if the article has never been seen.
 
@@ -40,7 +40,7 @@ const nextKey = () => `k${Date.now().toString(36)}${(keySeq++).toString(36)}`;
 
 const text = (v) => (v === null || v === undefined ? '' : String(v));
 
-// Money shown in an input: as typed, or a stored NUMERIC ("196.00") as is.
+// Money shown in an input: as typed, or a stored NUMERIC ("250.00") as is.
 const moneyText = (v) => {
   if (v === null || v === undefined || v === '') return '';
   return String(v).trim();
@@ -239,8 +239,8 @@ export function validateSivForm(form, { deliveryNoRequired = true, findDuplicate
     if (!String(l.cases).trim()) le.cases = 'Cases is required.';
     else if (!Number.isInteger(cases) || cases <= 0) le.cases = 'Whole cases, more than 0.';
     if (!String(l.unit_price).trim()) le.unit_price = 'Unit price is required (0.00 for free goods).';
-    else if (badMoney(l.unit_price) || (toCentavos(l.unit_price) ?? 0) < 0) le.unit_price = 'Type a price, e.g. 196.00.';
-    if (badMoney(l.discount_per_case)) le.discount_per_case = 'Type the discount, e.g. 8.00.';
+    else if (badMoney(l.unit_price) || (toCentavos(l.unit_price) ?? 0) < 0) le.unit_price = 'Type a price, e.g. 250.00.';
+    if (badMoney(l.discount_per_case)) le.discount_per_case = 'Type the discount, e.g. 10.00.';
     const bo = wholeOrZero(l.bo_cases);
     const cancelled = wholeOrZero(l.cancelled_cases);
     if (Number.isNaN(bo)) le.bo_cases = 'Whole cases.';

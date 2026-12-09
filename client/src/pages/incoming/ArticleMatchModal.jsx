@@ -37,7 +37,7 @@ export default function ArticleMatchModal({ questions, products, onAnswer, onClo
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
-          {questions.map((q) => {
+          {questions.map((q, qi) => {
             const chosen = productById.get(answers[q.key]);
             return (
               <div key={q.key} className="p-4 rounded-lg border border-slate-300 bg-slate-50">
@@ -54,6 +54,7 @@ export default function ArticleMatchModal({ questions, products, onAnswer, onClo
                     onSelect={(p) => setAnswers((a) => ({ ...a, [q.key]: String(p.id) }))}
                     placeholder="Search our products…"
                     inlineDropdown
+                    autoFocus={qi === 0}
                     renderRow={(p) => (
                       <span className="flex flex-col">
                         <span className="font-semibold text-slate-900">{p.sku || p.name}</span>

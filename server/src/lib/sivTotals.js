@@ -28,7 +28,7 @@ const MONEY_RE = /^(-)?(\d+)(?:\.(\d{1,2}))?$/;
 
 /**
  * Parses a peso amount into whole centavos. Accepts a number or a decimal string
- * ("1,234.50", "-8", "196.00"). Returns null for an empty value and throws for
+ * ("1,234.50", "-10", "250.00"). Returns null for an empty value and throws for
  * anything that is not an amount with at most two decimals.
  */
 function toCentavos(value) {
@@ -87,7 +87,7 @@ function computeSivTotals({ lines = [], containers_amount, printed_total } = {})
     const cases = Number(line.cases);
     if (!Number.isInteger(cases) || cases <= 0) continue;
     const price = toCentavos(line.unit_price) || 0;
-    // Typed either way round ("8" or "-8" as printed); stored and summed as a magnitude.
+    // Typed either way round ("10" or "-10" as printed); stored and summed as a magnitude.
     const disc = Math.abs(toCentavos(line.discount_per_case) || 0);
     products += cases * price;
     discount += cases * disc;
