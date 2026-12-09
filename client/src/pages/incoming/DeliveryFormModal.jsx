@@ -415,7 +415,7 @@ function SivLine({ index, line, errors, product, matched, onChange, onRemove, on
                  className={`${INPUT} ${errors.cases ? INPUT_ERR : ''}`} aria-label={`Cases, ${label}`}
                  data-testid="siv-cases" />
         </FormField>
-        <FormField label="Unit price / case (₱)" required error={errors.unit_price}>
+        <FormField label="Price / case (₱)" required error={errors.unit_price}>
           <input type="text" inputMode="decimal" value={line.unit_price} onChange={set('unit_price')}
                  className={`${INPUT} text-right tabular-nums ${errors.unit_price ? INPUT_ERR : ''}`}
                  aria-label={`Unit price per case, ${label}`} data-testid="siv-unit-price" />

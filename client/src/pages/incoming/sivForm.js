@@ -22,6 +22,16 @@
 
 import { computeSivTotals, paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
 
+// A product's stock unit with a count, read naturally: "1 case", "75 cases", "−1 case",
+// "2.5 cases". Display only — the stored unit is never changed.
+export function unitLabel(count, unit) {
+  const name = (unit || 'case').trim() || 'case';
+  if (Math.abs(Number(count)) === 1) return name;
+  if (/s$/i.test(name)) return name;
+  if (/(x|ch|sh)$/i.test(name)) return `${name}es`;
+  return `${name}s`;
+}
+
 export const DEFAULT_SUPPLIER = 'Coca-Cola';
 
 // The family's words. Never "damaged", "shortage" or "cuts".

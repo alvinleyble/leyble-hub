@@ -9,7 +9,7 @@ import { checkIsOnline } from '../../offline/status.js';
 import { formatPeso } from '../../utils/money';
 import { computeSivTotals, toCentavos } from '../../utils/sivTotals.js';
 import SivTotals from './SivTotals';
-import { cancelReasonLabel, hasHalfCases } from './sivForm.js';
+import { cancelReasonLabel, hasHalfCases, unitLabel } from './sivForm.js';
 
 // Money on screen: the shared formatter (design standard Q15) — "−₱96.00", not "₱-96.00".
 const PHP = formatPeso;
@@ -237,7 +237,7 @@ export default function DeliveryDetailPanel({ deliveryId, onClose, onEdit, onDel
                               {cents(item.discount_per_case) ? <> less {PHP(item.discount_per_case)}/cs</> : null}
                             </>
                           ) : (
-                            <>{Number(item.quantity_received)} {item.unit}{item.unit_cost != null ? <> × {PHP(item.unit_cost)}</> : null}</>
+                            <>{Number(item.quantity_received)} {unitLabel(item.quantity_received, item.unit)}{item.unit_cost != null ? <> × {PHP(item.unit_cost)}</> : null}</>
                           )}
                         </p>
                         <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
@@ -248,7 +248,7 @@ export default function DeliveryDetailPanel({ deliveryId, onClose, onEdit, onDel
                               Cancelled {item.cancelled_cases} · {cancelReasonLabel(item.cancel_reason)}
                             </span>
                           )}
-                          <span className="text-slate-700">Into stock: <span className="font-semibold">{Number(item.quantity_received)}</span> {item.unit || 'case'}</span>
+                          <span className="text-slate-700">Into stock: <span className="font-semibold">{Number(item.quantity_received)}</span> {unitLabel(item.quantity_received, item.unit)}</span>
                         </div>
                         {item.notes && <p className="text-sm text-slate-600 mt-1">{item.notes}</p>}
                       </li>
@@ -299,7 +299,7 @@ export default function DeliveryDetailPanel({ deliveryId, onClose, onEdit, onDel
                         </>
                       ) : (
                         <p className="text-slate-800">
-                          Stock {Number(h.delta) > 0 ? '+' : '−'}{Math.abs(Number(h.delta))} {h.unit || 'case'} · {h.product}
+                          Stock {Number(h.delta) > 0 ? '+' : '−'}{Math.abs(Number(h.delta))} {unitLabel(h.delta, h.unit)} · {h.product}
                           <span className="text-slate-600"> ({Number(h.previous_value)} → {Number(h.new_value)})</span>
                         </p>
                       )}

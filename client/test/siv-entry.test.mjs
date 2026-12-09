@@ -12,11 +12,12 @@ import { __clearOutbox, listRecords } from '../src/offline/outbox.js';
 import { __resetIssuance, ensureStationRegistered } from '../src/offline/station.js';
 import { __clearBackOfficeCache } from '../src/offline/backOfficeCache.js';
 import { applyCatalogueDelta, getCachedProducts } from '../src/offline/catalogue.js';
+import { formatPeso } from '../src/utils/money.js';
 import { logDeliveryLocalFirst, queuedDeliveriesFromOutbox } from '../src/offline/deliveries.js';
 import { loadArticleMatches, matchFor } from '../src/offline/articleMatches.js';
 import {
   sivToFormState, formToPayload, validateSivForm, stockedCases, formTotals,
-  deliveryToSiv, unmatchedLines, hasHalfCases,
+  deliveryToSiv, unmatchedLines, hasHalfCases, unitLabel,
 } from '../src/pages/incoming/sivForm.js';
 import { groupByTruck, filterDeliveries } from '../src/pages/incoming/IncomingPage.jsx';
 
@@ -150,6 +151,18 @@ test('an entry from before SIV entry opens for correction; half cases are flagge
 
 // ── The list ──────────────────────────────────────────────────────────────────
 
+test('the stock unit reads naturally for one and for many', () => {
+  assert.equal(unitLabel(1, 'case'), 'case');
+  assert.equal(unitLabel(-1, 'case'), 'case');
+  assert.equal(unitLabel(75, 'case'), 'cases');
+  assert.equal(unitLabel('5.00', 'case'), 'cases');
+  assert.equal(unitLabel(2.5, 'case'), 'cases');
+  assert.equal(unitLabel(0, 'case'), 'cases');
+  assert.equal(unitLabel(3, null), 'cases');
+  assert.equal(unitLabel(3, 'box'), 'boxes');
+  assert.equal(unitLabel(3, 'pcs'), 'pcs');
+});
+
 test('SIVs with the same Load No sit together under one truck; one without stands alone', () => {
   const rows = [
     { id: 3, delivery_no: '30', load_no: '9001', load_no_key: '9001', received_at: '2026-12-09T08:00:00Z' },
@@ -205,6 +218,37 @@ test('an SIV entered blind is queued, bumps held stock by cases − BO − Cance
   // The blind answer is applied to the next SIV on this device without asking.
   const matches = await loadArticleMatches();
   assert.equal(matchFor(matches, '0700001').product_id, 1);
+});
+
+test('a waiting SIV shows its money as typed — commas and all — not ₱0.00', async () => {
+  await registerStation(1);
+  await applyCatalogueDelta('products', PRODUCTS);
+  api.request = async () => { throw offline(); };
+
+  // Typed the way the form invites: "e.g. 12,345.67".
+  const form = sivToFormState({
+    delivery_no: '0042077',
+    received_at: '2026-12-09',
+    printed_total: '13,750.00',
+    containers_amount: '1,500.00',
+    lines: [{ article_no: '700001', product_id: 1, match_source: 'asked', cases: 10, unit_price: '1,250.00', discount_per_case: '-25.00' }],
+    empties: [{ code: 'E1', delivered: 10, returned: 0, net: 10, deposit_per_case: '150.00', amount: '1,500.00' }],
+  });
+  await logDeliveryLocalFirst(formToPayload(form), { profileKey: 'josie' });
+
+  const [row] = await queuedDeliveriesFromOutbox();
+  assert.equal(formatPeso(row.printed_total), '₱13,750.00');
+  assert.equal(formatPeso(row.containers_amount), '₱1,500.00');
+  assert.equal(formatPeso(row.items[0].unit_price), '₱1,250.00');
+  assert.equal(formatPeso(row.items[0].unit_cost), '₱1,250.00');
+  assert.equal(formatPeso(row.items[0].discount_per_case), '₱25.00');
+  assert.equal(formatPeso(row.empties[0].amount), '₱1,500.00');
+  assert.equal(formatPeso(row.empties[0].deposit_per_case), '₱150.00');
+  assert.equal(row.total_rule, 'plain');
+
+  // The record still goes to the server exactly as typed; only the screen copy is tidied.
+  const [record] = await listRecords();
+  assert.equal(record.payload.printed_total, '13,750.00');
 });
 
 test('the line up and the Delivery No already entered: refused on the spot, nothing queued, no stock', async () => {

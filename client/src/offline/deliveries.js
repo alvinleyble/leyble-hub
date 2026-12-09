@@ -5,7 +5,7 @@ import { nativeStore } from './nativeStore.js';
 import { outboxKey } from './keys.js';
 import { issueDeliveryRef } from './station.js';
 import { applyCatalogueDelta, getCachedEntity } from './catalogue.js';
-import { computeSivTotals, centavosToText, paperNumberKey } from '../utils/sivTotals.js';
+import { computeSivTotals, centavosToText, paperNumberKey, toCentavos } from '../utils/sivTotals.js';
 
 // ADR 0015 §8 — logging an incoming supplier delivery works fully offline.
 //
@@ -123,8 +123,8 @@ export async function queuedDeliveriesFromOutbox() {
           load_no_key: paperNumberKey(p.load_no),
           invoice_date: p.invoice_date || null,
           payment_terms_days: p.payment_terms_days ?? null,
-          printed_total: p.printed_total ?? null,
-          containers_amount: p.containers_amount ?? null,
+          printed_total: moneyText(p.printed_total),
+          containers_amount: moneyText(p.containers_amount),
           products_amount: totals ? centavosToText(totals.products) : null,
           discount_amount: totals ? centavosToText(totals.discount) : null,
           total_plain: totals ? centavosToText(totals.plain) : null,
@@ -134,14 +134,39 @@ export async function queuedDeliveriesFromOutbox() {
           cases_total: items.reduce((n, it) => n + (Number(it.cases) || 0), 0),
           bo_total: items.reduce((n, it) => n + (Number(it.bo_cases) || 0), 0),
           cancelled_total: items.reduce((n, it) => n + (Number(it.cancelled_cases) || 0), 0),
-          items,
-          empties: p.empties || [],
+          items: items.map((it) => ({
+            ...it,
+            unit_price: moneyText(it.unit_price),
+            // The server's name for the price per case, so a waiting row reads like a synced one.
+            unit_cost: moneyText(it.unit_price),
+            discount_per_case: moneyText(it.discount_per_case, { magnitude: true }),
+          })),
+          empties: (p.empties || []).map((e) => ({
+            ...e,
+            deposit_per_case: moneyText(e.deposit_per_case),
+            amount: moneyText(e.amount),
+          })),
           created_by_name: null,
           _unsynced: true,
         };
       });
   } catch {
     return [];
+  }
+}
+
+// The payload keeps money exactly as typed ("5,600.00", "-8"), which is what the server
+// is sent. The screen formats with Number(), which reads "5,600.00" as NaN and prints
+// ₱0.00 — so a waiting row carries the server's plain shape ("5600.00") instead. A
+// value the arithmetic cannot read is left blank rather than shown as a wrong amount.
+// A cash discount is held as its size, the way the server stores it.
+function moneyText(value, { magnitude = false } = {}) {
+  try {
+    const cents = toCentavos(value);
+    if (cents === null) return null;
+    return centavosToText(magnitude ? Math.abs(cents) : cents);
+  } catch {
+    return null;
   }
 }
 
