@@ -45,6 +45,7 @@ const ENTITY_LABELS = {
   personnel: 'Personnel',
   ticket:    'Ticket',
   station:   'Tablet',
+  delivery:  'SIV',
 };
 
 const ENTITY_TYPES = Object.keys(ENTITY_LABELS);
@@ -62,6 +63,7 @@ const ACTIVITY_ACTION_LABELS = {
   // reading as words rather than falling back to the raw key.
   slot_assigned:  'Slot Assigned',
   device_letter_allocated: 'New Tablet',
+  voided:         'Voided',
 };
 
 const ACTIVITY_ACTION_COLORS = {
@@ -72,6 +74,7 @@ const ACTIVITY_ACTION_COLORS = {
   closed:         'bg-slate-100  text-slate-700  border-slate-300',
   resolved:       'bg-slate-100  text-slate-700  border-slate-300',
   price_set:      'bg-blue-100   text-blue-800   border-blue-300',
+  voided:         'bg-red-100    text-red-800    border-red-300',
 };
 
 function fmtFilterDate(v) {

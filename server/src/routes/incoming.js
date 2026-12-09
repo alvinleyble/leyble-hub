@@ -1,53 +1,310 @@
 const express = require('express');
 const db = require('../db');
 const { requireAuth } = require('../middleware/auth');
-const { applyStockDelta, applyDeltaMap } = require('../lib/inventory');
+const { applyDeltaMap } = require('../lib/inventory');
 const { parseDeliveryRef } = require('../lib/receiptNumbers');
 const { assertIssuableStation } = require('../lib/personNumbers');
+const { logActivity } = require('../lib/activityLog');
 const {
   normalizeRequestKey, findByRequestKey, findByReceiptNumber,
-  isDuplicateRequestKey, isDuplicateReceiptNumber,
+  isDuplicateRequestKey, isDuplicateReceiptNumber, isUniqueViolation,
 } = require('../lib/idempotency');
+const {
+  toCentavos, centavosToText, computeSivTotals, paperNumberKey,
+} = require('../lib/sivTotals');
 
 // Matches the partial unique index created by migration 036.
 const DELIVERY_REF_INDEX = 'supplier_deliveries_receipt_number_uniq';
 // Migration 039's partial unique index over the retry key (ADR 0017 #9).
 const REQUEST_KEY_INDEX = 'supplier_deliveries_request_key_uniq';
+// Migration 053: one live SIV per Delivery No.
+const DELIVERY_NO_INDEX = 'supplier_deliveries_delivery_no_live_uniq';
+
+const CANCEL_REASONS = new Set(['wrong_item', 'wrong_booking', 'sotex', 'other']);
 
 const router = express.Router();
 router.use(requireAuth);
 
-// ─── helpers ────────────────────────────────────────────────────────────────
+// ─── SIV entry (migration 053) ──────────────────────────────────────────────
+//
+// One Incoming entry per Coca-Cola sales invoice — an "SIV" to the family. The body
+// keeps the old shape (supplier_name, notes, received_at, items[]) and adds the paper's
+// own numbers. A body is an SIV when it carries `delivery_no` or any line carries
+// `cases`; anything else is the pre-SIV shape and is handled exactly as before, because
+// an un-updated tablet can still be holding one in its outbox (ADR 0014's mixed fleet).
+//
+// Per SIV line: cases − BO − Cancelled go into stock (`quantity_received`); the
+// unit price per case lives in `unit_cost`; a 0.00 line is free goods and is valid.
+// Stock is counted per product in that product's own unit, which is the case for every
+// product sold by the case — one SIV case adds 1 to `current_stock`, exactly what the
+// old Incoming form's "Qty Received (cases)" did.
 
-async function getFullDelivery(deliveryId) {
-  const { rows: [delivery] } = await db.query(
-    `SELECT sd.*, u.full_name AS created_by_name
-     FROM supplier_deliveries sd
-     LEFT JOIN users u ON u.id = sd.created_by
-     WHERE sd.id = $1`,
-    [deliveryId]
-  );
-  if (!delivery) return null;
-
-  const { rows: items } = await db.query(
-    `SELECT sdi.*, p.name AS product_name, p.sku, p.unit
-     FROM supplier_delivery_items sdi
-     JOIN products p ON p.id = sdi.product_id
-     WHERE sdi.delivery_id = $1
-     ORDER BY sdi.id`,
-    [deliveryId]
-  );
-  return { ...delivery, items };
+function badRequest(message) {
+  const err = new Error(message);
+  err.status = 400;
+  return err;
 }
 
-// Reconcile stock after editing/voiding a delivery. Deliveries ADD stock, so the
+function isSivBody(body) {
+  return (body.delivery_no !== undefined && body.delivery_no !== null)
+      || (Array.isArray(body.items) && body.items.some((it) => it && it.cases !== undefined));
+}
+
+const blankToNull = (v) => {
+  if (v === undefined || v === null) return null;
+  const t = String(v).trim();
+  return t === '' ? null : t;
+};
+
+function wholeNumber(value, label, { min = 0, fallback = null } = {}) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < min) {
+    throw badRequest(`${label} must be a whole number${min > 0 ? ` of at least ${min}` : ''}`);
+  }
+  return n;
+}
+
+function money(value, label, { required = false } = {}) {
+  let cents;
+  try {
+    cents = toCentavos(value);
+  } catch {
+    throw badRequest(`${label} must be a peso amount`);
+  }
+  if (cents === null) {
+    if (required) throw badRequest(`${label} is required`);
+    return null;
+  }
+  return cents;
+}
+
+function dateOnly(value, label) {
+  const v = blankToNull(value);
+  if (v === null) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v))) {
+    throw badRequest(`${label} must be a date (YYYY-MM-DD)`);
+  }
+  return v;
+}
+
+// One SIV line → the row written to supplier_delivery_items. Throws 400 on bad input.
+function sivLineRow(it, index) {
+  const n = index + 1;
+  if (!it || !it.product_id) throw badRequest(`Line ${n}: choose which of our products this is`);
+  const cases = wholeNumber(it.cases, `Line ${n}: cases`, { min: 1 });
+  if (cases === null) throw badRequest(`Line ${n}: cases is required`);
+  const bo = wholeNumber(it.bo_cases, `Line ${n}: BO`, { fallback: 0 });
+  const cancelled = wholeNumber(it.cancelled_cases, `Line ${n}: Cancelled`, { fallback: 0 });
+  if (bo + cancelled > cases) {
+    throw badRequest(`Line ${n}: BO plus Cancelled cannot be more than the ${cases} cases delivered`);
+  }
+  const reason = blankToNull(it.cancel_reason);
+  if (cancelled > 0 && !reason) throw badRequest(`Line ${n}: give a reason for the Cancelled cases`);
+  if (reason && !CANCEL_REASONS.has(reason)) throw badRequest(`Line ${n}: unknown Cancelled reason`);
+  // Typed "10" or "-10" (the paper prints it negative); stored as the positive amount.
+  const unitPrice = money(it.unit_price ?? it.unit_cost, `Line ${n}: unit price`, { required: true });
+  if (unitPrice < 0) throw badRequest(`Line ${n}: unit price cannot be negative`);
+  const discount = Math.abs(money(it.discount_per_case, `Line ${n}: discount`) || 0);
+  const articleNo = blankToNull(it.article_no);
+  const source = it.match_source === 'asked' || it.match_source === 'changed' ? it.match_source : null;
+  return {
+    product_id:        Number(it.product_id),
+    article_no:        articleNo,
+    description:       blankToNull(it.description),
+    cases,
+    bo_cases:          bo,
+    cancelled_cases:   cancelled,
+    cancel_reason:     cancelled > 0 ? reason : null,
+    unit_cost:         centavosToText(unitPrice),
+    discount_per_case: centavosToText(discount),
+    quantity_received: cases - bo - cancelled,
+    notes:             blankToNull(it.notes),
+    match_source:      articleNo ? source : null,
+  };
+}
+
+// A pre-SIV line: product, quantity (half cases allowed), optional unit cost.
+function legacyLineRow(it) {
+  if (!it || !it.product_id || !(Number(it.quantity_received) > 0)) {
+    throw badRequest('Each item requires a product and a quantity greater than 0');
+  }
+  return {
+    product_id:        Number(it.product_id),
+    article_no:        null,
+    description:       null,
+    cases:             null,
+    bo_cases:          0,
+    cancelled_cases:   0,
+    cancel_reason:     null,
+    unit_cost:         it.unit_cost != null && it.unit_cost !== '' ? String(Number(it.unit_cost)) : null,
+    discount_per_case: null,
+    quantity_received: Number(it.quantity_received),
+    notes:             blankToNull(it.notes),
+    match_source:      null,
+  };
+}
+
+function lineRows(items, siv) {
+  if (!Array.isArray(items) || !items.length) throw badRequest('At least one item is required');
+  return items.map((it, i) => (siv ? sivLineRow(it, i) : legacyLineRow(it)));
+}
+
+// EMPTIES block: saved as typed, nothing else. A row with nothing in it is dropped.
+function emptiesRows(empties) {
+  if (empties === undefined || empties === null) return [];
+  if (!Array.isArray(empties)) throw badRequest('empties must be a list');
+  const rows = [];
+  empties.forEach((e, i) => {
+    if (!e) return;
+    const n = i + 1;
+    const row = {
+      code:             blankToNull(e.code),
+      description:      blankToNull(e.description),
+      delivered:        wholeNumber(e.delivered, `Empties line ${n}: delivered`),
+      returned:         wholeNumber(e.returned, `Empties line ${n}: returned`),
+      net:              wholeNumber(e.net, `Empties line ${n}: net`, { min: -1e9 }),
+      deposit_per_case: centavosToText(money(e.deposit_per_case, `Empties line ${n}: deposit`)),
+      amount:           centavosToText(money(e.amount, `Empties line ${n}: amount`)),
+    };
+    if (Object.values(row).some((v) => v !== null)) rows.push(row);
+  });
+  return rows;
+}
+
+// The header fields an SIV adds. `partial` (PATCH) leaves an absent field unchanged.
+function sivHeader(body, { partial = false } = {}) {
+  const out = {};
+  const has = (k) => body[k] !== undefined;
+  if (!partial || has('delivery_no')) {
+    out.delivery_no = blankToNull(body.delivery_no);
+    if (!out.delivery_no) throw badRequest('Delivery No is required');
+  }
+  if (!partial || has('order_no')) out.order_no = blankToNull(body.order_no);
+  if (!partial || has('load_no')) out.load_no = blankToNull(body.load_no);
+  if (!partial || has('invoice_date')) out.invoice_date = dateOnly(body.invoice_date, 'Date on the paper');
+  if (!partial || has('payment_terms_days')) {
+    out.payment_terms_days = wholeNumber(body.payment_terms_days, 'Payment terms', { min: 1 });
+  }
+  if (!partial || has('printed_total')) {
+    out.printed_total = centavosToText(money(body.printed_total, 'Printed Total'));
+  }
+  if (!partial || has('containers_amount')) {
+    out.containers_amount = centavosToText(money(body.containers_amount, 'Containers') ?? 0);
+  }
+  return out;
+}
+
+function totalsColumns({ lines, containers_amount, printed_total }) {
+  const t = computeSivTotals({
+    lines: lines.map((l) => ({
+      cases: l.cases, unit_price: l.unit_cost, discount_per_case: l.discount_per_case,
+    })),
+    containers_amount,
+    printed_total,
+  });
+  return {
+    products_amount:      centavosToText(t.products),
+    discount_amount:      centavosToText(t.discount),
+    total_plain:          centavosToText(t.plain),
+    total_with_deduction: centavosToText(t.withDeduction),
+    total_rule:           t.rule,
+  };
+}
+
+// The live SIV already holding this Delivery No, if any (a voided one released it).
+async function findLiveDeliveryNo(runner, deliveryNo, exceptId = null) {
+  const key = paperNumberKey(deliveryNo);
+  if (!key) return null;
+  const { rows: [row] } = await runner.query(
+    `SELECT id, delivery_no, delivery_ref, received_at FROM supplier_deliveries
+      WHERE delivery_no_key = $1 AND voided_at IS NULL AND ($2::int IS NULL OR id <> $2)`,
+    [key, exceptId]
+  );
+  return row || null;
+}
+
+function duplicateDeliveryNo(res, deliveryNo, existing) {
+  return res.status(409).json({
+    code: 'duplicate_delivery_no',
+    error: `SIV with Delivery No ${deliveryNo} is already entered. `
+         + 'Open that one to correct it — this copy was not added to stock.',
+    existing: existing ? { id: existing.id, delivery_no: existing.delivery_no } : null,
+  });
+}
+
+async function insertLines(client, deliveryId, rows) {
+  if (!rows.length) return;
+  const col = (k) => rows.map((r) => r[k]);
+  await client.query(
+    `INSERT INTO supplier_delivery_items
+       (delivery_id, product_id, quantity_received, unit_cost, notes,
+        article_no, description, cases, bo_cases, cancelled_cases, cancel_reason, discount_per_case)
+     SELECT $1, d.product_id, d.quantity_received, d.unit_cost, d.notes,
+            d.article_no, d.description, d.cases, d.bo_cases, d.cancelled_cases,
+            d.cancel_reason, d.discount_per_case
+       FROM unnest($2::int[], $3::numeric[], $4::numeric[], $5::text[], $6::text[], $7::text[],
+                   $8::int[], $9::int[], $10::int[], $11::text[], $12::numeric[])
+            WITH ORDINALITY
+            AS d(product_id, quantity_received, unit_cost, notes, article_no, description,
+                 cases, bo_cases, cancelled_cases, cancel_reason, discount_per_case, ord)
+      ORDER BY d.ord`,
+    [deliveryId, col('product_id'), col('quantity_received'), col('unit_cost'), col('notes'),
+     col('article_no'), col('description'), col('cases'), col('bo_cases'),
+     col('cancelled_cases'), col('cancel_reason'), col('discount_per_case')]
+  );
+}
+
+async function insertEmpties(client, deliveryId, rows) {
+  if (!rows.length) return;
+  const col = (k) => rows.map((r) => r[k]);
+  await client.query(
+    `INSERT INTO supplier_delivery_empties
+       (delivery_id, code, description, delivered, returned, net, deposit_per_case, amount)
+     SELECT $1, d.code, d.description, d.delivered, d.returned, d.net, d.deposit_per_case, d.amount
+       FROM unnest($2::text[], $3::text[], $4::int[], $5::int[], $6::int[], $7::numeric[], $8::numeric[])
+            WITH ORDINALITY AS d(code, description, delivered, returned, net, deposit_per_case, amount, ord)
+      ORDER BY d.ord`,
+    [deliveryId, col('code'), col('description'), col('delivered'), col('returned'),
+     col('net'), col('deposit_per_case'), col('amount')]
+  );
+}
+
+// Article number → our product, remembered on the server so every device knows it.
+// 'asked' (first time this device saw the article) never overwrites a match another
+// device stored first; 'changed' (someone deliberately re-pointed it) does. A line
+// with no source used a match already held, which needs no write.
+async function rememberMatches(client, rows, userId) {
+  const byKey = new Map();
+  for (const r of rows) {
+    const key = paperNumberKey(r.article_no);
+    if (!key || !r.match_source) continue;
+    const prev = byKey.get(key);
+    if (!prev || r.match_source === 'changed') byKey.set(key, r);
+  }
+  for (const [key, r] of byKey) {
+    await client.query(
+      `INSERT INTO supplier_article_matches
+         (article_key, article_no, description, product_id, created_by, updated_by)
+       VALUES ($1, $2, $3, $4, $5, $5)
+       ON CONFLICT (article_key) DO ${r.match_source === 'changed'
+         ? `UPDATE SET product_id = EXCLUDED.product_id,
+                       description = COALESCE(EXCLUDED.description, supplier_article_matches.description),
+                       updated_by = EXCLUDED.updated_by, updated_at = NOW()`
+         : 'NOTHING'}`,
+      [key, r.article_no.trim(), r.description, r.product_id, userId]
+    );
+  }
+}
+
+// Reconcile stock after correcting/voiding a delivery. Deliveries ADD stock, so the
 // per-product change is (newQty − oldQty); pass newItems = [] to fully reverse.
 //
 // `delivery_edit`, not `manual_adjustment` (migration 038): this is business activity,
 // not somebody's stock recount, and the offline guard's HUMAN_ACTION_FOR_FIELD map
 // reads `manual_adjustment` on current_stock as exactly that. Labelling a delivery
 // reversal that way raised a reconciliation question about a value nobody disputed.
-async function reconcileDeliveryStock(client, oldItems, newItems, deliveryId, userId, reason) {
+function stockDeltas(oldItems, newItems) {
   const deltas = {};
   for (const it of oldItems) {
     deltas[it.product_id] = (deltas[it.product_id] || 0) - Number(it.quantity_received);
@@ -55,15 +312,108 @@ async function reconcileDeliveryStock(client, oldItems, newItems, deliveryId, us
   for (const it of newItems) {
     deltas[it.product_id] = (deltas[it.product_id] || 0) + Number(it.quantity_received);
   }
+  return deltas;
+}
+
+async function reconcileDeliveryStock(client, oldItems, newItems, deliveryId, userId, reason) {
+  const deltas = stockDeltas(oldItems, newItems);
   await applyDeltaMap(client, deltas, { actionType: 'delivery_edit', reason, userId, deliveryId });
+  return deltas;
+}
+
+const deliveryName = (d) => (d.delivery_no ? `SIV ${d.delivery_no}` : `Delivery #${d.id}`);
+
+async function getFullDelivery(deliveryId, runner = db) {
+  const { rows: [delivery] } = await runner.query(
+    `SELECT sd.*, sd.invoice_date::text AS invoice_date,
+            u.full_name AS created_by_name, vu.full_name AS voided_by_name
+     FROM supplier_deliveries sd
+     LEFT JOIN users u ON u.id = sd.created_by
+     LEFT JOIN users vu ON vu.id = sd.voided_by
+     WHERE sd.id = $1`,
+    [deliveryId]
+  );
+  if (!delivery) return null;
+
+  const [{ rows: items }, { rows: empties }, { rows: activity }, { rows: stock }] = await Promise.all([
+    runner.query(
+      `SELECT sdi.*, p.name AS product_name, p.sku, p.unit
+       FROM supplier_delivery_items sdi
+       JOIN products p ON p.id = sdi.product_id
+       WHERE sdi.delivery_id = $1
+       ORDER BY sdi.id`,
+      [deliveryId]
+    ),
+    runner.query(
+      'SELECT * FROM supplier_delivery_empties WHERE delivery_id = $1 ORDER BY id',
+      [deliveryId]
+    ),
+    runner.query(
+      `SELECT al.action, al.summary, al.created_at, u.full_name AS performed_by_name
+       FROM activity_logs al LEFT JOIN users u ON u.id = al.performed_by
+       WHERE al.entity_type = 'delivery' AND al.entity_id = $1`,
+      [deliveryId]
+    ),
+    runner.query(
+      `SELECT ial.action_type, ial.delta, ial.previous_value, ial.new_value, ial.reason,
+              ial.created_at, p.name AS product_name, p.sku, p.unit, u.full_name AS performed_by_name
+       FROM inventory_audit_logs ial
+       JOIN products p ON p.id = ial.product_id
+       LEFT JOIN users u ON u.id = ial.performed_by
+       WHERE ial.related_delivery_id = $1 AND ial.field_changed = 'current_stock'`,
+      [deliveryId]
+    ),
+  ]);
+
+  // Corrections are kept, never overwritten: what was entered and every change after
+  // (activity_logs), and every stock movement it caused (inventory_audit_logs). Both
+  // tables are append-only. Oldest first.
+  const history = [
+    ...activity.map((a) => ({
+      kind: 'change', action: a.action, summary: a.summary,
+      at: a.created_at, by: a.performed_by_name || null,
+    })),
+    ...stock.map((m) => ({
+      kind: 'stock', action: m.action_type,
+      product: m.sku || m.product_name, unit: m.unit,
+      delta: m.delta, previous_value: m.previous_value, new_value: m.new_value,
+      summary: m.reason, at: m.created_at, by: m.performed_by_name || null,
+    })),
+  ].sort((a, b) => new Date(a.at) - new Date(b.at) || (a.kind === 'change' ? -1 : 1));
+
+  return { ...delivery, items, empties, history };
+}
+
+function describeLines(rows, productNames) {
+  return rows.map((r) => {
+    const name = productNames.get(Number(r.product_id)) || `product ${r.product_id}`;
+    if (r.cases === null || r.cases === undefined) return `${name} ×${Number(r.quantity_received)}`;
+    const held = [];
+    if (r.bo_cases) held.push(`BO ${r.bo_cases}`);
+    if (r.cancelled_cases) held.push(`Cancelled ${r.cancelled_cases}`);
+    return `${r.article_no ? `${r.article_no} ` : ''}${name} ${r.cases} cs @ ${Number(r.unit_cost).toFixed(2)}`
+      + `${Number(r.discount_per_case) ? ` less ${Number(r.discount_per_case).toFixed(2)}` : ''}`
+      + `${held.length ? ` (${held.join(', ')})` : ''}`;
+  }).join('; ');
+}
+
+async function productNameMap(runner, ids) {
+  const { rows } = await runner.query(
+    'SELECT id, COALESCE(sku, name) AS label FROM products WHERE id = ANY($1::int[])',
+    [[...new Set(ids.map(Number))]]
+  );
+  return new Map(rows.map((r) => [Number(r.id), r.label]));
 }
 
 // ─── routes ─────────────────────────────────────────────────────────────────
 
 // GET /api/v1/incoming
+//
+// `q` searches the supplier and the paper's own numbers (Delivery No, Load No,
+// Ord.No); `supplier_name` is the older, supplier-only filter and still works.
 router.get('/', async (req, res, next) => {
   try {
-    const { supplier_name, from_date, to_date } = req.query;
+    const { supplier_name, q, from_date, to_date } = req.query;
     const conditions = ['sd.voided_at IS NULL']; // voided deliveries never appear
     const params = [];
     let idx = 1;
@@ -71,6 +421,14 @@ router.get('/', async (req, res, next) => {
     if (supplier_name) {
       conditions.push(`sd.supplier_name ILIKE $${idx++}`);
       params.push(`%${supplier_name}%`);
+    }
+    if (q) {
+      const like = `$${idx++}`;
+      const key = `$${idx++}`;
+      conditions.push(`(sd.supplier_name ILIKE ${like} OR sd.delivery_no ILIKE ${like}
+                        OR sd.load_no ILIKE ${like} OR sd.order_no ILIKE ${like}
+                        OR sd.delivery_no_key = ${key} OR sd.load_no_key = ${key})`);
+      params.push(`%${q}%`, paperNumberKey(q));
     }
     if (from_date) {
       conditions.push(`sd.received_at >= $${idx++}`);
@@ -85,14 +443,17 @@ router.get('/', async (req, res, next) => {
     const whereClause = `WHERE ${conditions.join(' AND ')}`;
 
     const { rows } = await db.query(
-      `SELECT sd.*, u.full_name AS created_by_name,
-              COUNT(sdi.id)::INT AS item_count
+      `SELECT sd.*, sd.invoice_date::text AS invoice_date, u.full_name AS created_by_name,
+              COUNT(sdi.id)::INT AS item_count,
+              COALESCE(SUM(sdi.cases), 0)::INT AS cases_total,
+              COALESCE(SUM(sdi.bo_cases), 0)::INT AS bo_total,
+              COALESCE(SUM(sdi.cancelled_cases), 0)::INT AS cancelled_total
        FROM supplier_deliveries sd
        LEFT JOIN users u ON u.id = sd.created_by
        LEFT JOIN supplier_delivery_items sdi ON sdi.delivery_id = sd.id
        ${whereClause}
        GROUP BY sd.id, u.full_name
-       ORDER BY sd.received_at DESC`,
+       ORDER BY sd.received_at DESC, sd.id DESC`,
       params
     );
     res.json(rows);
@@ -101,7 +462,51 @@ router.get('/', async (req, res, next) => {
   }
 });
 
-// POST /api/v1/incoming — log delivery and restock products
+// GET /api/v1/incoming/article-matches — every remembered article number → product.
+// Registered above GET /:id, which would otherwise read "article-matches" as an id.
+router.get('/article-matches', async (req, res, next) => {
+  try {
+    const { rows } = await db.query(
+      `SELECT m.article_key, m.article_no, m.description, m.product_id, m.updated_at,
+              p.name AS product_name, p.sku, p.unit, p.is_active
+       FROM supplier_article_matches m
+       JOIN products p ON p.id = m.product_id
+       ORDER BY m.article_key`
+    );
+    res.json(rows);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PUT /api/v1/incoming/article-matches/:articleNo — change (or set) what an article
+// number means. SIV lines already saved keep the product they were entered with.
+router.put('/article-matches/:articleNo', async (req, res, next) => {
+  try {
+    const key = paperNumberKey(req.params.articleNo);
+    const productId = Number(req.body?.product_id);
+    if (!key) return res.status(400).json({ error: 'Article number is required' });
+    if (!Number.isInteger(productId) || productId <= 0) {
+      return res.status(400).json({ error: 'product_id is required' });
+    }
+    await rememberMatches(db, [{
+      article_no: req.params.articleNo, description: blankToNull(req.body?.description),
+      product_id: productId, match_source: 'changed',
+    }], req.user.id);
+    const { rows: [row] } = await db.query(
+      `SELECT m.article_key, m.article_no, m.description, m.product_id, m.updated_at,
+              p.name AS product_name, p.sku, p.unit, p.is_active
+       FROM supplier_article_matches m JOIN products p ON p.id = m.product_id
+       WHERE m.article_key = $1`,
+      [key]
+    );
+    res.json(row);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/incoming — enter an SIV (or a pre-SIV delivery) and restock products
 //
 // Two optional fields carry the device's version of the truth when the delivery was
 // logged locally (ADR 0015 §8; ADR 0017 #9). Both are absent for a delivery logged from
@@ -116,36 +521,49 @@ router.get('/', async (req, res, next) => {
 //                 names the DELIVERY and stays unique, but is no longer what a retry is
 //                 recognised by. With no request_key it still is, as the fallback for a
 //                 pre-039 queued record (ADR 0006's mechanism, second table).
+//
+// A Delivery No already held by a live SIV is refused with 409 `duplicate_delivery_no`
+// — AFTER the retry check, so a resend of this very SIV is still answered as success.
+// Two tablets entering the same paper blind only meet here; the second to drain is
+// refused and its outbox record goes to Needs attention with that message, never into
+// stock. Same shape as a duplicated receipt number (ADR 0017 #9).
 router.post('/', async (req, res, next) => {
   const { supplier_name, notes, received_at, items, delivery_ref, request_key } = req.body;
+  const siv = isSivBody(req.body);
 
   // Validate input before opening a connection/transaction — an early return after
   // BEGIN would release the client mid-transaction (pg won't auto-rollback).
   if (!supplier_name) return res.status(400).json({ error: 'supplier_name is required' });
   if (!items?.length) return res.status(400).json({ error: 'At least one item is required' });
-  if (items.some((it) => !it.product_id || !it.quantity_received)) {
+  if (!siv && items.some((it) => !it.product_id || !it.quantity_received)) {
     return res.status(400).json({ error: 'Each item requires product_id and quantity_received' });
   }
 
+  let rows;
+  let header = null;
+  let empties = [];
   let requestKey = null;
-  try {
-    requestKey = normalizeRequestKey(request_key);
-  } catch (err) {
-    return next(err);
-  }
-
   let ref = null;
-  if (delivery_ref !== undefined && delivery_ref !== null && delivery_ref !== '') {
-    try {
+  try {
+    rows = lineRows(items, siv);
+    if (siv) {
+      header = sivHeader(req.body);
+      empties = emptiesRows(req.body.empties);
+      Object.assign(header, totalsColumns({
+        lines: rows, containers_amount: header.containers_amount, printed_total: header.printed_total,
+      }));
+    }
+    requestKey = normalizeRequestKey(request_key);
+    if (delivery_ref !== undefined && delivery_ref !== null && delivery_ref !== '') {
       // Accepts both shapes: '1-DEL-00007' from a tablet that has not been updated yet
       // and '1A-DEL-00007' from one that has (ADR 0017 #14).
       ref = parseDeliveryRef(delivery_ref);
       // Same person-number backstop the receipt numbers carry; a delivery reference is
       // issued off the same person-and-device pair.
       assertIssuableStation(ref.station, { field: 'delivery_ref' });
-    } catch (err) {
-      return next(err);
     }
+  } catch (err) {
+    return next(err);
   }
 
   // The ordinary resend: the first attempt committed and only the response was lost.
@@ -155,47 +573,63 @@ router.post('/', async (req, res, next) => {
     ? () => findByRequestKey(db, 'supplier_deliveries', requestKey)
     : (ref ? () => findByReceiptNumber(db, 'supplier_deliveries', ref) : null);
 
-  if (dedupeBy) {
-    try {
+  try {
+    if (dedupeBy) {
       const existingId = await dedupeBy();
       if (existingId) return res.json(await getFullDelivery(existingId));
-    } catch (err) {
-      return next(err);
     }
+    if (siv) {
+      const live = await findLiveDeliveryNo(db, header.delivery_no);
+      if (live) return duplicateDeliveryNo(res, header.delivery_no, live);
+    }
+  } catch (err) {
+    return next(err);
   }
 
   const client = await db.connect();
   try {
     await client.query('BEGIN');
 
+    const h = header || {};
     const { rows: [delivery] } = await client.query(
       `INSERT INTO supplier_deliveries
          (supplier_name, notes, received_at, created_by,
-          receipt_station, receipt_device, receipt_sequence, request_key)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          receipt_station, receipt_device, receipt_sequence, request_key,
+          delivery_no, order_no, load_no, invoice_date, payment_terms_days,
+          printed_total, containers_amount, products_amount, discount_amount,
+          total_plain, total_with_deduction, total_rule)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+               $14, $15, $16, $17, $18, $19, $20)
        RETURNING *`,
       [supplier_name, notes || null, received_at || new Date().toISOString(), req.user.id,
-       ref?.station ?? null, ref?.device ?? null, ref?.sequence ?? null, requestKey]
+       ref?.station ?? null, ref?.device ?? null, ref?.sequence ?? null, requestKey,
+       h.delivery_no ?? null, h.order_no ?? null, h.load_no ?? null, h.invoice_date ?? null,
+       h.payment_terms_days ?? null, h.printed_total ?? null, h.containers_amount ?? null,
+       h.products_amount ?? null, h.discount_amount ?? null, h.total_plain ?? null,
+       h.total_with_deduction ?? null, h.total_rule ?? null]
     );
 
-    for (const item of items) {
-      const { product_id, quantity_received, unit_cost, notes: itemNotes } = item;
+    await insertLines(client, delivery.id, rows);
+    await insertEmpties(client, delivery.id, empties);
+    if (siv) await rememberMatches(client, rows, req.user.id);
 
-      await client.query(
-        `INSERT INTO supplier_delivery_items (delivery_id, product_id, quantity_received, unit_cost, notes)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [delivery.id, product_id, quantity_received, unit_cost || null, itemNotes || null]
-      );
-
-      await applyStockDelta(client, {
-        productId:  product_id,
-        delta:      Number(quantity_received),
-        actionType: 'restock',
-        reason:     `Supplier delivery: ${supplier_name}`,
-        userId:     req.user.id,
-        deliveryId: delivery.id,
-      });
+    const deltas = {};
+    for (const r of rows) {
+      deltas[r.product_id] = (deltas[r.product_id] || 0) + Number(r.quantity_received);
     }
+    await applyDeltaMap(client, deltas, {
+      actionType: 'restock',
+      reason:     siv ? `${deliveryName(delivery)} (${supplier_name})` : `Supplier delivery: ${supplier_name}`,
+      userId:     req.user.id,
+      deliveryId: delivery.id,
+    });
+
+    const names = await productNameMap(client, rows.map((r) => r.product_id));
+    await logActivity(client, {
+      entityType: 'delivery', entityId: delivery.id, action: 'created',
+      summary: `${deliveryName(delivery)} entered from ${supplier_name}: ${describeLines(rows, names)}`,
+      performedBy: req.user.id,
+    });
 
     await client.query('COMMIT');
     res.status(201).json(await getFullDelivery(delivery.id));
@@ -206,13 +640,18 @@ router.post('/', async (req, res, next) => {
     // collides on both — so the constraint name only decides whether to look, and
     // `dedupeBy` decides what it was. See orders.js for the full reasoning.
     if (dedupeBy && (isDuplicateRequestKey(err, REQUEST_KEY_INDEX)
-                  || isDuplicateReceiptNumber(err, DELIVERY_REF_INDEX))) {
+                  || isDuplicateReceiptNumber(err, DELIVERY_REF_INDEX)
+                  || isUniqueViolation(err, DELIVERY_NO_INDEX))) {
       try {
         const existingId = await dedupeBy();
         if (existingId) return res.json(await getFullDelivery(existingId));
       } catch (lookupErr) {
         return next(lookupErr);
       }
+    }
+    // Two DIFFERENT SIVs racing on one Delivery No: the index refused the second.
+    if (siv && isUniqueViolation(err, DELIVERY_NO_INDEX)) {
+      return duplicateDeliveryNo(res, header.delivery_no, await findLiveDeliveryNo(db, header.delivery_no).catch(() => null));
     }
     // ADR 0017 #9 — a DIFFERENT record arriving on a delivery reference already stored.
     // Two separate truckloads wearing one label: never answered with the stored one, and
@@ -232,6 +671,7 @@ router.post('/', async (req, res, next) => {
 // GET /api/v1/incoming/:id
 router.get('/:id', async (req, res, next) => {
   try {
+    if (!/^\d+$/.test(String(req.params.id))) return res.status(404).json({ error: 'Delivery not found' });
     const delivery = await getFullDelivery(req.params.id);
     if (!delivery) return res.status(404).json({ error: 'Delivery not found' });
     res.json(delivery);
@@ -240,14 +680,49 @@ router.get('/:id', async (req, res, next) => {
   }
 });
 
-// PATCH /api/v1/incoming/:id — edit a logged delivery (header + items), reconciling stock
+const HEADER_LABELS = [
+  ['supplier_name', 'Supplier'],
+  ['delivery_no', 'Delivery No'],
+  ['order_no', 'Ord.No'],
+  ['load_no', 'Load No'],
+  ['invoice_date', 'Date on the paper'],
+  ['received_at', 'Truck came'],
+  ['payment_terms_days', 'Payment terms (days)'],
+  ['printed_total', 'Printed Total'],
+  ['containers_amount', 'Containers'],
+  ['notes', 'Notes'],
+];
+
+const comparable = (field, v) => {
+  if (v === null || v === undefined || v === '') return '';
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  if (field === 'received_at' || field === 'invoice_date') return String(v).slice(0, 10);
+  if (field === 'printed_total' || field === 'containers_amount') return Number(v).toFixed(2);
+  return String(v);
+};
+
+// PATCH /api/v1/incoming/:id — correct an entered SIV (header, lines, empties),
+// reconciling stock. Every change is kept: the stock movement in inventory_audit_logs
+// (`delivery_edit`) and what changed on the paper side in activity_logs.
 router.patch('/:id', async (req, res, next) => {
+  const siv = isSivBody(req.body);
+  let header = {};
+  let newRows;
+  let newEmpties;
+  try {
+    if (siv) header = sivHeader(req.body, { partial: true });
+    if (req.body.items !== undefined) newRows = lineRows(req.body.items, siv);
+    if (req.body.empties !== undefined) newEmpties = emptiesRows(req.body.empties);
+  } catch (err) {
+    return next(err);
+  }
+
   const client = await db.connect();
   try {
     await client.query('BEGIN');
 
     const { rows: [delivery] } = await client.query(
-      'SELECT * FROM supplier_deliveries WHERE id = $1 FOR UPDATE',
+      'SELECT *, invoice_date::text AS invoice_date FROM supplier_deliveries WHERE id = $1 FOR UPDATE',
       [req.params.id]
     );
     if (!delivery) {
@@ -258,63 +733,118 @@ router.patch('/:id', async (req, res, next) => {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Cannot edit a voided delivery' });
     }
+    // An un-updated tablet's old edit form would rewrite an SIV's lines without their
+    // article numbers, cases, BO and Cancelled. Refuse rather than lose them.
+    if (!siv && newRows && delivery.delivery_no) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'This SIV can only be corrected from the updated app.' });
+    }
 
-    const { supplier_name, notes, received_at, items } = req.body;
+    const { supplier_name, notes, received_at } = req.body;
 
-    if (supplier_name !== undefined && !supplier_name.trim()) {
+    if (supplier_name !== undefined && !String(supplier_name).trim()) {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: 'supplier_name cannot be empty' });
     }
-    if (items !== undefined) {
-      if (!items.length) {
+
+    if (header.delivery_no !== undefined) {
+      const live = await findLiveDeliveryNo(client, header.delivery_no, delivery.id);
+      if (live) {
         await client.query('ROLLBACK');
-        return res.status(400).json({ error: 'At least one item is required' });
-      }
-      for (const it of items) {
-        if (!it.product_id || !(Number(it.quantity_received) > 0)) {
-          await client.query('ROLLBACK');
-          return res.status(400).json({ error: 'Each item requires a product and a quantity greater than 0' });
-        }
+        return duplicateDeliveryNo(res, header.delivery_no, live);
       }
     }
 
+    const { rows: oldItems } = await client.query(
+      'SELECT * FROM supplier_delivery_items WHERE delivery_id = $1 ORDER BY id',
+      [delivery.id]
+    );
+
+    const next_ = {
+      supplier_name: supplier_name !== undefined ? String(supplier_name).trim() : delivery.supplier_name,
+      notes:         notes !== undefined ? (notes || null) : delivery.notes,
+      received_at:   received_at ?? delivery.received_at,
+      ...Object.fromEntries(
+        ['delivery_no', 'order_no', 'load_no', 'invoice_date', 'payment_terms_days',
+         'printed_total', 'containers_amount']
+          .map((k) => [k, header[k] !== undefined ? header[k] : delivery[k]])
+      ),
+    };
+    const lines = newRows || oldItems;
+    const isSivRow = Boolean(next_.delivery_no);
+    const totals = isSivRow
+      ? totalsColumns({ lines, containers_amount: next_.containers_amount, printed_total: next_.printed_total })
+      : {};
+
     await client.query(
       `UPDATE supplier_deliveries
-          SET supplier_name = COALESCE($1, supplier_name),
-              notes         = $2,
-              received_at   = COALESCE($3, received_at)
-        WHERE id = $4`,
-      [supplier_name !== undefined ? supplier_name.trim() : null,
-       notes !== undefined ? (notes || null) : delivery.notes,
-       received_at ?? null,
+          SET supplier_name = $1, notes = $2, received_at = $3,
+              delivery_no = $4, order_no = $5, load_no = $6, invoice_date = $7,
+              payment_terms_days = $8, printed_total = $9, containers_amount = $10,
+              products_amount = $11, discount_amount = $12, total_plain = $13,
+              total_with_deduction = $14, total_rule = $15
+        WHERE id = $16`,
+      [next_.supplier_name, next_.notes, next_.received_at,
+       next_.delivery_no, next_.order_no, next_.load_no, next_.invoice_date,
+       next_.payment_terms_days, next_.printed_total, next_.containers_amount,
+       totals.products_amount ?? delivery.products_amount,
+       totals.discount_amount ?? delivery.discount_amount,
+       totals.total_plain ?? delivery.total_plain,
+       totals.total_with_deduction ?? delivery.total_with_deduction,
+       isSivRow ? totals.total_rule : delivery.total_rule,
        delivery.id]
     );
 
-    if (items !== undefined) {
-      const { rows: oldItems } = await client.query(
-        'SELECT product_id, quantity_received FROM supplier_delivery_items WHERE delivery_id = $1',
+    const changes = [];
+    for (const [field, label] of HEADER_LABELS) {
+      const before = comparable(field, delivery[field]);
+      const after = comparable(field, next_[field]);
+      if (before !== after) changes.push(`${label} '${before || '—'}' → '${after || '—'}'`);
+    }
+
+    if (newRows) {
+      await client.query('DELETE FROM supplier_delivery_items WHERE delivery_id = $1', [delivery.id]);
+      await insertLines(client, delivery.id, newRows);
+      if (siv) await rememberMatches(client, newRows, req.user.id);
+
+      const names = await productNameMap(client, [...oldItems, ...newRows].map((r) => r.product_id));
+      const before = describeLines(oldItems, names);
+      const after = describeLines(newRows, names);
+      if (before !== after) changes.push(`Lines were: ${before}. Now: ${after}`);
+
+      await reconcileDeliveryStock(client, oldItems, newRows, delivery.id, req.user.id,
+        `${deliveryName(next_.delivery_no ? next_ : delivery)} corrected`);
+    }
+
+    if (newEmpties) {
+      const { rows: oldEmpties } = await client.query(
+        'SELECT code, description, delivered, returned, net, deposit_per_case, amount FROM supplier_delivery_empties WHERE delivery_id = $1 ORDER BY id',
         [delivery.id]
       );
-
-      await client.query('DELETE FROM supplier_delivery_items WHERE delivery_id = $1', [delivery.id]);
-      for (const it of items) {
-        await client.query(
-          `INSERT INTO supplier_delivery_items (delivery_id, product_id, quantity_received, unit_cost, notes)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [delivery.id, it.product_id, Number(it.quantity_received),
-           it.unit_cost != null && it.unit_cost !== '' ? Number(it.unit_cost) : null,
-           it.notes?.trim() || null]
-        );
+      const sig = (list) => JSON.stringify(list.map((e) => [e.code, e.description, e.delivered, e.returned, e.net,
+        e.deposit_per_case === null ? null : Number(e.deposit_per_case), e.amount === null ? null : Number(e.amount)]));
+      if (sig(oldEmpties) !== sig(newEmpties)) {
+        await client.query('DELETE FROM supplier_delivery_empties WHERE delivery_id = $1', [delivery.id]);
+        await insertEmpties(client, delivery.id, newEmpties);
+        changes.push('Empties corrected');
       }
+    }
 
-      await reconcileDeliveryStock(client, oldItems, items, delivery.id, req.user.id,
-        `Delivery #${delivery.id} edited`);
+    if (changes.length) {
+      await logActivity(client, {
+        entityType: 'delivery', entityId: delivery.id, action: 'edited',
+        summary: `${deliveryName(next_.delivery_no ? { ...next_, id: delivery.id } : delivery)} corrected: ${changes.join('; ')}`,
+        performedBy: req.user.id,
+      });
     }
 
     await client.query('COMMIT');
     res.json(await getFullDelivery(delivery.id));
   } catch (err) {
     await client.query('ROLLBACK');
+    if (isUniqueViolation(err, DELIVERY_NO_INDEX)) {
+      return duplicateDeliveryNo(res, header.delivery_no, null);
+    }
     next(err);
   } finally {
     client.release();
@@ -346,12 +876,18 @@ router.delete('/:id', async (req, res, next) => {
     );
 
     await reconcileDeliveryStock(client, items, [], delivery.id, req.user.id,
-      `Delivery #${delivery.id} voided`);
+      `${deliveryName(delivery)} voided`);
 
     await client.query(
       'UPDATE supplier_deliveries SET voided_at = NOW(), voided_by = $1 WHERE id = $2',
       [req.user.id, delivery.id]
     );
+
+    await logActivity(client, {
+      entityType: 'delivery', entityId: delivery.id, action: 'voided',
+      summary: `${deliveryName(delivery)} voided; the stock it added was taken back`,
+      performedBy: req.user.id,
+    });
 
     await client.query('COMMIT');
     res.status(204).end();

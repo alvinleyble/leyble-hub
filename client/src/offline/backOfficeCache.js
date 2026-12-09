@@ -34,6 +34,9 @@ export const TICKETS_CACHE     = 'tickets';
 export const DELIVERIES_CACHE  = 'deliveries';
 export const AUDIT_INVENTORY_CACHE = 'audit.inventory';
 export const AUDIT_ACTIVITY_CACHE  = 'audit.activity';
+// Article number → our product (SIV entry). Small and unbounded: one row per article
+// the store has ever received. Held so a blind tablet still applies remembered matches.
+export const ARTICLE_MATCHES_CACHE = 'articleMatches';
 
 // Row caps per cached list. Deliberately generous enough that an outage never runs
 // off the end of what the owner would plausibly scroll, and small enough that the
@@ -126,7 +129,7 @@ export async function loadWithCache(name, fetcher, { cacheable = true, dateField
 // Test seam.
 export async function __clearBackOfficeCache() {
   for (const name of [DASHBOARD_CACHE, TICKETS_CACHE, DELIVERIES_CACHE,
-                      AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE]) {
+                      AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE, ARTICLE_MATCHES_CACHE]) {
     await nativeStore.remove(backOfficeKey(name));
   }
 }
