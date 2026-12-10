@@ -17,6 +17,7 @@ import { paperNumberKey } from '../../../utils/sivTotals.js';
 import { describeCheckRow } from '../../../utils/truckloadCheck.js';
 import { applyMatches } from '../DeliveryFormModal.jsx';
 import ArticleMatchModal from '../ArticleMatchModal';
+import { loadEmptySizes } from '../../../offline/emptySizes.js';
 import { MoveDialog, fmtDay } from '../TruckloadDialogs.jsx';
 import { plural, statusLabel, truckloadNumber } from '../truckloadStatus.js';
 import {
@@ -80,6 +81,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const [result, setResult] = useState(null);
   const [discarding, setDiscarding] = useState(false);
   const [adding, setAdding] = useState(false);
+  // The remembered sizes of empties that go back (migration 055), shared by every SIV here.
+  const [sizes, setSizes] = useState(new Map());
 
   // ── The session: held in a ref so the reading loop always works on the latest ──
   const persist = useCallback((s, { now = false } = {}) => {
@@ -120,6 +123,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     api.get('/products').then((p) => p.filter((x) => x.is_active)).catch(() => getCachedProducts())
       .then(setProducts).catch(() => {});
     loadArticleMatches().then(setMatches).catch(() => {});
+    loadEmptySizes().then(setSizes).catch(() => {});
   }, []);
   const productById = useMemo(() => new Map(products.map((p) => [String(p.id), p])), [products]);
 
@@ -379,7 +383,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const card = (shown) => { const v = shown.leftOut ? { ...shown, marks: shown.marks.filter((m) => m.type === 'duplicate') } : shown; return (v.paper.kind === 'siv' ? (
     <SivReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
                    productById={productById} onAnswer={() => askMatches(false)} onChangeMatch={changeMatch}
-                   onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)} />
+                   onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)}
+                   sizes={sizes} onSizes={setSizes} truckDay={session?.day} />
   ) : (
     <ManifestReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
                         productNameFor={(a) => { const m = matchFor(matches, a); return m?.product_name ? `${m.sku ? `${m.sku} · ` : ''}${m.product_name}` : null; }}

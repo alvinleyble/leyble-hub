@@ -10,10 +10,13 @@ import { logSivIntoTruckload } from '../../offline/truckloads.js';
 import { loadArticleMatches, matchFor } from '../../offline/articleMatches.js';
 import { paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
 import { formatPeso } from '../../utils/money';
+import { loadEmptySizes } from '../../offline/emptySizes.js';
 import ArticleMatchModal from './ArticleMatchModal';
 import SivTotals from './SivTotals';
+import ReturnsSection from './ReturnsSection';
+import AmountToPay from './AmountToPay';
 import {
-  CANCEL_REASONS, deliveryToSiv, emptyEmptiesLine, emptyLine, filledLines, formToPayload,
+  CANCEL_REASONS, deliveryToSiv, emptyEmptiesLine, emptyLine, filledLines, formAmount, formToPayload,
   formTotals, stockedCases, sivToFormState, unmatchedLines, validateSivForm,
 } from './sivForm.js';
 
@@ -73,6 +76,8 @@ export default function DeliveryFormModal({
   });
   const [errors, setErrors]     = useState({});
   const [question, setQuestion] = useState(null); // { mode: 'confirm'|'change', questions }
+  // The remembered sizes of empties that go back (migration 055).
+  const [sizes, setSizes]       = useState(new Map());
 
   // ADR 0015 §8 — the product picker falls back to the catalogue this device already
   // holds, and the matches to the copy it read last, so a truck can be entered blind.
@@ -88,10 +93,12 @@ export default function DeliveryFormModal({
           return cached;
         }),
       loadArticleMatches(),
+      loadEmptySizes(),
     ])
-      .then(([prods, held]) => {
+      .then(([prods, held, heldSizes]) => {
         setProducts(prods);
         setMatches(held);
+        setSizes(heldSizes);
         setForm((f) => ({ ...f, lines: applyMatches(f.lines, held) }));
       })
       .finally(() => setLoading(false));
@@ -99,6 +106,7 @@ export default function DeliveryFormModal({
 
   const productById = useMemo(() => new Map(products.map((p) => [String(p.id), p])), [products]);
   const totals = formTotals(form);
+  const amount = formAmount(form, truckDay || form.received_at);
   const lineErrors = errors.lineErrors || {};
 
   const setField = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
@@ -321,6 +329,15 @@ export default function DeliveryFormModal({
                 </Button>
               </section>
 
+              {/* ── Returns: what went back on the truck ─────────────── */}
+              <section className="px-4 sm:px-6 py-5 border-b border-slate-400">
+                <p className={SECTION_TITLE}>Returns — what went back on the truck</p>
+                <p className="text-sm text-slate-600 mt-1 mb-4">
+                  From the RETURNS box, written by hand after unloading. Leave it empty if nothing went back.
+                </p>
+                <ReturnsSection form={form} onForm={setForm} sizes={sizes} onSizes={setSizes} errors={errors} />
+              </section>
+
               {/* ── Totals ──────────────────────────────────────────── */}
               <section className="px-4 sm:px-6 py-5">
                 <p className={`${SECTION_TITLE} mb-3`}>Transaction summary</p>
@@ -340,6 +357,12 @@ export default function DeliveryFormModal({
                   )}
                   errors={errors}
                 />
+              </section>
+
+              {/* ── What PartnerKonnect should ask ──────────────────── */}
+              <section className="px-4 sm:px-6 py-5 border-t border-slate-400" data-testid="siv-form-amount">
+                <p className={`${SECTION_TITLE} mb-3`}>What PartnerKonnect should ask</p>
+                <AmountToPay result={amount} truckDay={truckDay || form.received_at} terms={form.payment_terms_days} />
               </section>
             </div>
 

@@ -13,7 +13,7 @@ import { loadArticleMatches, matchFor } from '../../offline/articleMatches.js';
 import { formatPeso } from '../../utils/money';
 import { paperNumberKey } from '../../utils/sivTotals.js';
 import { computeTruckloadCheck, describeCheckRow, describeGaps } from '../../utils/truckloadCheck.js';
-import { SivDetail, fmtWhen } from './SivDetail.jsx';
+import { SivDetail, fmtWhen, savedAmount } from './SivDetail.jsx';
 import { NOT_ON_THIS_DEVICE, PaperPhotoStrip, usePaperPhotos } from './photo/PaperPhotos.jsx';
 import DeliveryFormModal from './DeliveryFormModal';
 import ManifestFormModal from './ManifestFormModal';
@@ -509,6 +509,18 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                               {[d.load_no ? `Load No ${d.load_no}` : null, plural(sivCases(d), 'case'),
                                 d.items ? plural(d.items.length, 'item') : null].filter(Boolean).join(' · ')}
                             </p>
+                            {d.delivery_no && d.items && (() => {
+                              const a = savedAmount(d);
+                              return (
+                                <p className="text-base text-slate-800 break-words" data-testid="truckload-siv-amount">
+                                  PartnerKonnect should ask{' '}
+                                  <span className="font-semibold tabular-nums whitespace-nowrap">
+                                    {a.amount !== null ? formatPeso(a.amount / 100) : '— not worked out yet, open the SIV'}
+                                  </span>
+                                  {a.due ? <span className="whitespace-nowrap"> · due {fmtDay(a.due)}</span> : null}
+                                </p>
+                              );
+                            })()}
                             {(check_ || loadDiffers || d._unsynced) && (
                               <div className="mt-2 flex flex-wrap gap-1.5">
                                 {check_ === 'match' && <Pill tone="bg-emerald-50 text-emerald-800 border-emerald-300">Total matches</Pill>}

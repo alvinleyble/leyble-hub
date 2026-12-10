@@ -17,6 +17,7 @@ import { loadArticleMatches } from '../../offline/articleMatches.js';
 import { paperNumberKey } from '../../utils/sivTotals.js';
 import TruckloadPanel, { Pill } from './TruckloadPanel.jsx';
 import PhotoFillScreen from './photo/PhotoFillScreen.jsx';
+import SivListScreen from './SivListScreen.jsx';
 import { listSessions, subscribePhotoSessions } from '../../offline/paperPhotos.js';
 import { TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
 import {
@@ -81,6 +82,8 @@ export default function IncomingPage() {
   // photo sessions on this device, which wait here until they are confirmed.
   const [photoFill, setPhotoFill] = useState(null);
   const [sessions, setSessions]   = useState([]);
+  // The list by SIV, for holding beside PartnerKonnect.
+  const [sivList, setSivList]     = useState(false);
 
   const hasFilters = Boolean(query.trim() || status || fromDate || toDate);
 
@@ -205,6 +208,12 @@ export default function IncomingPage() {
         </div>
       )}
 
+      <div className={SECTION_GAP}>
+        <Button variant="secondary" className="w-full sm:w-auto" onClick={() => setSivList(true)} data-testid="siv-list-open">
+          List by SIV, for PartnerKonnect
+        </Button>
+      </div>
+
       {fromCache && <OfflineBanner cachedAt={cachedAt} />}
 
       <SearchFilterBar
@@ -305,6 +314,14 @@ export default function IncomingPage() {
           findDuplicate={findDuplicate}
           onClose={() => { setPhotoFill(null); reloadAll(); }}
           onChanged={reloadAll}
+        />
+      )}
+
+      {sivList && (
+        <SivListScreen
+          truckloads={all}
+          onClose={() => setSivList(false)}
+          onOpenTruckload={(t) => { setSivList(false); setOpened(t); }}
         />
       )}
 
