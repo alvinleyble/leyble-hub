@@ -78,22 +78,60 @@ export function isBelowMinVersion(installed, minVersion) {
 }
 
 /**
+ * How long one ask of the native side may take before it is given up on. Answers
+ * measured on the emulator took 0.1–75 ms (median 5 ms with the PC under heavy load),
+ * so 2 s is far past any real answer; an ask still silent by then has been lost, not
+ * delayed (see getAppInfo).
+ */
+export const APP_INFO_TIMEOUT_MS = 2000;
+
+const TIMED_OUT = Symbol('timed-out');
+
+let mockNativeGetInfo = null;
+
+function storeNativeInfo(info) {
+  cachedAppInfo = {
+    version: info?.version || DEFAULT_VERSION,
+    build: info?.build || DEFAULT_BUILD,
+    id: info?.id || DEFAULT_APP_ID,
+  };
+}
+
+// One real request to the native side. Whenever it answers — in time or late — the
+// answer lands in the cache, so later requests carry the true version and build even
+// if this ask was already given up on.
+function askNative(timeoutMs) {
+  const call = Promise.resolve().then(() => (mockNativeGetInfo || (() => App.getInfo()))());
+  const answered = call.then(
+    (info) => { storeNativeInfo(info); return true; },
+    () => true, // Rejected: keep cached / default values, exactly as before
+  );
+  let timer;
+  const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs); });
+  return Promise.race([answered, limit]).finally(() => clearTimeout(timer));
+}
+
+/**
  * Loads native app info if running in Capacitor, or uses defaults/mock in browser/tests.
+ *
+ * Always settles. Capacitor (@capacitor/android 8.4.0) can deliver the first answer
+ * after a page reload to the page that was just replaced, where it is dropped
+ * (https://github.com/ionic-team/capacitor/issues/8616); client/patches/ fixes that
+ * in our build, and this bound is the safety net if any other stall ever leaves an ask
+ * unanswered. AppInfoGate waits on this before mounting the app, so an unbounded wait
+ * here is a spinner that never ends. A silent ask is asked once more (a fresh request,
+ * not a second wait on the first); if that is silent too, the cached / default values
+ * are used, the same as a rejected call.
  */
 export async function getAppInfo() {
   if (mockAppInfo) return mockAppInfo;
 
-  if (Capacitor.isNativePlatform()) {
-    try {
-      const info = await App.getInfo();
-      cachedAppInfo = {
-        version: info.version || DEFAULT_VERSION,
-        build: info.build || DEFAULT_BUILD,
-        id: info.id || DEFAULT_APP_ID,
-      };
-    } catch {
-      // Keep cached / default values if plugin call fails
+  if (mockNativeGetInfo || Capacitor.isNativePlatform()) {
+    for (let ask = 1; ask <= 2; ask += 1) {
+      if (await askNative(APP_INFO_TIMEOUT_MS) !== TIMED_OUT) return cachedAppInfo;
+      console.warn(`[appVersion] App.getInfo gave no answer within ${APP_INFO_TIMEOUT_MS} ms (ask ${ask} of 2)`);
     }
+    console.warn('[appVersion] App.getInfo never answered; using cached or default app info');
   }
   return cachedAppInfo;
 }
@@ -150,4 +188,11 @@ export function setMockAppInfo(info) {
 
 export function setMockPlayStoreOpener(fn) {
   mockPlayStoreOpener = fn;
+}
+
+// Stands in for the native App.getInfo() (and makes getAppInfo take its native path);
+// null restores the real plugin. Also resets the cache to the defaults.
+export function setMockNativeGetInfo(fn) {
+  mockNativeGetInfo = fn;
+  cachedAppInfo = { version: DEFAULT_VERSION, build: DEFAULT_BUILD, id: DEFAULT_APP_ID };
 }
