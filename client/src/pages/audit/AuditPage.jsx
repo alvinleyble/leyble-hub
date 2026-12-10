@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { HISTORY_ACTION as TRUCKLOAD_HISTORY_ACTION } from '../incoming/truckloadStatus.js';
 import { useRefreshListener } from '../../offline/refresh';
 import { Link } from 'react-router-dom';
 import { api } from '../../api/client';
@@ -46,6 +47,7 @@ const ENTITY_LABELS = {
   ticket:    'Ticket',
   station:   'Tablet',
   delivery:  'SIV',
+  truckload: 'Truckload',
 };
 
 const ENTITY_TYPES = Object.keys(ENTITY_LABELS);
@@ -64,6 +66,10 @@ const ACTIVITY_ACTION_LABELS = {
   slot_assigned:  'Slot Assigned',
   device_letter_allocated: 'New Tablet',
   voided:         'Voided',
+  moved:          'Moved',
+  // A truckload's own actions (migration 054), in the words its screen uses.
+  ...Object.fromEntries(Object.entries(TRUCKLOAD_HISTORY_ACTION)
+    .filter(([k]) => !['created', 'edited', 'voided'].includes(k))),
 };
 
 const ACTIVITY_ACTION_COLORS = {

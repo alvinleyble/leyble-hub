@@ -121,6 +121,12 @@ export async function queuedDeliveriesFromOutbox() {
           order_no: p.order_no || null,
           load_no: p.load_no || null,
           load_no_key: paperNumberKey(p.load_no),
+          // Which truckload it was entered into (migration 054): a server id, or this
+          // device's key for a truckload it started blind. Absent on a record queued by
+          // an older build.
+          truckload_id: p.truckload_id ?? null,
+          truckload_key: p.truckload_key ?? null,
+          truckload_number: p.truckload_number ?? null,
           invoice_date: p.invoice_date || null,
           payment_terms_days: p.payment_terms_days ?? null,
           printed_total: moneyText(p.printed_total),

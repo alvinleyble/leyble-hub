@@ -785,6 +785,21 @@ export function notifyOutboxListeners(event = {}) {
 }
 
 /**
+ * Merges `patch` into a record's payload while it is still waiting to be sent, and
+ * leaves it alone once it has been refused or is gone. The record keeps its request
+ * key, so a send already in flight with the older payload is still recognised as the
+ * same record by the server. Used to give papers of a truckload started blind the
+ * number a later paper of that truckload brought (offline/truckloads.js).
+ */
+export async function patchQueuedPayload(id, patch) {
+  const saved = await saveDrainOutcome({ id }, (current) => (current.status === QUEUED
+    ? { payload: { ...current.payload, ...patch } }
+    : {}));
+  if (saved) notifyOutboxListeners({ type: 'patch', record: saved });
+  return saved;
+}
+
+/**
  * Re-points a refused outbox record (in the needs-attention list) to a new customer
  * (or applies payload fixes) and re-queues it for the next drain pass (D8). With no
  * updates it re-queues the record exactly as it is ("Send again as is").
