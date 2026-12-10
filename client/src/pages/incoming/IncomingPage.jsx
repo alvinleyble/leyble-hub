@@ -12,6 +12,7 @@ import OfflineBanner from '../../components/ui/OfflineBanner';
 import { loadWithCache, TRUCKLOADS_CACHE } from '../../offline/backOfficeCache.js';
 import { mergeTruckloads, newTruckloadKey, queuedPapers } from '../../offline/truckloads.js';
 import { subscribeOutbox } from '../../offline/outbox.js';
+import { loadArticleMatches } from '../../offline/articleMatches.js';
 import { paperNumberKey } from '../../utils/sivTotals.js';
 import TruckloadPanel, { Pill } from './TruckloadPanel.jsx';
 import { TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
@@ -100,6 +101,10 @@ export default function IncomingPage() {
   }, [query, status, fromDate, toDate, hasFilters, addToast]);
 
   useEffect(() => { load(); }, [load]);
+  // Hold the remembered article matches while the line is up, so an SIV entered here
+  // later without a connection still knows its products (they are otherwise first read
+  // when a form opens, which may be offline).
+  useEffect(() => { loadArticleMatches().catch(() => {}); }, []);
 
   // Papers entered blind live in the outbox until they drain. Merge them in, or the
   // truck someone deliberately entered during the outage is invisible on exactly the
@@ -111,6 +116,20 @@ export default function IncomingPage() {
   }, [loadQueued]);
 
   useRefreshListener(() => Promise.all([load({ silent: true }), loadQueued()]));
+
+  // A paper entered blind leaves the outbox when it syncs, taking its waiting row with
+  // it; the server's copy has to replace it then, not on the next manual refresh — or
+  // the truck just entered vanishes from the list. Same for coming back online.
+  useEffect(() => {
+    const refresh = () => { load({ silent: true }); loadQueued(); };
+    if (typeof window === 'undefined') return undefined;
+    window.addEventListener('online', refresh);
+    window.addEventListener('leyble:drain-complete', refresh);
+    return () => {
+      window.removeEventListener('online', refresh);
+      window.removeEventListener('leyble:drain-complete', refresh);
+    };
+  }, [load, loadQueued]);
 
   const all = mergeTruckloads(truckloads, queued);
   const display = filterTruckloads(all, { query, status, fromDate, toDate });
