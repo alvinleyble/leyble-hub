@@ -146,7 +146,7 @@ export function SivReviewCard({ view, onPaper, onAccept, productById, onAnswer, 
               {[form.load_no ? `Load No ${form.load_no}` : 'Load No not read', plural(cases, 'case'), pagesText(paper.pages || [])].join(' · ')}
             </p>
           </div>
-          <div className="flex flex-col items-end gap-2">
+          <div className="flex flex-col items-start sm:items-end gap-2">
             <StatusPill view={view} />
             {totals.printed !== null && (
               <p className="text-lg font-bold tabular-nums text-slate-900 whitespace-nowrap">{peso(totals.printed)}</p>
@@ -201,7 +201,7 @@ export function SivReviewCard({ view, onPaper, onAccept, productById, onAnswer, 
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                       <Cell label="Article No" value={l.article_no} onChange={setLine(l._key, 'article_no')} flagged={f('article_no')} testId="review-article-no" />
-                      <Cell label="Description" inputMode="text" value={l.description} onChange={setLine(l._key, 'description')} className="sm:col-span-3" />
+                      <Cell label="Description" inputMode="text" value={l.description} onChange={setLine(l._key, 'description')} className="col-span-2 sm:col-span-3" />
                       <Cell label="Cases" value={l.cases} onChange={setLine(l._key, 'cases')} flagged={f('cases')} testId="review-cases" />
                       <Cell label="Price / case (₱)" inputMode="decimal" right value={l.unit_price} onChange={setLine(l._key, 'unit_price')} flagged={f('unit_price')} testId="review-unit-price" />
                       <Cell label="Amount (₱)" inputMode="decimal" right value={pr.amount} onChange={setLinePrinted(l._key, 'amount')} flagged={f('amount')} testId="review-amount" />
@@ -220,7 +220,7 @@ export function SivReviewCard({ view, onPaper, onAccept, productById, onAnswer, 
                         </FormField>
                       )}
                     </div>
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 min-h-[48px]" data-testid="review-line-product">
+                    <div className="mt-3 flex flex-col items-start sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 min-h-[48px]" data-testid="review-line-product">
                       {product ? (
                         <p className="text-base text-slate-800 min-w-0 break-words">
                           Our product: <span className="font-semibold">{product.sku ? `${product.sku} · ` : ''}{product.name}</span>
@@ -232,7 +232,7 @@ export function SivReviewCard({ view, onPaper, onAccept, productById, onAnswer, 
                       ) : <span />}
                       {!locked && String(l.article_no || '').trim() && (
                         product
-                          ? <Button size="sm" variant="ghost" className="text-blue-800 underline" onClick={() => onChangeMatch(l)}>Change</Button>
+                          ? <Button size="sm" variant="ghost" className="-ml-4 sm:ml-0 text-blue-800 underline" onClick={() => onChangeMatch(l)}>Change</Button>
                           : <Button size="sm" variant="secondary" onClick={onAnswer} data-testid="review-answer-match">Answer</Button>
                       )}
                     </div>
