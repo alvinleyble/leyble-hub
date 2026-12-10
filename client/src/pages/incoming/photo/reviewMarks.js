@@ -331,6 +331,7 @@ function fieldExists(paper, fieldId) {
   const [scope, key] = fieldId.split(':');
   if (scope === 'line') return paper.form.lines.some((l) => l._key === key);
   if (scope === 'empties') return paper.form.empties.some((e) => e._key === key);
+  if (scope === 'returned') return (paper.form.returned_empties || []).some((e) => e._key === key);
   return true;
 }
 
@@ -347,6 +348,11 @@ function formErrorList(paper, errs) {
       if (unreadBlank(`line:${key}:${f}`)) continue; // already marked as not read
       out.push({ fieldId: `line:${key}:${f}`, text: `Item ${i + 1}: ${t}` });
     }
+  }
+  // What went back (typed by the person, never read): an Empties row not finished.
+  for (const [key, re] of Object.entries(errs.returnedErrors || {})) {
+    const i = (paper.form.returned_empties || []).findIndex((e) => e._key === key);
+    for (const [f, t] of Object.entries(re)) out.push({ fieldId: `returned:${key}:${f}`, text: `Empties back, row ${i + 1}: ${t}` });
   }
   return out;
 }

@@ -41,6 +41,11 @@ export const ARTICLE_MATCHES_CACHE = 'articleMatches';
 // device has opened, in full, so one can still be read blind (offline/truckloads.js).
 export const TRUCKLOADS_CACHE = 'truckloads';
 export const TRUCKLOAD_DETAILS_CACHE = 'truckloadDetails';
+// The remembered sizes of empties that go back on the truck, each with its deposit per
+// case (migration 055). Small and unbounded, like the article matches.
+export const EMPTY_SIZES_CACHE = 'emptySizes';
+// The list by SIV, for holding beside PartnerKonnect (offline/sivList.js).
+export const SIV_LIST_CACHE = 'sivList';
 
 // Row caps per cached list. Deliberately generous enough that an outage never runs
 // off the end of what the owner would plausibly scroll, and small enough that the
@@ -49,6 +54,7 @@ export const CACHE_LIMITS = {
   [TICKETS_CACHE]:     300,
   [DELIVERIES_CACHE]:  300,
   [TRUCKLOADS_CACHE]:  300,
+  [SIV_LIST_CACHE]:    500,
   [AUDIT_INVENTORY_CACHE]: 300,
   [AUDIT_ACTIVITY_CACHE]:  300,
 };
@@ -60,6 +66,8 @@ export const CACHE_LIMITS = {
 export const CACHE_MAX_AGE_DAYS = {
   [DELIVERIES_CACHE]:      30,
   [TRUCKLOADS_CACHE]:      30,
+  // PartnerKonnect asks for an SIV weeks after the truck came; hold three months.
+  [SIV_LIST_CACHE]:        90,
   [AUDIT_INVENTORY_CACHE]: 90,
   [AUDIT_ACTIVITY_CACHE]:  90,
 };
@@ -136,7 +144,7 @@ export async function loadWithCache(name, fetcher, { cacheable = true, dateField
 export async function __clearBackOfficeCache() {
   for (const name of [DASHBOARD_CACHE, TICKETS_CACHE, DELIVERIES_CACHE,
                       AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE, ARTICLE_MATCHES_CACHE,
-                      TRUCKLOADS_CACHE, TRUCKLOAD_DETAILS_CACHE]) {
+                      TRUCKLOADS_CACHE, TRUCKLOAD_DETAILS_CACHE, EMPTY_SIZES_CACHE, SIV_LIST_CACHE]) {
     await nativeStore.remove(backOfficeKey(name));
   }
 }

@@ -12,15 +12,24 @@
 //     received_at:   'YYYY-MM-DD'  (the day the truck came; default today),
 //     payment_terms_days, printed_total, containers_amount, notes,
 //     lines:   [{ article_no, description, cases, unit_price, discount_per_case,
-//                 bo_cases, cancelled_cases, cancel_reason, product_id? }],
+//                 bo_cases, cancelled_cases, cancel_reason, product_id?,
+//                 return_deposit_per_case? }],
 //     empties: [{ code, description, delivered, returned, net, deposit_per_case, amount }],
+//     returned_empties: [{ size_name, cases, deposit_per_case }],
 //   }
+//
+// What went back on the truck (migration 055) is typed by the person, never read from
+// a photo: BO and Cancelled per item (the Full part), the empties that went back as
+// rows of a size and a number of cases (`returned_empties`), and — only where the
+// EMPTIES block cannot tell it — the container deposit per case of an item's BO
+// (`return_deposit_per_case`).
 //
 // Every field is optional. Money may be a number or text ("1,234.50", "-10.00"). A line
 // with no product_id is matched to our product from its article number (articleMatches.js),
 // and asked about at confirmation if the article has never been seen.
 
 import { computeSivTotals, paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
+import { computeAmountToPay, dueDate } from '../../utils/sivReturns.js';
 
 // A product's stock unit with a count, read naturally: "1 case", "75 cases", "−1 case",
 // "2.5 cases". Display only — the stored unit is never changed.
@@ -87,6 +96,18 @@ export function emptyLine(over = {}) {
     // re-pointed a remembered match, '' = taken from the remembered match.
     match_source: '',
     notes: '',
+    return_deposit_per_case: '',
+    ...over,
+  };
+}
+
+/** One row of empties that went back: a size, its deposit per case, a number of cases. */
+export function emptyReturnedRow(over = {}) {
+  return {
+    _key: nextKey(),
+    size_name: '', deposit_per_case: '', cases: '',
+    // 'changed' when someone corrected the remembered deposit of this size here.
+    size_source: '',
     ...over,
   };
 }
@@ -116,6 +137,7 @@ export function sivToFormState(siv = {}) {
     product_id:        l.product_id ? String(l.product_id) : '',
     match_source:      l.match_source || '',
     notes:             text(l.notes),
+    return_deposit_per_case: moneyText(l.return_deposit_per_case),
     _legacyQuantity:   l._legacyQuantity,
   }));
   return {
@@ -134,6 +156,9 @@ export function sivToFormState(siv = {}) {
       code: text(e.code), description: text(e.description),
       delivered: text(e.delivered), returned: text(e.returned), net: text(e.net),
       deposit_per_case: moneyText(e.deposit_per_case), amount: moneyText(e.amount),
+    })),
+    returned_empties:   (siv.returned_empties || []).map((e) => emptyReturnedRow({
+      size_name: text(e.size_name), deposit_per_case: moneyText(e.deposit_per_case), cases: text(e.cases),
     })),
   };
 }
@@ -163,9 +188,11 @@ export function deliveryToSiv(d) {
       cancel_reason: it.cancel_reason,
       product_id: it.product_id,
       notes: it.notes,
+      return_deposit_per_case: it.return_deposit_per_case,
       _legacyQuantity: it.cases == null ? Number(it.quantity_received) : undefined,
     })),
     empties: d.empties || [],
+    returned_empties: d.returned_empties || [],
   };
 }
 
@@ -197,6 +224,16 @@ export function filledLines(form) {
   return form.lines.filter((l) => !isBlankLine(l));
 }
 
+const isBlankReturned = (e) => !['size_name', 'cases'].some((k) => String(e[k] ?? '').trim() !== '');
+
+/** The empties-back rows that hold anything. A photo session saved before this piece has none. */
+export function filledReturned(form) {
+  return (form.returned_empties || []).filter((e) => !isBlankReturned(e));
+}
+
+/** Cases that went back full on one line: BO + Cancelled. */
+export const fullBack = (l) => (wholeOrZero(l.bo_cases) || 0) + (wholeOrZero(l.cancelled_cases) || 0);
+
 /** The worked-out Total for what is on the form right now (centavos). */
 export function formTotals(form) {
   const safe = (v) => { try { toCentavos(v); return v; } catch { return null; } };
@@ -207,6 +244,28 @@ export function formTotals(form) {
     containers_amount: safe(form.containers_amount),
     printed_total: safe(form.printed_total),
   });
+}
+
+/**
+ * What PartnerKonnect should ask for the SIV on the form right now, with its parts, and
+ * the due date — worked out as it is typed (utils/sivReturns.js). `truckDay` is the day
+ * the truck came ('YYYY-MM-DD'); the form's own field when not given.
+ */
+export function formAmount(form, truckDay = form.received_at) {
+  const lines = filledLines(form);
+  const result = computeAmountToPay({
+    printed_total: form.printed_total,
+    containers_amount: form.containers_amount,
+    lines: lines.map((l) => ({
+      article_no: l.article_no, description: l.description, cases: Number(l.cases),
+      unit_price: l.unit_price, discount_per_case: l.discount_per_case,
+      bo_cases: l.bo_cases, cancelled_cases: l.cancelled_cases,
+      return_deposit_per_case: l.return_deposit_per_case,
+    })),
+    empties: form.empties.filter((e) => !isBlankEmpties(e)),
+    returned_empties: filledReturned(form),
+  });
+  return { ...result, lineKeys: lines.map((l) => l._key), due: dueDate(truckDay, form.payment_terms_days) };
 }
 
 /**
@@ -262,7 +321,42 @@ export function validateSivForm(form, { deliveryNoRequired = true, findDuplicate
     if (Object.keys(le).length) lineErrors[l._key] = le;
   });
   if (Object.keys(lineErrors).length) e.lineErrors = lineErrors;
+  Object.assign(e, validateReturned(form, lineErrors));
   return e;
+}
+
+/**
+ * Errors in what went back: each empties row needs a size, whole cases and a deposit;
+ * a deposit typed for an item's BO must be an amount. `lineErrors` (by line key) is
+ * added to in place, so the item shows its own error.
+ */
+export function validateReturned(form, lineErrors = {}) {
+  const out = {};
+  const rowErrors = {};
+  for (const r of filledReturned(form)) {
+    const re = {};
+    if (!String(r.size_name).trim()) re.size_name = 'Choose the size.';
+    const n = Number(r.cases);
+    if (!String(r.cases).trim()) re.cases = 'Type the cases.';
+    else if (!Number.isInteger(n) || n <= 0) re.cases = 'Whole cases, more than 0.';
+    let dep = null;
+    try { dep = toCentavos(r.deposit_per_case); } catch { dep = undefined; }
+    if (String(r.size_name).trim() && (dep === null || dep === undefined || dep < 0)) {
+      re.deposit_per_case = 'Type the deposit per case, e.g. 100.00.';
+    }
+    if (Object.keys(re).length) rowErrors[r._key] = re;
+  }
+  if (Object.keys(rowErrors).length) out.returnedErrors = rowErrors;
+  for (const l of filledLines(form)) {
+    if (!fullBack(l) || !String(l.return_deposit_per_case ?? '').trim()) continue;
+    let dep;
+    try { dep = toCentavos(l.return_deposit_per_case); } catch { dep = undefined; }
+    if (dep === undefined || dep < 0) {
+      lineErrors[l._key] = { ...(lineErrors[l._key] || {}), return_deposit_per_case: 'Type the deposit per case, e.g. 100.00.' };
+      out.lineErrors = lineErrors;
+    }
+  }
+  return out;
 }
 
 /** Lines whose article has no product yet — the match question asks about these. */
@@ -301,6 +395,8 @@ export function formToPayload(form) {
       cancel_reason:     Number(blank(l.cancelled_cases) ?? 0) > 0 ? (l.cancel_reason || null) : null,
       match_source:      l.match_source || null,
       notes:             blank(l.notes),
+      // Only for a line with cases that went back; blank means "not typed".
+      return_deposit_per_case: fullBack(l) > 0 ? blank(l.return_deposit_per_case) : null,
       // What goes into stock — read by this device's own catalogue bump while the SIV
       // waits to sync; the server works it out again itself.
       quantity_received: stockedCases(l),
@@ -313,6 +409,12 @@ export function formToPayload(form) {
       net: intOrNull(e.net),
       deposit_per_case: blank(e.deposit_per_case),
       amount: blank(e.amount),
+    })),
+    returned_empties: filledReturned(form).map((e) => ({
+      size_name: blank(e.size_name),
+      cases: intOrNull(e.cases),
+      deposit_per_case: blank(e.deposit_per_case),
+      ...(e.size_source === 'changed' ? { size_source: 'changed' } : {}),
     })),
   };
 }

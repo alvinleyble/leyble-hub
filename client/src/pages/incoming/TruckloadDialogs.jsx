@@ -20,7 +20,7 @@ export const fmtDay = (v) => {
 
 const dayValue = (v) => (!v ? '' : /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v) : new Date(v).toLocaleDateString('en-CA'));
 
-function Dialog({ title, onClose, children, footer, testId, wide = false }) {
+export function Dialog({ title, onClose, children, footer, testId, wide = false }) {
   return (
     <div
       className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/50"
