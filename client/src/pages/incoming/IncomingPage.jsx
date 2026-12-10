@@ -8,6 +8,7 @@ import SearchFilterBar, { FilterField, FILTER_INPUT } from '../../components/ui/
 import ListCard from '../../components/ui/ListCard';
 import { TagBadge } from '../../components/ui/Badge';
 import Spinner from '../../components/ui/Spinner';
+import Button from '../../components/ui/Button';
 import OfflineBanner from '../../components/ui/OfflineBanner';
 import { loadWithCache, TRUCKLOADS_CACHE } from '../../offline/backOfficeCache.js';
 import { mergeTruckloads, newTruckloadKey, queuedPapers } from '../../offline/truckloads.js';
@@ -15,6 +16,8 @@ import { subscribeOutbox } from '../../offline/outbox.js';
 import { loadArticleMatches } from '../../offline/articleMatches.js';
 import { paperNumberKey } from '../../utils/sivTotals.js';
 import TruckloadPanel, { Pill } from './TruckloadPanel.jsx';
+import PhotoFillScreen from './photo/PhotoFillScreen.jsx';
+import { listSessions, subscribePhotoSessions } from '../../offline/paperPhotos.js';
 import { TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
 import {
   MARKS, TRUCKLOAD_STATUS, plural, statusLabel, statusTone, truckloadNumber,
@@ -74,6 +77,10 @@ export default function IncomingPage() {
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt]   = useState(null);
   const [queued, setQueued]       = useState({ sivs: [], manifests: [] });
+  // Papers by photo: the screen open ({ sessionId?, target? }), and the unfinished
+  // photo sessions on this device, which wait here until they are confirmed.
+  const [photoFill, setPhotoFill] = useState(null);
+  const [sessions, setSessions]   = useState([]);
 
   const hasFilters = Boolean(query.trim() || status || fromDate || toDate);
 
@@ -114,6 +121,12 @@ export default function IncomingPage() {
     loadQueued();
     return subscribeOutbox(() => { loadQueued(); });
   }, [loadQueued]);
+
+  useEffect(() => {
+    const loadSessions = () => listSessions().then(setSessions).catch(() => {});
+    loadSessions();
+    return subscribePhotoSessions(loadSessions);
+  }, []);
 
   useRefreshListener(() => Promise.all([load({ silent: true }), loadQueued()]));
 
@@ -169,7 +182,28 @@ export default function IncomingPage() {
       <PageHeader
         title="Incoming Supplies"
         primary={{ label: '+ New truckload', shortLabel: '+ Truckload', onClick: () => setStarting(true), testId: 'truckload-new' }}
+        actions={[{ label: 'Start by photo', icon: 'camera', onClick: () => setPhotoFill({}), testId: 'truckload-photo' }]}
       />
+
+      {sessions.length > 0 && (
+        <div className={`${SECTION_GAP} space-y-2`} data-testid="photofill-unfinished">
+          {sessions.map((s) => {
+            const photos = (s.pages || []).length;
+            const read = (s.papers || []).length;
+            return (
+              <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl border border-blue-300 bg-blue-50">
+                <p className="text-base text-blue-950 min-w-0">
+                  <span className="font-semibold">Papers by photo, not entered yet</span>
+                  {' · '}{plural(photos, 'photo')}{read ? ` · ${plural(read, 'paper')} read` : ''} · started {fmtDay(s.created_at)}
+                </p>
+                <Button variant="secondary" onClick={() => setPhotoFill({ sessionId: s.id })} data-testid="photofill-continue">
+                  Continue
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {fromCache && <OfflineBanner cachedAt={cachedAt} />}
 
@@ -261,6 +295,19 @@ export default function IncomingPage() {
         />
       )}
 
+      {photoFill && (
+        <PhotoFillScreen
+          key={photoFill.sessionId || 'new'}
+          sessionId={photoFill.sessionId || null}
+          target={photoFill.target || null}
+          truckloads={all}
+          queued={queued}
+          findDuplicate={findDuplicate}
+          onClose={() => { setPhotoFill(null); reloadAll(); }}
+          onChanged={reloadAll}
+        />
+      )}
+
       {opened && (
         <TruckloadPanel
           target={opened}
@@ -269,6 +316,7 @@ export default function IncomingPage() {
           findDuplicate={findDuplicate}
           onClose={() => { setOpened(null); reloadAll(); }}
           onChanged={reloadAll}
+          onPhotos={(target) => setPhotoFill({ target })}
         />
       )}
     </Page>

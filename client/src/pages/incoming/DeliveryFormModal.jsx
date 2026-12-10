@@ -28,8 +28,9 @@ const dayOf = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v) : new Da
 const centsOf = (v) => { try { return toCentavos(v) ?? 0; } catch { return 0; } };
 
 // Apply remembered matches to the lines: a line takes the product its article number is
-// matched to, unless the operator answered or changed it on this SIV.
-function applyMatches(lines, matches) {
+// matched to, unless the operator answered or changed it on this SIV. Also used by the
+// photo review screen (photo/PhotoReview.jsx), which holds several SIVs' lines at once.
+export function applyMatches(lines, matches) {
   return lines.map((l) => {
     const key = paperNumberKey(l.article_no);
     if (!key) return l;

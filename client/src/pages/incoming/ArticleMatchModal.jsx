@@ -32,7 +32,7 @@ export default function ArticleMatchModal({ questions, products, onAnswer, onClo
             {title || (questions.length === 1 ? 'Which of our products is this?' : 'Which of our products are these?')}
           </h2>
           <p className="text-base text-slate-600 mt-1">
-            Asked once. Every tablet remembers the answer for the next SIV.
+            Asked once. Every device remembers the answer for the next SIV.
           </p>
         </div>
 

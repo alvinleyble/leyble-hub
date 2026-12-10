@@ -14,6 +14,7 @@ import { formatPeso } from '../../utils/money';
 import { paperNumberKey } from '../../utils/sivTotals.js';
 import { computeTruckloadCheck, describeCheckRow, describeGaps } from '../../utils/truckloadCheck.js';
 import { SivDetail, fmtWhen } from './SivDetail.jsx';
+import { NOT_ON_THIS_DEVICE, PaperPhotoStrip, usePaperPhotos } from './photo/PaperPhotos.jsx';
 import DeliveryFormModal from './DeliveryFormModal';
 import ManifestFormModal from './ManifestFormModal';
 import { ConfirmPapersDialog, MoveDialog, TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
@@ -45,8 +46,9 @@ const sivCases = (d) => (d.items
  * @param {object}   queued        this device's waiting papers ({ sivs, manifests })
  * @param {Function} findDuplicate (exceptId) → (deliveryNoKey) → SIV already holding it
  * @param {Function} onChanged     something was saved; reload the list
+ * @param {Function} [onPhotos]    (truckload) add papers to it by photo
  */
-export default function TruckloadPanel({ target, truckloads, queued, findDuplicate, onClose, onChanged }) {
+export default function TruckloadPanel({ target, truckloads, queued, findDuplicate, onClose, onChanged, onPhotos }) {
   const { addToast } = useToast();
 
   // A truckload started here has no server id until its first paper syncs; then the
@@ -119,6 +121,12 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
   const waitingCount = waiting.sivs.length + waiting.manifests.length;
   const shipmentKey = paperNumberKey(manifest?.shipment_no);
   const title = truckloadNumber({ shipment_no: manifest?.shipment_no, sivs, number_key: base.number_key });
+  // Photos of its papers are kept only on the device that took them.
+  const photos = usePaperPhotos({ shipment_no: manifest?.shipment_no, sivs });
+  const hasPapers = Boolean(manifest) || sivs.length > 0;
+  const photoTarget = serverId
+    ? { id: serverId, received_at: base.received_at }
+    : { _local: true, client_key: localRow?.client_key || target?.client_key, received_at: base.received_at };
 
   const changed = async () => { await onChanged?.(); await load({ quiet: true }); };
   const toggle = (id) => setOpen((s) => {
@@ -274,6 +282,39 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
               )}
             </div>
 
+            {/* ── Photos of the papers ─────────────────────────── */}
+            {(hasPapers || (canEdit && onPhotos)) && (
+              <div className={SECTION} data-testid="truckload-photos">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className={SECTION_TITLE}>Photos of the papers</p>
+                  {canEdit && onPhotos && (
+                    <Button variant="secondary" size="sm" onClick={() => onPhotos(photoTarget)} data-testid="truckload-add-photo">
+                      <NavIcon name="camera" className="w-5 h-5" /> Add papers by photo
+                    </Button>
+                  )}
+                </div>
+                {hasPapers && photos.count === 0 && (
+                  <p className="mt-2 text-base text-slate-700" data-testid="truckload-photos-none">{NOT_ON_THIS_DEVICE}</p>
+                )}
+                {photos.count > 0 && (
+                  <>
+                    <p className="mt-2 mb-3 text-base text-slate-700">
+                      {photos.count === 1 ? '1 photo' : `${photos.count} photos`} on this device. Tap one to see it full size.
+                    </p>
+                    <PaperPhotoStrip
+                      photos={[
+                        ...photos.manifest.map((p) => ({ ...p, paperName: `Load manifest ${manifest?.shipment_no || ''}`.trim() })),
+                        ...sivs.filter((d, i) => sivs.findIndex((x) => paperNumberKey(x.delivery_no) === paperNumberKey(d.delivery_no)) === i)
+                          .flatMap((d) => (photos.sivs.get(paperNumberKey(d.delivery_no)) || [])
+                          .map((p) => ({ ...p, paperName: `SIV ${d.delivery_no}` }))),
+                      ]}
+                      name="Photo" testId="truckload-photo-strip"
+                    />
+                  </>
+                )}
+              </div>
+            )}
+
             {/* ── Status ───────────────────────────────────────── */}
             {!voided && !isLocal && (
               <div className={SECTION}>
@@ -381,6 +422,9 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
               ) : (
                 <ManifestView
                   manifest={manifest} matches={matches}
+                  photos={photos.manifest.length > 0 && (
+                    <PaperPhotoStrip photos={photos.manifest} name={`Load manifest ${manifest.shipment_no || ''}`.trim()} testId="manifest-photos" />
+                  )}
                   actions={!manifest._unsynced && canEdit && (
                     <>
                       <div className="flex flex-wrap gap-2">
@@ -477,6 +521,11 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                         </button>
                         {isOpen && (
                           <div className="border-t border-slate-300">
+                            {photos.sivs.get(paperNumberKey(d.delivery_no))?.length > 0 && (
+                              <div className="px-4 pt-4">
+                                <PaperPhotoStrip photos={photos.sivs.get(paperNumberKey(d.delivery_no))} name={`SIV ${d.delivery_no}`} testId="siv-photos" />
+                              </div>
+                            )}
                             <SivDetail
                               delivery={d}
                               blocked={blocked || voided}
@@ -597,7 +646,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
   );
 }
 
-function ManifestView({ manifest, matches, actions }) {
+function ManifestView({ manifest, matches, actions, photos = null }) {
   const sum = (manifest.lines || []).reduce((n, l) => n + (Number(l.cases) || 0), 0);
   const printed = manifest.printed_total_cases;
   return (
@@ -613,6 +662,7 @@ function ManifestView({ manifest, matches, actions }) {
         </div>
       </div>
       {manifest._unsynced && <TagBadge kind="unsynced" />}
+      {photos}
       <ul className="divide-y divide-slate-200 border border-slate-300 rounded-lg">
         {(manifest.lines || []).map((l) => {
           const ours = l.match || matchFor(matches, l.article_no);

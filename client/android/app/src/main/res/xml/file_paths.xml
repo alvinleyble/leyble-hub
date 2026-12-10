@@ -2,4 +2,6 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <external-path name="my_images" path="." />
     <cache-path name="my_cache_images" path="." />
+    <!-- Photos of truckload papers taken in the app (TextReaderPlugin.java) -->
+    <files-path name="paper_photos" path="photos/" />
 </paths>
