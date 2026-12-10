@@ -34,6 +34,14 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   leading zeros ignored) and the SIV's stock went up once. Same recipe and env as the
   product-code clash run below, plus `TEST_ARTICLE_NO` (an article number with a remembered
   match) and `LOGIN_PASSWORD` if the throwaway accounts do not use the default.
+- `tests/photofill.test.mjs` — Incoming papers by photo on one device (`DEVICE_UDID`,
+  default `emulator-5558`) against a throwaway local backend (`TEST_API_URL`,
+  `TEST_OUTPUT_DIR`): one photo from the device camera (the emulator's made-up scene comes
+  back and is refused), then invented papers of one truck picked in the system photo
+  picker — rendered by `fixtures/make-photofill-papers.mjs`, pushed to the device and
+  removed again afterwards — read, reviewed, confirmed; checks the truckload is Complete,
+  stock went up by each article's cases, and the photos reopen full screen. It creates
+  four throwaway products for the match question, so never point it at a shared database.
 - `helpers/driver.js` — connects to Appium, switches into the Capacitor WebView context, and
   `withSession(fn)` wraps both plus session teardown around a test body.
 - `helpers/auth.js` — `loginAs(driver)` (the login flow every test starts from; defaults to

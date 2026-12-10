@@ -1,0 +1,303 @@
+// A truckload's photographed pages → its papers — pure functions, no React.
+//
+// Pages come in any order. Each read page is an SIV page or a load manifest page
+// (pageKind in manifestRead.js). SIV pages are joined into one SIV by their Delivery No,
+// manifest pages into one manifest by their Shipment Number (leading zeros ignored), in
+// the order of their "Page n of n". A page photographed twice is counted once — the
+// copy that read more values is kept — and the person is told.
+//
+// The joined paper is handed to the forms only through sivToFormState (sivForm.js) and
+// manifestToFormState (manifestForm.js), as the plain objects their headers describe.
+// The printed sums the forms do not keep (each line's amount and discount amount, Sub
+// Total cases, Products, Discount, the EMPTIES totals) ride beside the form as `printed`,
+// so the review screen can check them and the person can correct them.
+
+import { paperNumberKey } from '../../../utils/sivTotals.js';
+import { centsText } from './readText.js';
+import { sivDateToIso } from './sivRead.js';
+import { sivToFormState, DEFAULT_SUPPLIER } from '../sivForm.js';
+import { manifestToFormState } from '../manifestForm.js';
+
+const valuesRead = (placed) => {
+  // How much a page read: a crude count of filled values, to keep the better copy of a
+  // page photographed twice.
+  let n = 0;
+  const walk = (o) => {
+    if (o === null || o === undefined) return;
+    if (Array.isArray(o)) { o.forEach(walk); return; }
+    if (typeof o === 'object') { Object.values(o).forEach(walk); return; }
+    if (o !== false && o !== '') n += 1;
+  };
+  walk(placed);
+  return n;
+};
+
+const first = (vals) => vals.find((v) => v !== null && v !== undefined && v !== '') ?? null;
+
+/**
+ * Groups read pages into papers.
+ *
+ * @param {Array<{id, kind:'siv'|'manifest', placed}>} pages  read pages only, in the
+ *        order they were photographed
+ * @returns {{ sivs: Array<Group>, manifests: Array<Group>, repeats: Array<{pageId, keptId, kind, number, n}> }}
+ *   Group: { key, kind, number, pageIds, pages: [{id, n, of}], placed: [...] } — `placed`
+ *   in page order.
+ */
+export function groupPages(pages) {
+  const groups = new Map();
+  const repeats = [];
+  for (const p of pages) {
+    const number = p.kind === 'siv' ? p.placed.header?.delivery_no : p.placed.shipment_no;
+    const numberKey = paperNumberKey(number);
+    const key = `${p.kind}:${numberKey || `page-${p.id}`}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = { key, kind: p.kind, number: number || null, members: [] };
+      groups.set(key, g);
+    }
+    const counter = p.kind === 'siv' ? p.placed.header?.page : p.placed.page;
+    const n = counter?.n ?? null;
+    // The same page twice: the same page number, or — with no page number read on
+    // either — the same paper with nothing to tell the two apart.
+    const twin = g.members.find((m) => m.n === n);
+    if (twin) {
+      const keepNew = valuesRead(p.placed) > valuesRead(twin.placed);
+      const kept = keepNew ? { id: p.id, n, of: counter?.of ?? null, placed: p.placed } : twin;
+      const dropped = keepNew ? twin.id : p.id;
+      g.members[g.members.indexOf(twin)] = kept;
+      repeats.push({ pageId: dropped, keptId: kept.id, kind: p.kind, number: number || null, n });
+      continue;
+    }
+    g.members.push({ id: p.id, n, of: counter?.of ?? null, placed: p.placed });
+  }
+  const out = { sivs: [], manifests: [], repeats };
+  for (const g of groups.values()) {
+    const members = [...g.members].sort((a, b) => (a.n ?? 99) - (b.n ?? 99));
+    const group = {
+      key: g.key, kind: g.kind, number: g.number,
+      pageIds: members.map((m) => m.id),
+      pages: members.map((m) => ({ id: m.id, n: m.n, of: m.of })),
+      placed: members.map((m) => m.placed),
+    };
+    (g.kind === 'siv' ? out.sivs : out.manifests).push(group);
+  }
+  return out;
+}
+
+/** Which pages of a paper are missing, by its "Page n of n". */
+export function missingPages(pages) {
+  const of = first(pages.map((p) => p.of));
+  if (!of) return { known: false, of: null, missing: [] };
+  const have = new Set(pages.map((p) => p.n).filter(Boolean));
+  const missing = [];
+  for (let i = 1; i <= of; i += 1) if (!have.has(i)) missing.push(i);
+  return { known: true, of, missing };
+}
+
+/**
+ * The joined pages of one SIV → { siv, printed, expected }:
+ *   siv       the plain SIV object sivForm.js describes (BO and Cancelled never filled)
+ *   printed   the printed sums the form does not keep, per line by index and per paper
+ *   expected  which values the paper should have carried, so a blank one is marked
+ */
+export function joinSivPages(group) {
+  const pl = group.placed;
+  const header = {};
+  for (const k of ['delivery_no', 'order_no', 'load_no', 'date', 'terms_days']) {
+    header[k] = first(pl.map((p) => p.header?.[k]));
+  }
+  const items = pl.flatMap((p) => p.items || []);
+  const rows = pl.flatMap((p) => p.empties?.rows || []);
+  const summary = {};
+  for (const k of ['products', 'discount', 'containers', 'total']) summary[k] = first(pl.map((p) => p.summary?.[k]));
+  const found = {
+    items: pl.some((p) => p.found?.items),
+    empties: pl.some((p) => p.found?.empties),
+    summary: pl.some((p) => p.found?.summary),
+  };
+  const siv = {
+    supplier_name: DEFAULT_SUPPLIER,
+    delivery_no: header.delivery_no,
+    order_no: header.order_no,
+    load_no: header.load_no,
+    invoice_date: sivDateToIso(header.date),
+    payment_terms_days: header.terms_days,
+    printed_total: centsText(summary.total),
+    containers_amount: centsText(summary.containers),
+    lines: items.map((it) => ({
+      article_no: it.article_no,
+      description: it.description,
+      cases: it.cases,
+      unit_price: centsText(it.unit_price),
+      discount_per_case: centsText(it.disc_case),
+    })),
+    empties: rows.map((r) => ({
+      code: r.code, delivered: r.del, returned: r.ret, net: r.net,
+      deposit_per_case: centsText(r.deposit), amount: centsText(r.amount),
+    })),
+  };
+  const printed = {
+    lines: items.map((it) => ({ amount: centsText(it.amount), disc_amount: centsText(it.disc_amount) })),
+    sub_total_cases: first(pl.map((p) => p.sub_total_cases)),
+    products: centsText(summary.products),
+    discount: centsText(summary.discount),
+    empties_count: first(pl.map((p) => p.empties?.total_count)),
+    empties_amount: centsText(first(pl.map((p) => p.empties?.total_amount))),
+  };
+  // What the paper should have had, for marking a blank. Header on every SIV; the
+  // table's values where the table was found; the summary where it was found.
+  const expected = {
+    header: ['delivery_no', 'load_no', 'invoice_date', 'order_no', 'payment_terms_days'],
+    lines: items.map((it) => ['cases', 'unit_price', 'amount', ...(it.cash_row || it.disc_case !== null || it.disc_amount !== null ? ['discount_per_case', 'disc_amount'] : [])]),
+    sub_total_cases: found.items && items.length > 0,
+    empties: rows.map(() => ['delivered', 'net', 'deposit_per_case', 'amount']),
+    empties_totals: found.empties,
+    summary: found.summary,
+  };
+  return { siv, printed, expected, found };
+}
+
+/** The joined pages of one load manifest → { manifest, printed, expected }. */
+export function joinManifestPages(group) {
+  const pl = group.placed;
+  const manifest = {
+    shipment_no: first(pl.map((p) => p.shipment_no)),
+    delivery_date: first(pl.map((p) => p.delivery_date)),
+    printed_total_cases: first(pl.map((p) => p.total_delivered)),
+    lines: pl.flatMap((p) => p.products || []).map((r) => ({
+      article_no: r.article_no, description: r.description, cases: r.cases,
+    })),
+  };
+  return {
+    manifest,
+    expected: { products: pl.some((p) => p.found?.products), total: pl.some((p) => p.found?.products) },
+  };
+}
+
+const blank = (v) => v === null || v === undefined || String(v).trim() === '';
+
+/**
+ * A joined SIV → the review screen's paper: the form state (through sivToFormState, the
+ * one prefill point), the printed sums keyed by the form's own line keys, and the list of
+ * values that should have been read and were not.
+ */
+export function sivReviewPaper(group, { id } = {}) {
+  const { siv, printed, expected } = joinSivPages(group);
+  const form = sivToFormState(siv);
+  // sivToFormState gives a blank first line when the paper had none; keep the lists
+  // aligned with what was read.
+  const readLines = siv.lines.length;
+  const linePrinted = {};
+  const unread = [];
+  for (const k of expected.header) if (blank(form[k])) unread.push(k);
+  form.lines.slice(0, readLines).forEach((l, i) => {
+    linePrinted[l._key] = { amount: printed.lines[i].amount ?? '', disc_amount: printed.lines[i].disc_amount ?? '' };
+    for (const f of expected.lines[i]) {
+      const v = f === 'amount' || f === 'disc_amount' ? linePrinted[l._key][f] : l[f];
+      if (blank(v)) unread.push(`line:${l._key}:${f}`);
+    }
+  });
+  form.empties.forEach((e, i) => {
+    for (const f of expected.empties[i]) if (blank(e[f])) unread.push(`empties:${e._key}:${f}`);
+  });
+  const paper = {
+    id: id || group.key,
+    kind: 'siv',
+    groupKey: group.key,
+    pageIds: group.pageIds,
+    pages: group.pages,
+    form,
+    printed: {
+      lines: linePrinted,
+      sub_total_cases: printed.sub_total_cases === null ? '' : String(printed.sub_total_cases),
+      products: printed.products ?? '',
+      discount: printed.discount ?? '',
+      empties_count: printed.empties_count === null ? '' : String(printed.empties_count),
+      empties_amount: printed.empties_amount ?? '',
+    },
+    unread,
+    accepted: {},
+    target: 'this',
+    entered: null,
+  };
+  if (expected.sub_total_cases && blank(paper.printed.sub_total_cases)) unread.push('sub_total_cases');
+  if (expected.empties_totals) {
+    if (blank(paper.printed.empties_count)) unread.push('empties_count');
+    if (blank(paper.printed.empties_amount)) unread.push('empties_amount');
+  }
+  if (expected.summary) {
+    for (const k of ['products', 'discount']) if (blank(paper.printed[k])) unread.push(k);
+    if (blank(form.containers_amount)) unread.push('containers_amount');
+    if (blank(form.printed_total)) unread.push('printed_total');
+  }
+  paper.hasSummary = expected.summary;
+  return paper;
+}
+
+/** A joined load manifest → the review screen's paper, through manifestToFormState. */
+export function manifestReviewPaper(group, { id } = {}) {
+  const { manifest, expected } = joinManifestPages(group);
+  const form = manifestToFormState(manifest);
+  const unread = [];
+  if (blank(form.shipment_no)) unread.push('shipment_no');
+  if (blank(form.delivery_date)) unread.push('delivery_date');
+  if (expected.total && blank(form.printed_total_cases)) unread.push('printed_total_cases');
+  form.lines.slice(0, manifest.lines.length).forEach((l) => {
+    if (blank(l.cases)) unread.push(`line:${l._key}:cases`);
+  });
+  return {
+    id: id || group.key,
+    kind: 'manifest',
+    groupKey: group.key,
+    pageIds: group.pageIds,
+    pages: group.pages,
+    form,
+    unread,
+    accepted: {},
+    target: 'this',
+    entered: null,
+  };
+}
+
+/**
+ * All read pages → review papers, keeping what the person already did to a paper whose
+ * pages have not changed. A paper that gained a page is rebuilt from its pages and the
+ * person's BO, Cancelled and product answers are carried over by article number.
+ *
+ * @param {Array} pages        session pages (only state 'read' ones are used)
+ * @param {Array} [previous]   the review papers held before
+ */
+export function buildReviewPapers(pages, previous = []) {
+  const read = pages.filter((p) => p.state === 'read' && p.placed && (p.kind === 'siv' || p.kind === 'manifest'));
+  const { sivs, manifests, repeats } = groupPages(read);
+  const prevByGroup = new Map(previous.map((p) => [p.groupKey, p]));
+  const prevByPages = new Map(previous.map((p) => [p.pageIds.join('|'), p]));
+  const papers = [];
+  for (const g of [...manifests, ...sivs]) {
+    const same = prevByPages.get(g.pageIds.join('|'));
+    if (same) { papers.push(same); continue; }
+    const fresh = g.kind === 'siv' ? sivReviewPaper(g) : manifestReviewPaper(g);
+    const before = prevByGroup.get(g.key);
+    if (before && g.kind === 'siv') carryOver(before, fresh);
+    if (before) { fresh.target = before.target; fresh.accepted = {}; }
+    papers.push(fresh);
+  }
+  return { papers, repeats };
+}
+
+function carryOver(before, fresh) {
+  const byArticle = new Map();
+  for (const l of before.form.lines) {
+    const k = paperNumberKey(l.article_no);
+    if (k && !byArticle.has(k)) byArticle.set(k, l);
+  }
+  fresh.form.lines = fresh.form.lines.map((l) => {
+    const old = byArticle.get(paperNumberKey(l.article_no));
+    if (!old) return l;
+    return {
+      ...l,
+      bo_cases: old.bo_cases, cancelled_cases: old.cancelled_cases, cancel_reason: old.cancel_reason,
+      ...(old.product_id ? { product_id: old.product_id, match_source: old.match_source, _matchKey: old._matchKey } : {}),
+    };
+  });
+}

@@ -196,6 +196,31 @@ const PATHS = {
     </>
   ),
   check: <path d="M4.5 12.5l5 5 10-11" />,
+  camera: (
+    <>
+      <path d="M3.5 8.5a2 2 0 0 1 2-2h2.5l1.5-2h5l1.5 2h2.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+      <circle cx="12" cy="13" r="3.5" />
+    </>
+  ),
+  photo: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+      <circle cx="9" cy="9.5" r="1.5" />
+      <path d="M20.5 15.5l-5-5-9 9" />
+    </>
+  ),
+  zoomIn: (
+    <>
+      <circle cx="10.5" cy="10.5" r="6" />
+      <path d="M15 15l5.5 5.5M10.5 8v5M8 10.5h5" />
+    </>
+  ),
+  zoomOut: (
+    <>
+      <circle cx="10.5" cy="10.5" r="6" />
+      <path d="M15 15l5.5 5.5M8 10.5h5" />
+    </>
+  ),
 };
 
 export default function NavIcon({ name, className = 'w-6 h-6' }) {
