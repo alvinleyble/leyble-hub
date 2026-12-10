@@ -48,7 +48,9 @@ export const SIV_HISTORY_ACTION = { created: 'Entered', edited: 'Corrected', voi
 export function truckloadNumber(t) {
   if (t?.shipment_no) return `Shipment ${t.shipment_no}`;
   const load = (t?.sivs || []).find((s) => s.load_no)?.load_no;
-  return load ? `Load No ${load}` : 'No number yet';
+  if (load) return `Load No ${load}`;
+  // A voided truckload has no live SIV left to read it from; its stored number remains.
+  return t?.number_key ? `Load No ${t.number_key}` : 'No number yet';
 }
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${Number(n) === 1 ? one : many}`;

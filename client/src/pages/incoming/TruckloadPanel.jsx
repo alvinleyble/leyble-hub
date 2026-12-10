@@ -118,7 +118,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
   const totalDiffers = sivs.some((d) => d.delivery_no && d.printed_total != null && !d.total_rule);
   const waitingCount = waiting.sivs.length + waiting.manifests.length;
   const shipmentKey = paperNumberKey(manifest?.shipment_no);
-  const title = truckloadNumber({ shipment_no: manifest?.shipment_no, sivs });
+  const title = truckloadNumber({ shipment_no: manifest?.shipment_no, sivs, number_key: base.number_key });
 
   const changed = async () => { await onChanged?.(); await load({ quiet: true }); };
   const toggle = (id) => setOpen((s) => {

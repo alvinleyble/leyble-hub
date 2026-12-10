@@ -166,7 +166,7 @@ router.get('/truckloads', async (req, res, next) => {
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
     const { rows } = await db.query(
-      `SELECT t.id, t.received_at, t.status, t.confirmed_at, t.voided_at, t.created_at,
+      `SELECT t.id, t.received_at, t.status, t.number_key, t.confirmed_at, t.voided_at, t.created_at,
               u.full_name AS created_by_name,
               m.id AS manifest_id, m.shipment_no,
               COALESCE(s.sivs, '[]'::json) AS sivs,
