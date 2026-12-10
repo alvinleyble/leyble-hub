@@ -165,7 +165,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
       // server found and ask again.
       if (err?.data?.code === 'check_gaps') {
         setDialog({ kind: 'confirm', gaps: err.data.gaps });
-        const e = new Error('The papers changed on another tablet. Look again before confirming.');
+        const e = new Error('The papers changed on another device. Look again before confirming.');
         throw e;
       }
       throw err;
@@ -264,7 +264,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
               </div>
               {isLocal && (
                 <p className="mt-3 text-sm text-slate-700">
-                  Started on this tablet. It is saved with its first paper and syncs when connected.
+                  Started on this device. It is saved with its first paper and syncs when connected.
                 </p>
               )}
               {voided && (
