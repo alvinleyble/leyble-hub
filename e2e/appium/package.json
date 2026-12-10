@@ -18,7 +18,8 @@
     "test:trimmed-default": "node tests/trimmed-default.test.mjs",
     "test:truckload": "node tests/truckload.test.mjs",
     "test:photofill": "node tests/photofill.test.mjs",
-    "test:siv-returns": "node tests/siv-returns.test.mjs"
+    "test:siv-returns": "node tests/siv-returns.test.mjs",
+    "test:price-history": "node tests/price-history.test.mjs"
   },
   "dependencies": {
     "appium": "^3.7.0",

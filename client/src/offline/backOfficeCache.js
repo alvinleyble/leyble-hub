@@ -46,6 +46,11 @@ export const TRUCKLOAD_DETAILS_CACHE = 'truckloadDetails';
 export const EMPTY_SIZES_CACHE = 'emptySizes';
 // The list by SIV, for holding beside PartnerKonnect (offline/sivList.js).
 export const SIV_LIST_CACHE = 'sivList';
+// Coca-Cola's price history (offline/priceHistory.js): every SIV item with an article
+// number plus every pair, for the list of articles; and the products whose Price
+// history this device has opened, for reading one again blind.
+export const ARTICLE_PRICES_CACHE = 'articlePrices';
+export const PRODUCT_PRICE_HISTORY_CACHE = 'productPriceHistory';
 
 // Row caps per cached list. Deliberately generous enough that an outage never runs
 // off the end of what the owner would plausibly scroll, and small enough that the
@@ -144,7 +149,8 @@ export async function loadWithCache(name, fetcher, { cacheable = true, dateField
 export async function __clearBackOfficeCache() {
   for (const name of [DASHBOARD_CACHE, TICKETS_CACHE, DELIVERIES_CACHE,
                       AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE, ARTICLE_MATCHES_CACHE,
-                      TRUCKLOADS_CACHE, TRUCKLOAD_DETAILS_CACHE, EMPTY_SIZES_CACHE, SIV_LIST_CACHE]) {
+                      TRUCKLOADS_CACHE, TRUCKLOAD_DETAILS_CACHE, EMPTY_SIZES_CACHE, SIV_LIST_CACHE,
+                      ARTICLE_PRICES_CACHE, PRODUCT_PRICE_HISTORY_CACHE]) {
     await nativeStore.remove(backOfficeKey(name));
   }
 }

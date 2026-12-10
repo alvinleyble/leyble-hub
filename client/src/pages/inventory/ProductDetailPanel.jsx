@@ -16,6 +16,7 @@ import { updateProductLocalFirst, pendingProductEditIds } from '../../offline/pr
 import { subscribeOutbox } from '../../offline/outbox.js';
 import { STOCK_FIELD, PRICE_FIELD } from '../../offline/reconcile.js';
 import { checkIsOnline } from '../../offline/status.js';
+import ProductPriceHistory from './ProductPriceHistory.jsx';
 
 const INPUT = `w-full h-12 px-4 border border-slate-300 rounded-lg text-base text-slate-900
                focus:outline-none focus:ring-2 focus:ring-blue-600`;
@@ -543,6 +544,9 @@ export default function ProductDetailPanel({ productId, onClose, onSaved, cached
               </div>
             </form>
             )}
+
+            {/* ── Price history: only while "Show everything" is on ── */}
+            <ProductPriceHistory productId={productId} listedPrice={product.base_wholesale_price} />
 
             {/* ── Audit log (stock movements left out while stock counts are hidden) ── */}
             <div className="px-6 py-5">

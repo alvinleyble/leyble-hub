@@ -15,6 +15,9 @@ import ArticleMatchModal from './ArticleMatchModal';
 import SivTotals from './SivTotals';
 import ReturnsSection from './ReturnsSection';
 import AmountToPay from './AmountToPay';
+import PriceMark from '../../components/priceHistory/PriceMark.jsx';
+import useMarkHistory from '../../components/priceHistory/useMarkHistory.js';
+import { lineMark } from '../../utils/priceHistory.js';
 import {
   CANCEL_REASONS, deliveryToSiv, emptyEmptiesLine, emptyLine, filledLines, formAmount, formToPayload,
   formTotals, stockedCases, sivToFormState, unmatchedLines, validateSivForm,
@@ -78,6 +81,8 @@ export default function DeliveryFormModal({
   const [question, setQuestion] = useState(null); // { mode: 'confirm'|'change', questions }
   // The remembered sizes of empties that go back (migration 055).
   const [sizes, setSizes]       = useState(new Map());
+  // Up or down since last time, beside each item. Read in the background; never waited on.
+  const markHistory = useMarkHistory();
 
   // ADR 0015 §8 — the product picker falls back to the catalogue this device already
   // holds, and the matches to the copy it read last, so a truck can be entered blind.
@@ -303,6 +308,7 @@ export default function DeliveryFormModal({
                       onChange={(field, value) => updateLine(line._key, field, value)}
                       onRemove={() => removeLine(line._key)}
                       onChangeMatch={() => askChange(line)}
+                      priceMark={lineMark(markHistory?.history, line, form.received_at, markHistory?.unknownKeys)}
                     />
                   ))}
                 </div>
@@ -391,7 +397,7 @@ export default function DeliveryFormModal({
   );
 }
 
-function SivLine({ index, line, errors, product, matched, onChange, onRemove, onChangeMatch }) {
+function SivLine({ index, line, errors, product, matched, onChange, onRemove, onChangeMatch, priceMark = null }) {
   const set = (field) => (e) => onChange(field, e.target.value);
   const cases = Number(line.cases);
   const validCases = Number.isInteger(cases) && cases > 0;
@@ -490,6 +496,8 @@ function SivLine({ index, line, errors, product, matched, onChange, onRemove, on
           </FormField>
         )}
       </div>
+
+      {priceMark && <div className="mt-3"><PriceMark change={priceMark} testId="siv-price-mark" /></div>}
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-base">
         <div className="flex flex-wrap items-center gap-2">

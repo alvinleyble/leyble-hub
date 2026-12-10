@@ -13,6 +13,7 @@ import PersonnelPage from './pages/personnel/PersonnelPage';
 import OrdersPage from './pages/orders/OrdersPage';
 import OrderDetailPage from './pages/orders/OrderDetailPage';
 import IncomingPage from './pages/incoming/IncomingPage';
+import ArticlesPage from './pages/incoming/ArticlesPage';
 import TicketsPage from './pages/tickets/TicketsPage';
 import AuditPage from './pages/audit/AuditPage';
 import SettingsPage from './pages/SettingsPage';
@@ -77,6 +78,7 @@ function AppRoutes() {
           <Route path="/inventory"    element={<InventoryPage />} />
           <Route path="/customers/*"  element={<CustomersPage />} />
           <Route path="/incoming"     element={<EverythingRoute><IncomingPage /></EverythingRoute>} />
+          <Route path="/incoming/articles" element={<EverythingRoute><ArticlesPage /></EverythingRoute>} />
           <Route path="/personnel/*"  element={<EverythingRoute><PersonnelPage /></EverythingRoute>} />
           <Route path="/tickets"      element={<EverythingRoute><TicketsPage /></EverythingRoute>} />
           <Route path="/audit"        element={<EverythingRoute><AuditPage /></EverythingRoute>} />
