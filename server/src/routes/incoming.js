@@ -32,6 +32,9 @@ router.use(requireAuth);
 // The truckload and its load manifest (migration 054). Registered first: GET /:id below
 // would otherwise read "truckloads" and "manifests" as an SIV id.
 router.use(require('./truckloads'));
+// Coca-Cola's price history and the list of articles with their pairs. Registered here
+// for the same reason.
+router.use(require('./priceHistory'));
 
 // ─── SIV entry (migration 053) ──────────────────────────────────────────────
 //
@@ -604,32 +607,9 @@ router.get('/article-matches', async (req, res, next) => {
   }
 });
 
-// PUT /api/v1/incoming/article-matches/:articleNo — change (or set) what an article
-// number means. SIV lines already saved keep the product they were entered with.
-router.put('/article-matches/:articleNo', async (req, res, next) => {
-  try {
-    const key = paperNumberKey(req.params.articleNo);
-    const productId = Number(req.body?.product_id);
-    if (!key) return res.status(400).json({ error: 'Article number is required' });
-    if (!Number.isInteger(productId) || productId <= 0) {
-      return res.status(400).json({ error: 'product_id is required' });
-    }
-    await rememberMatches(db, [{
-      article_no: req.params.articleNo, description: blankToNull(req.body?.description),
-      product_id: productId, match_source: 'changed',
-    }], req.user.id);
-    const { rows: [row] } = await db.query(
-      `SELECT m.article_key, m.article_no, m.description, m.product_id, m.updated_at,
-              p.name AS product_name, p.sku, p.unit, p.is_active
-       FROM supplier_article_matches m JOIN products p ON p.id = m.product_id
-       WHERE m.article_key = $1`,
-      [key]
-    );
-    res.json(row);
-  } catch (err) {
-    next(err);
-  }
-});
+// PUT and DELETE /api/v1/incoming/article-matches/:articleNo — pairing an article
+// from the list of Coca-Cola articles — live in routes/priceHistory.js, which keeps
+// each change in the change log.
 
 // GET /api/v1/incoming/empty-sizes — the remembered sizes of empties (migration 055),
 // each with its deposit per case. Registered above GET /:id.

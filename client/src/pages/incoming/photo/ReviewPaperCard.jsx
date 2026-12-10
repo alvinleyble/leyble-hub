@@ -10,6 +10,9 @@ import ReturnsSection from '../ReturnsSection';
 import AmountToPay from '../AmountToPay';
 import { emptyManifestLine, manifestRowsTotal } from '../manifestForm.js';
 import { plural } from '../truckloadStatus.js';
+import PriceMark from '../../../components/priceHistory/PriceMark.jsx';
+import useMarkHistory from '../../../components/priceHistory/useMarkHistory.js';
+import { lineMark } from '../../../utils/priceHistory.js';
 
 // One paper as read from its photos, on the review screen: every value it holds,
 // editable, with its marks. The SIV's Delivery No is shown large, for a glance at the
@@ -103,6 +106,11 @@ const pagesText = (pages) => {
  * @param {Function} onChangeMatch (line)
  * @param {Function} onPhotos     open this paper's photos
  * @param {ReactNode} actions     extra actions (move / keep / leave out)
+ * @param {Map}      [sizes]      the remembered sizes of empties (migration 055)
+ * @param {Function} [onSizes]    (sizes) a size was added
+ * @param {string}   [truckDay]   the day the truck came ('YYYY-MM-DD'): what the amount's
+ *                                due date counts from, and what each item's "up or down
+ *                                since last time" mark is dated against
  */
 export function SivReviewCard({
   view, onPaper, onAccept, productById, onAnswer, onChangeMatch, onPhotos, actions,
@@ -111,6 +119,7 @@ export function SivReviewCard({
   const { paper, marks } = view;
   const locked = Boolean(paper.entered);
   const [open, setOpen] = useState(() => view.blocking.length > 0);
+  const markHistory = useMarkHistory();
   const flagged = new Set(marks.filter((m) => !m.resolved && m.level !== 'info').flatMap((m) => m.fields));
   const form = paper.form;
   const totals = formTotals(form);
@@ -257,6 +266,10 @@ export function SivReviewCard({
                           : <Button size="sm" variant="secondary" onClick={onAnswer} data-testid="review-answer-match">Answer</Button>
                       )}
                     </div>
+                    {(() => {
+                      const mark = lineMark(markHistory?.history, l, truckDay || form.received_at, markHistory?.unknownKeys);
+                      return mark ? <div className="mb-2"><PriceMark change={mark} testId="review-price-mark" /></div> : null;
+                    })()}
                     {Number.isInteger(Number(l.cases)) && Number(l.cases) > 0 && (
                       <p className="text-base text-slate-700">Into stock: <span className="font-semibold tabular-nums">{into}</span> {into === 1 ? 'case' : 'cases'}</p>
                     )}

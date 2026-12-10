@@ -13,6 +13,7 @@ import {
 } from '../../../offline/truckloads.js';
 import { keepPhotos, loadSession, removeSession, saveSession } from '../../../offline/paperPhotos.js';
 import { drainOutbox } from '../../../offline/outbox.js';
+import { dayOf } from '../../../utils/priceHistory.js';
 import { paperNumberKey } from '../../../utils/sivTotals.js';
 import { describeCheckRow } from '../../../utils/truckloadCheck.js';
 import { applyMatches } from '../DeliveryFormModal.jsx';
@@ -384,7 +385,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     <SivReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
                    productById={productById} onAnswer={() => askMatches(false)} onChangeMatch={changeMatch}
                    onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)}
-                   sizes={sizes} onSizes={setSizes} truckDay={session?.day} />
+                   sizes={sizes} onSizes={setSizes} truckDay={dayOf(state.row?.received_at) || session?.day} />
   ) : (
     <ManifestReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
                         productNameFor={(a) => { const m = matchFor(matches, a); return m?.product_name ? `${m.sku ? `${m.sku} · ` : ''}${m.product_name}` : null; }}

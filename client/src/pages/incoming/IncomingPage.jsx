@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useRefreshListener } from '../../offline/refresh';
 import { api } from '../../api/client';
 import { useToast } from '../../components/ui/Toast';
@@ -64,6 +65,7 @@ function Marks({ t }) {
 
 export default function IncomingPage() {
   const { addToast } = useToast();
+  const navigate = useNavigate();
 
   const [truckloads, setTruckloads] = useState([]);
   const [loading, setLoading]       = useState(true);
@@ -187,6 +189,13 @@ export default function IncomingPage() {
         primary={{ label: '+ New truckload', shortLabel: '+ Truckload', onClick: () => setStarting(true), testId: 'truckload-new' }}
         actions={[{ label: 'Start by photo', icon: 'camera', onClick: () => setPhotoFill({}), testId: 'truckload-photo' }]}
       />
+
+      {/* The list of Coca-Cola articles: latest MSRP per article, and the pairs. */}
+      <div className={SECTION_GAP}>
+        <Button variant="secondary" onClick={() => navigate('/incoming/articles')} data-testid="incoming-articles">
+          Coca-Cola articles and prices
+        </Button>
+      </div>
 
       {sessions.length > 0 && (
         <div className={`${SECTION_GAP} space-y-2`} data-testid="photofill-unfinished">
