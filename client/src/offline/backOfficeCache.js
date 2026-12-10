@@ -34,6 +34,13 @@ export const TICKETS_CACHE     = 'tickets';
 export const DELIVERIES_CACHE  = 'deliveries';
 export const AUDIT_INVENTORY_CACHE = 'audit.inventory';
 export const AUDIT_ACTIVITY_CACHE  = 'audit.activity';
+// Article number → our product (SIV entry). Small and unbounded: one row per article
+// the store has ever received. Held so a blind tablet still applies remembered matches.
+export const ARTICLE_MATCHES_CACHE = 'articleMatches';
+// The Incoming list, one row per truckload (migration 054), and the truckloads this
+// device has opened, in full, so one can still be read blind (offline/truckloads.js).
+export const TRUCKLOADS_CACHE = 'truckloads';
+export const TRUCKLOAD_DETAILS_CACHE = 'truckloadDetails';
 
 // Row caps per cached list. Deliberately generous enough that an outage never runs
 // off the end of what the owner would plausibly scroll, and small enough that the
@@ -41,6 +48,7 @@ export const AUDIT_ACTIVITY_CACHE  = 'audit.activity';
 export const CACHE_LIMITS = {
   [TICKETS_CACHE]:     300,
   [DELIVERIES_CACHE]:  300,
+  [TRUCKLOADS_CACHE]:  300,
   [AUDIT_INVENTORY_CACHE]: 300,
   [AUDIT_ACTIVITY_CACHE]:  300,
 };
@@ -51,6 +59,7 @@ export const CACHE_LIMITS = {
 // history rather than something being checked against a truck on the forecourt.
 export const CACHE_MAX_AGE_DAYS = {
   [DELIVERIES_CACHE]:      30,
+  [TRUCKLOADS_CACHE]:      30,
   [AUDIT_INVENTORY_CACHE]: 90,
   [AUDIT_ACTIVITY_CACHE]:  90,
 };
@@ -126,7 +135,8 @@ export async function loadWithCache(name, fetcher, { cacheable = true, dateField
 // Test seam.
 export async function __clearBackOfficeCache() {
   for (const name of [DASHBOARD_CACHE, TICKETS_CACHE, DELIVERIES_CACHE,
-                      AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE]) {
+                      AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE, ARTICLE_MATCHES_CACHE,
+                      TRUCKLOADS_CACHE, TRUCKLOAD_DETAILS_CACHE]) {
     await nativeStore.remove(backOfficeKey(name));
   }
 }

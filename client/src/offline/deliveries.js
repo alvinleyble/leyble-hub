@@ -1,6 +1,11 @@
-import { enqueue, drainOutbox, listRecords, QUEUED } from './outbox.js';
+import {
+  enqueue, drainOutbox, listRecords, notifyOutboxListeners, QUEUED, NEEDS_ATTENTION,
+} from './outbox.js';
+import { nativeStore } from './nativeStore.js';
+import { outboxKey } from './keys.js';
 import { issueDeliveryRef } from './station.js';
 import { applyCatalogueDelta, getCachedEntity } from './catalogue.js';
+import { computeSivTotals, centavosToText, paperNumberKey, toCentavos } from '../utils/sivTotals.js';
 
 // ADR 0015 §8 — logging an incoming supplier delivery works fully offline.
 //
@@ -29,7 +34,13 @@ import { applyCatalogueDelta, getCachedEntity } from './catalogue.js';
  * Saves a delivery from this device: reference issued locally, queued, drained.
  * One code path online and blind.
  *
- * @returns {Promise<{record:object, deliveryRef:string, synced:boolean}>}
+ * When the line is up and the server REFUSES the SIV outright — most importantly a
+ * Delivery No that is already entered (409 `duplicate_delivery_no`) — the record is
+ * taken back out of the outbox and `refused` carries the server's reason, so the form
+ * can say so on the spot instead of parking it in Needs attention. Blind, the same
+ * refusal happens at drain and the record waits in Needs attention with that message.
+ *
+ * @returns {Promise<{record:object, deliveryRef:string, synced:boolean, refused?:string}>}
  */
 export async function logDeliveryLocalFirst(payload, { profileKey }) {
   const { delivery_ref } = await issueDeliveryRef();
@@ -45,13 +56,18 @@ export async function logDeliveryLocalFirst(payload, { profileKey }) {
     receiptNumber: delivery_ref,
   });
 
-  await applyLocalRestock(payload.items);
-
   await drainOutbox().catch(() => null);
-  const synced = !(await listRecords().catch(() => []))
-    .some((r) => r.id === record.id);
+  const after = (await listRecords().catch(() => [])).find((r) => r.id === record.id);
 
-  return { record, deliveryRef: delivery_ref, synced };
+  const status = Number(after?.last_error_status);
+  if (after?.status === NEEDS_ATTENTION && status >= 400 && status < 500) {
+    await nativeStore.remove(outboxKey(record.id));
+    notifyOutboxListeners({ type: 'discard' });
+    return { record, deliveryRef: delivery_ref, synced: false, refused: after.last_error || 'Refused' };
+  }
+
+  await applyLocalRestock(payload.items);
+  return { record, deliveryRef: delivery_ref, synced: !after };
 }
 
 // Stock the truck actually left behind, applied to the held catalogue copy so the
@@ -87,20 +103,90 @@ export async function queuedDeliveriesFromOutbox() {
     const records = await listRecords();
     return records
       .filter((r) => r.entity_type === 'delivery' && r.status === QUEUED)
-      .map((r) => ({
-        id: `local-${r.id}`,
-        _outboxId: r.id,
-        delivery_ref: r.payload?.delivery_ref || null,
-        supplier_name: r.payload?.supplier_name || 'Supplier',
-        notes: r.payload?.notes || null,
-        received_at: r.payload?.received_at || r.created_at,
-        item_count: (r.payload?.items || []).length,
-        items: r.payload?.items || [],
-        created_by_name: null,
-        _unsynced: true,
-      }));
+      .map((r) => {
+        const p = r.payload || {};
+        const items = p.items || [];
+        // An SIV waiting to sync shows the same paper fields and Total check as a synced
+        // one, worked out here by the same arithmetic the server will use.
+        const totals = p.delivery_no ? safeTotals(p) : null;
+        return {
+          id: `local-${r.id}`,
+          _outboxId: r.id,
+          delivery_ref: p.delivery_ref || null,
+          supplier_name: p.supplier_name || 'Supplier',
+          notes: p.notes || null,
+          received_at: p.received_at || r.created_at,
+          delivery_no: p.delivery_no || null,
+          delivery_no_key: paperNumberKey(p.delivery_no),
+          order_no: p.order_no || null,
+          load_no: p.load_no || null,
+          load_no_key: paperNumberKey(p.load_no),
+          // Which truckload it was entered into (migration 054): a server id, or this
+          // device's key for a truckload it started blind. Absent on a record queued by
+          // an older build.
+          truckload_id: p.truckload_id ?? null,
+          truckload_key: p.truckload_key ?? null,
+          truckload_number: p.truckload_number ?? null,
+          invoice_date: p.invoice_date || null,
+          payment_terms_days: p.payment_terms_days ?? null,
+          printed_total: moneyText(p.printed_total),
+          containers_amount: moneyText(p.containers_amount),
+          products_amount: totals ? centavosToText(totals.products) : null,
+          discount_amount: totals ? centavosToText(totals.discount) : null,
+          total_plain: totals ? centavosToText(totals.plain) : null,
+          total_with_deduction: totals ? centavosToText(totals.withDeduction) : null,
+          total_rule: totals ? totals.rule : null,
+          item_count: items.length,
+          cases_total: items.reduce((n, it) => n + (Number(it.cases) || 0), 0),
+          bo_total: items.reduce((n, it) => n + (Number(it.bo_cases) || 0), 0),
+          cancelled_total: items.reduce((n, it) => n + (Number(it.cancelled_cases) || 0), 0),
+          items: items.map((it) => ({
+            ...it,
+            unit_price: moneyText(it.unit_price),
+            // The server's name for the price per case, so a waiting row reads like a synced one.
+            unit_cost: moneyText(it.unit_price),
+            discount_per_case: moneyText(it.discount_per_case, { magnitude: true }),
+          })),
+          empties: (p.empties || []).map((e) => ({
+            ...e,
+            deposit_per_case: moneyText(e.deposit_per_case),
+            amount: moneyText(e.amount),
+          })),
+          created_by_name: null,
+          _unsynced: true,
+        };
+      });
   } catch {
     return [];
+  }
+}
+
+// The payload keeps money exactly as typed ("5,600.00", "-8"), which is what the server
+// is sent. The screen formats with Number(), which reads "5,600.00" as NaN and prints
+// ₱0.00 — so a waiting row carries the server's plain shape ("5600.00") instead. A
+// value the arithmetic cannot read is left blank rather than shown as a wrong amount.
+// A cash discount is held as its size, the way the server stores it.
+function moneyText(value, { magnitude = false } = {}) {
+  try {
+    const cents = toCentavos(value);
+    if (cents === null) return null;
+    return centavosToText(magnitude ? Math.abs(cents) : cents);
+  } catch {
+    return null;
+  }
+}
+
+function safeTotals(p) {
+  try {
+    return computeSivTotals({
+      lines: (p.items || []).map((it) => ({
+        cases: it.cases, unit_price: it.unit_price, discount_per_case: it.discount_per_case,
+      })),
+      containers_amount: p.containers_amount,
+      printed_total: p.printed_total,
+    });
+  } catch {
+    return null;
   }
 }
 
