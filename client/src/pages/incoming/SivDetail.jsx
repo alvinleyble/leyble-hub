@@ -5,6 +5,8 @@ import Button from '../../components/ui/Button';
 import { formatPeso } from '../../utils/money';
 import { computeSivTotals, toCentavos } from '../../utils/sivTotals.js';
 import SivTotals from './SivTotals';
+import AmountToPay from './AmountToPay';
+import { computeAmountToPay, dueDate } from '../../utils/sivReturns.js';
 import { cancelReasonLabel, hasHalfCases, unitLabel } from './sivForm.js';
 import { SIV_HISTORY_ACTION, plural } from './truckloadStatus.js';
 
@@ -29,6 +31,7 @@ export const fmtWhen = (v) => new Date(v).toLocaleString('en-PH', {
   month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
 });
 const cents = (v) => { try { return toCentavos(v) ?? 0; } catch { return 0; } };
+const item_label = (it) => [it.article_no, it.product_name || it.description].filter(Boolean).join(' · ') || 'Item';
 
 // The worked-out Total for a saved SIV, from its own lines — the same arithmetic the
 // server stored with it.
@@ -40,6 +43,35 @@ function savedTotals(d) {
     containers_amount: d.containers_amount,
     printed_total: d.printed_total,
   });
+}
+
+// The day the truck came, as the device's calendar reads it.
+export const truckDayOf = (v) => {
+  if (!v) return null;
+  const s = String(v);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString('en-CA');
+};
+
+/**
+ * What PartnerKonnect should ask for a saved (or waiting) SIV, with its parts and due
+ * date (utils/sivReturns.js — the same rule the server's list by SIV runs).
+ */
+export function savedAmount(d) {
+  const result = computeAmountToPay({
+    printed_total: d.printed_total,
+    containers_amount: d.containers_amount,
+    lines: (d.items || []).map((it) => ({
+      article_no: it.article_no, description: it.description, cases: it.cases,
+      unit_price: it.unit_cost ?? it.unit_price, discount_per_case: it.discount_per_case,
+      bo_cases: it.bo_cases, cancelled_cases: it.cancelled_cases,
+      return_deposit_per_case: it.return_deposit_per_case,
+    })),
+    empties: d.empties || [],
+    returned_empties: d.returned_empties || [],
+  });
+  return { ...result, due: dueDate(truckDayOf(d.received_at), d.payment_terms_days) };
 }
 
 /**
@@ -217,6 +249,60 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoid
           <SivTotals totals={savedTotals(delivery)} />
         </div>
       )}
+
+      {delivery.delivery_no && delivery.items && (() => {
+        const amount = savedAmount(delivery);
+        const full = delivery.items.filter((it) => (it.bo_cases || 0) + (it.cancelled_cases || 0) > 0);
+        const returned = delivery.returned_empties || [];
+        return (
+          <>
+            <div className={SECTION} data-testid="siv-returns">
+              <p className={SECTION_TITLE}>Returns — what went back on the truck</p>
+              {!full.length && !returned.length ? (
+                <p className="text-base text-slate-700" data-testid="siv-returns-none">Nothing went back.</p>
+              ) : (
+                <div className="space-y-3">
+                  <div>
+                    <p className="text-base font-semibold text-slate-900">Full</p>
+                    {full.length ? (
+                      <ul className="mt-1 space-y-1">
+                        {full.map((it, i) => (
+                          <li key={it.id ?? i} className="text-base text-slate-800 flex justify-between gap-3">
+                            <span className="min-w-0 break-words">{item_label(it)}</span>
+                            <span className="whitespace-nowrap font-semibold">
+                              {[it.bo_cases ? `BO ${it.bo_cases}` : null, it.cancelled_cases ? `Cancelled ${it.cancelled_cases}` : null].filter(Boolean).join(' · ')}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : <p className="text-base text-slate-700">None.</p>}
+                  </div>
+                  <div>
+                    <p className="text-base font-semibold text-slate-900">Empties</p>
+                    {returned.length ? (
+                      <ul className="mt-1 space-y-1">
+                        {returned.map((e, i) => (
+                          <li key={e.id ?? i} className="text-base text-slate-800 flex justify-between gap-3" data-testid="siv-returned-row">
+                            <span className="min-w-0 break-words">{e.size_name}</span>
+                            <span className="whitespace-nowrap">
+                              <span className="font-semibold">{plural(Number(e.cases), 'case')}</span>
+                              <span className="text-slate-600"> · {PHP(e.deposit_per_case)} a case</span>
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : <p className="text-base text-slate-700">None.</p>}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className={SECTION}>
+              <p className={SECTION_TITLE}>What PartnerKonnect should ask</p>
+              <AmountToPay result={amount} truckDay={truckDayOf(delivery.received_at)} terms={delivery.payment_terms_days} />
+            </div>
+          </>
+        );
+      })()}
 
       {delivery.history?.length > 0 && (
         <div className={SECTION} data-testid="siv-history">

@@ -5,9 +5,14 @@ import FormField from '../../../components/ui/FormField';
 import { formatPeso } from '../../../utils/money';
 import { toCentavos } from '../../../utils/sivTotals.js';
 import { TotalCheck } from '../SivTotals';
-import { CANCEL_REASONS, emptyLine, filledLines, formTotals, stockedCases } from '../sivForm.js';
+import { CANCEL_REASONS, emptyLine, filledLines, formAmount, formTotals, stockedCases, validateReturned } from '../sivForm.js';
+import ReturnsSection from '../ReturnsSection';
+import AmountToPay from '../AmountToPay';
 import { emptyManifestLine, manifestRowsTotal } from '../manifestForm.js';
 import { plural } from '../truckloadStatus.js';
+import PriceMark from '../../../components/priceHistory/PriceMark.jsx';
+import useMarkHistory from '../../../components/priceHistory/useMarkHistory.js';
+import { lineMark } from '../../../utils/priceHistory.js';
 
 // One paper as read from its photos, on the review screen: every value it holds,
 // editable, with its marks. The SIV's Delivery No is shown large, for a glance at the
@@ -101,15 +106,27 @@ const pagesText = (pages) => {
  * @param {Function} onChangeMatch (line)
  * @param {Function} onPhotos     open this paper's photos
  * @param {ReactNode} actions     extra actions (move / keep / leave out)
+ * @param {Map}      [sizes]      the remembered sizes of empties (migration 055)
+ * @param {Function} [onSizes]    (sizes) a size was added
+ * @param {string}   [truckDay]   the day the truck came ('YYYY-MM-DD'): what the amount's
+ *                                due date counts from, and what each item's "up or down
+ *                                since last time" mark is dated against
  */
-export function SivReviewCard({ view, onPaper, onAccept, productById, onAnswer, onChangeMatch, onPhotos, actions }) {
+export function SivReviewCard({
+  view, onPaper, onAccept, productById, onAnswer, onChangeMatch, onPhotos, actions,
+  sizes = new Map(), onSizes = () => {}, truckDay = null,
+}) {
   const { paper, marks } = view;
   const locked = Boolean(paper.entered);
   const [open, setOpen] = useState(() => view.blocking.length > 0);
+  const markHistory = useMarkHistory();
   const flagged = new Set(marks.filter((m) => !m.resolved && m.level !== 'info').flatMap((m) => m.fields));
   const form = paper.form;
   const totals = formTotals(form);
   const cases = filledLines(form).reduce((n, l) => n + (Number(l.cases) || 0), 0);
+  // What went back is typed here, never read from the photo; the amount follows it.
+  const amount = formAmount(form, truckDay || form.received_at);
+  const returnsErrors = validateReturned(form, {});
 
   const setForm = (field) => (value) => onPaper((p) => ({ ...p, form: { ...p.form, [field]: value } }));
   const setLine = (key, field) => (value) => onPaper((p) => ({
@@ -167,6 +184,19 @@ export function SivReviewCard({ view, onPaper, onAccept, productById, onAnswer, 
           {!locked && actions}
         </div>
       </div>
+
+      <section className="px-4 py-4 border-t border-slate-300" data-testid="review-returns">
+        <p className={SECTION_TITLE}>Returns — what went back on the truck</p>
+        <p className="text-sm text-slate-600 mt-1 mb-3">
+          Typed from the RETURNS box, written by hand after unloading. Not read from the photo.
+        </p>
+        <ReturnsSection form={form} locked={locked} sizes={sizes} onSizes={onSizes} errors={returnsErrors}
+                        onForm={(fn) => onPaper((p) => ({ ...p, form: fn(p.form) }))} />
+      </section>
+      <section className="px-4 py-4 border-t border-slate-300" data-testid="review-amount">
+        <p className={`${SECTION_TITLE} mb-3`}>What PartnerKonnect should ask</p>
+        <AmountToPay result={amount} truckDay={truckDay || form.received_at} terms={form.payment_terms_days} />
+      </section>
 
       {open && (
         <fieldset disabled={locked} className="border-t border-slate-300">
@@ -236,6 +266,10 @@ export function SivReviewCard({ view, onPaper, onAccept, productById, onAnswer, 
                           : <Button size="sm" variant="secondary" onClick={onAnswer} data-testid="review-answer-match">Answer</Button>
                       )}
                     </div>
+                    {(() => {
+                      const mark = lineMark(markHistory?.history, l, truckDay || form.received_at, markHistory?.unknownKeys);
+                      return mark ? <div className="mb-2"><PriceMark change={mark} testId="review-price-mark" /></div> : null;
+                    })()}
                     {Number.isInteger(Number(l.cases)) && Number(l.cases) > 0 && (
                       <p className="text-base text-slate-700">Into stock: <span className="font-semibold tabular-nums">{into}</span> {into === 1 ? 'case' : 'cases'}</p>
                     )}

@@ -146,11 +146,17 @@ export async function queuedDeliveriesFromOutbox() {
             // The server's name for the price per case, so a waiting row reads like a synced one.
             unit_cost: moneyText(it.unit_price),
             discount_per_case: moneyText(it.discount_per_case, { magnitude: true }),
+            return_deposit_per_case: moneyText(it.return_deposit_per_case),
           })),
           empties: (p.empties || []).map((e) => ({
             ...e,
             deposit_per_case: moneyText(e.deposit_per_case),
             amount: moneyText(e.amount),
+          })),
+          // What went back on the truck (migration 055); absent from an older build's record.
+          returned_empties: (p.returned_empties || []).map((e) => ({
+            ...e,
+            deposit_per_case: moneyText(e.deposit_per_case),
           })),
           created_by_name: null,
           _unsynced: true,

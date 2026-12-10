@@ -16,6 +16,7 @@ const {
   normalizeClientKey, normalizeTruckloadId, placeInTruckload, logTruckload, lockTruckload,
   createTruckload, afterPapersChanged, truckloadLabels, allQueries,
 } = require('../lib/truckloads');
+const { sivSummary } = require('../lib/sivReturns');
 
 // Matches the partial unique index created by migration 036.
 const DELIVERY_REF_INDEX = 'supplier_deliveries_receipt_number_uniq';
@@ -31,6 +32,9 @@ router.use(requireAuth);
 // The truckload and its load manifest (migration 054). Registered first: GET /:id below
 // would otherwise read "truckloads" and "manifests" as an SIV id.
 router.use(require('./truckloads'));
+// Coca-Cola's price history and the list of articles with their pairs. Registered here
+// for the same reason.
+router.use(require('./priceHistory'));
 
 // ─── SIV entry (migration 053) ──────────────────────────────────────────────
 //
@@ -115,6 +119,11 @@ function sivLineRow(it, index) {
   const discount = Math.abs(money(it.discount_per_case, `Line ${n}: discount`) || 0);
   const articleNo = blankToNull(it.article_no);
   const source = it.match_source === 'asked' || it.match_source === 'changed' ? it.match_source : null;
+  // The container deposit per case of the cases that went back (migration 055), typed
+  // where the EMPTIES block cannot tell it. Absent from an older app's body: the key
+  // itself is then missing, and a correction carries the stored value over.
+  const returnDeposit = money(it.return_deposit_per_case, `Line ${n}: deposit per case for what went back`);
+  if (returnDeposit !== null && returnDeposit < 0) throw badRequest(`Line ${n}: the deposit cannot be negative`);
   return {
     product_id:        Number(it.product_id),
     article_no:        articleNo,
@@ -128,6 +137,8 @@ function sivLineRow(it, index) {
     quantity_received: cases - bo - cancelled,
     notes:             blankToNull(it.notes),
     match_source:      articleNo ? source : null,
+    return_deposit_per_case: bo + cancelled > 0 ? centavosToText(returnDeposit) : null,
+    _returnDepositSent: it.return_deposit_per_case !== undefined,
   };
 }
 
@@ -149,6 +160,8 @@ function legacyLineRow(it) {
     quantity_received: Number(it.quantity_received),
     notes:             blankToNull(it.notes),
     match_source:      null,
+    return_deposit_per_case: null,
+    _returnDepositSent: true,
   };
 }
 
@@ -177,6 +190,72 @@ function emptiesRows(empties) {
     if (Object.values(row).some((v) => v !== null)) rows.push(row);
   });
   return rows;
+}
+
+// What went back on the truck (migration 055): empties as rows of a size in the
+// family's words, a number of cases and the deposit per case the row is entered with.
+// Optional: absent from an older app's body (POST: none; PATCH: unchanged).
+const MAX_RETURNED_ROWS = 30;
+const sizeKey = (name) => String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+function returnedEmptiesRows(list) {
+  if (list === undefined || list === null) return [];
+  if (!Array.isArray(list)) throw badRequest('returned_empties must be a list');
+  if (list.length > MAX_RETURNED_ROWS) throw badRequest(`At most ${MAX_RETURNED_ROWS} rows of empties`);
+  return list.filter(Boolean).map((e, i) => {
+    const n = i + 1;
+    const name = blankToNull(e.size_name)?.replace(/\s+/g, ' ');
+    if (!name) throw badRequest(`Empties back, row ${n}: choose the size`);
+    if (name.length > 40) throw badRequest(`Empties back, row ${n}: the size name is too long`);
+    const cases = wholeNumber(e.cases, `Empties back, row ${n}: cases`, { min: 1 });
+    if (cases === null) throw badRequest(`Empties back, row ${n}: cases is required`);
+    const deposit = money(e.deposit_per_case, `Empties back, row ${n}: deposit per case`, { required: true });
+    if (deposit < 0) throw badRequest(`Empties back, row ${n}: the deposit cannot be negative`);
+    return {
+      size_name: name,
+      cases,
+      deposit_per_case: centavosToText(deposit),
+      size_source: e.size_source === 'changed' ? 'changed' : null,
+      position: i,
+    };
+  });
+}
+
+const describeReturned = (rows) => (rows.length
+  ? rows.map((r) => `${r.size_name} ${r.cases} @ ${Number(r.deposit_per_case).toFixed(2)}`).join(', ')
+  : 'none');
+
+async function insertReturnedEmpties(client, deliveryId, rows) {
+  if (!rows.length) return;
+  const col = (k) => rows.map((r) => r[k]);
+  await client.query(
+    `INSERT INTO supplier_delivery_returned_empties (delivery_id, size_name, cases, deposit_per_case, position)
+     SELECT $1, d.size_name, d.cases, d.deposit_per_case, d.position
+       FROM unnest($2::text[], $3::int[], $4::numeric[], $5::int[]) AS d(size_name, cases, deposit_per_case, position)`,
+    [deliveryId, col('size_name'), col('cases'), col('deposit_per_case'), col('position')]
+  );
+}
+
+// Sizes are remembered for every device the first time one is used; only a deliberate
+// change ('changed') re-prices a remembered size. An SIV keeps its own rows' rates.
+async function rememberSizes(client, rows, userId) {
+  const byKey = new Map();
+  for (const r of rows) {
+    const key = sizeKey(r.size_name);
+    if (!key) continue;
+    const prev = byKey.get(key);
+    if (!prev || r.size_source === 'changed') byKey.set(key, r);
+  }
+  for (const [key, r] of byKey) {
+    await client.query(
+      `INSERT INTO supplier_empty_sizes (name_key, name, deposit_per_case, created_by, updated_by)
+       VALUES ($1, $2, $3, $4, $4)
+       ON CONFLICT (name_key) DO ${r.size_source === 'changed'
+         ? `UPDATE SET deposit_per_case = EXCLUDED.deposit_per_case, name = EXCLUDED.name,
+                       updated_by = EXCLUDED.updated_by, updated_at = NOW()`
+         : 'NOTHING'}`,
+      [key, r.size_name, r.deposit_per_case, userId]
+    );
+  }
 }
 
 // The header fields an SIV adds. `partial` (PATCH) leaves an absent field unchanged.
@@ -246,19 +325,22 @@ async function insertLines(client, deliveryId, rows) {
   await client.query(
     `INSERT INTO supplier_delivery_items
        (delivery_id, product_id, quantity_received, unit_cost, notes,
-        article_no, description, cases, bo_cases, cancelled_cases, cancel_reason, discount_per_case)
+        article_no, description, cases, bo_cases, cancelled_cases, cancel_reason, discount_per_case,
+        return_deposit_per_case)
      SELECT $1, d.product_id, d.quantity_received, d.unit_cost, d.notes,
             d.article_no, d.description, d.cases, d.bo_cases, d.cancelled_cases,
-            d.cancel_reason, d.discount_per_case
+            d.cancel_reason, d.discount_per_case, d.return_deposit_per_case
        FROM unnest($2::int[], $3::numeric[], $4::numeric[], $5::text[], $6::text[], $7::text[],
-                   $8::int[], $9::int[], $10::int[], $11::text[], $12::numeric[])
+                   $8::int[], $9::int[], $10::int[], $11::text[], $12::numeric[], $13::numeric[])
             WITH ORDINALITY
             AS d(product_id, quantity_received, unit_cost, notes, article_no, description,
-                 cases, bo_cases, cancelled_cases, cancel_reason, discount_per_case, ord)
+                 cases, bo_cases, cancelled_cases, cancel_reason, discount_per_case,
+                 return_deposit_per_case, ord)
       ORDER BY d.ord`,
     [deliveryId, col('product_id'), col('quantity_received'), col('unit_cost'), col('notes'),
      col('article_no'), col('description'), col('cases'), col('bo_cases'),
-     col('cancelled_cases'), col('cancel_reason'), col('discount_per_case')]
+     col('cancelled_cases'), col('cancel_reason'), col('discount_per_case'),
+     rows.map((r) => r.return_deposit_per_case ?? null)]
   );
 }
 
@@ -335,7 +417,7 @@ const deliveryName = (d) => (d.delivery_no ? `SIV ${d.delivery_no}` : `Delivery 
 async function getFullDeliveries(ids, runner = db) {
   const list = [...new Set(ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
   if (!list.length) return [];
-  const [{ rows: deliveries }, { rows: items }, { rows: empties }, { rows: activity }, { rows: stock }] = await allQueries(runner, [
+  const [{ rows: deliveries }, { rows: items }, { rows: empties }, { rows: returned }, { rows: activity }, { rows: stock }] = await allQueries(runner, [
     () => runner.query(
       `SELECT sd.*, sd.invoice_date::text AS invoice_date,
               u.full_name AS created_by_name, vu.full_name AS voided_by_name
@@ -356,6 +438,11 @@ async function getFullDeliveries(ids, runner = db) {
     ),
     () => runner.query(
       'SELECT * FROM supplier_delivery_empties WHERE delivery_id = ANY($1::int[]) ORDER BY id',
+      [list]
+    ),
+    () => runner.query(
+      `SELECT id, delivery_id, size_name, cases, deposit_per_case FROM supplier_delivery_returned_empties
+        WHERE delivery_id = ANY($1::int[]) ORDER BY position, id`,
       [list]
     ),
     () => runner.query(
@@ -387,6 +474,7 @@ async function getFullDeliveries(ids, runner = db) {
   };
   const itemsBy = group(items, 'delivery_id');
   const emptiesBy = group(empties, 'delivery_id');
+  const returnedBy = group(returned, 'delivery_id');
   const activityBy = group(activity, 'entity_id');
   const stockBy = group(stock, 'related_delivery_id');
 
@@ -410,6 +498,7 @@ async function getFullDeliveries(ids, runner = db) {
       ...delivery,
       items: itemsBy.get(delivery.id) || [],
       empties: emptiesBy.get(delivery.id) || [],
+      returned_empties: returnedBy.get(delivery.id) || [],
       history,
     };
   });
@@ -427,6 +516,9 @@ function describeLines(rows, productNames) {
     const held = [];
     if (r.bo_cases) held.push(`BO ${r.bo_cases}`);
     if (r.cancelled_cases) held.push(`Cancelled ${r.cancelled_cases}`);
+    if (held.length && r.return_deposit_per_case !== null && r.return_deposit_per_case !== undefined) {
+      held.push(`deposit ${Number(r.return_deposit_per_case).toFixed(2)}/cs`);
+    }
     return `${r.article_no ? `${r.article_no} ` : ''}${name} ${r.cases} cs @ ${Number(r.unit_cost).toFixed(2)}`
       + `${Number(r.discount_per_case) ? ` less ${Number(r.discount_per_case).toFixed(2)}` : ''}`
       + `${held.length ? ` (${held.join(', ')})` : ''}`;
@@ -515,28 +607,99 @@ router.get('/article-matches', async (req, res, next) => {
   }
 });
 
-// PUT /api/v1/incoming/article-matches/:articleNo — change (or set) what an article
-// number means. SIV lines already saved keep the product they were entered with.
-router.put('/article-matches/:articleNo', async (req, res, next) => {
+// PUT and DELETE /api/v1/incoming/article-matches/:articleNo — pairing an article
+// from the list of Coca-Cola articles — live in routes/priceHistory.js, which keeps
+// each change in the change log.
+
+// GET /api/v1/incoming/empty-sizes — the remembered sizes of empties (migration 055),
+// each with its deposit per case. Registered above GET /:id.
+router.get('/empty-sizes', async (req, res, next) => {
   try {
-    const key = paperNumberKey(req.params.articleNo);
-    const productId = Number(req.body?.product_id);
-    if (!key) return res.status(400).json({ error: 'Article number is required' });
-    if (!Number.isInteger(productId) || productId <= 0) {
-      return res.status(400).json({ error: 'product_id is required' });
-    }
-    await rememberMatches(db, [{
-      article_no: req.params.articleNo, description: blankToNull(req.body?.description),
-      product_id: productId, match_source: 'changed',
-    }], req.user.id);
-    const { rows: [row] } = await db.query(
-      `SELECT m.article_key, m.article_no, m.description, m.product_id, m.updated_at,
-              p.name AS product_name, p.sku, p.unit, p.is_active
-       FROM supplier_article_matches m JOIN products p ON p.id = m.product_id
-       WHERE m.article_key = $1`,
-      [key]
+    const { rows } = await db.query(
+      `SELECT name_key, name, deposit_per_case, updated_at FROM supplier_empty_sizes ORDER BY name_key`
     );
-    res.json(row);
+    res.json(rows);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PUT /api/v1/incoming/empty-sizes/:name — remember a size, or correct its deposit per
+// case for every SIV entered after. SIVs already entered keep the rate they have.
+router.put('/empty-sizes/:name', async (req, res, next) => {
+  try {
+    const [row] = returnedEmptiesRows([{
+      size_name: req.params.name, cases: 1, deposit_per_case: req.body?.deposit_per_case, size_source: 'changed',
+    }]);
+    await rememberSizes(db, [row], req.user.id);
+    const { rows: [saved] } = await db.query(
+      'SELECT name_key, name, deposit_per_case, updated_at FROM supplier_empty_sizes WHERE name_key = $1',
+      [sizeKey(row.size_name)]
+    );
+    res.json(saved);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/incoming/sivs — the list by SIV, for holding beside PartnerKonnect: one
+// row per live SIV with its Delivery No, the day the truck came, the due date, the
+// printed Total, what went back, and what PartnerKonnect should ask (lib/sivReturns.js,
+// the same rule the screens use). Voided SIVs are left out. Newest truck first.
+router.get('/sivs', async (req, res, next) => {
+  try {
+    const { rows: sivs } = await db.query(
+      `SELECT sd.id, sd.delivery_no, sd.delivery_no_key, sd.load_no, sd.order_no, sd.delivery_ref,
+              sd.supplier_name, sd.truckload_id, sd.payment_terms_days, sd.printed_total,
+              sd.containers_amount, sd.total_rule, sd.invoice_date::text AS invoice_date,
+              COALESCE(t.received_at, sd.received_at) AS received_at,
+              to_char(COALESCE(t.received_at, sd.received_at) AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') AS truck_day
+         FROM supplier_deliveries sd
+         LEFT JOIN supplier_truckloads t ON t.id = sd.truckload_id
+        WHERE sd.voided_at IS NULL AND sd.delivery_no IS NOT NULL
+        ORDER BY COALESCE(t.received_at, sd.received_at) DESC, sd.id DESC`
+    );
+    const ids = sivs.map((d) => d.id);
+    const [{ rows: items }, { rows: empties }, { rows: returned }] = await Promise.all([
+      db.query(
+        `SELECT delivery_id, article_no, description, cases, unit_cost, discount_per_case,
+                bo_cases, cancelled_cases, return_deposit_per_case
+           FROM supplier_delivery_items WHERE delivery_id = ANY($1::int[]) ORDER BY id`,
+        [ids]
+      ),
+      db.query(
+        `SELECT delivery_id, code, description, delivered, deposit_per_case
+           FROM supplier_delivery_empties WHERE delivery_id = ANY($1::int[]) ORDER BY id`,
+        [ids]
+      ),
+      db.query(
+        `SELECT delivery_id, size_name, cases, deposit_per_case
+           FROM supplier_delivery_returned_empties WHERE delivery_id = ANY($1::int[]) ORDER BY position, id`,
+        [ids]
+      ),
+    ]);
+    const by = (rows) => {
+      const out = new Map();
+      for (const r of rows) {
+        if (!out.has(r.delivery_id)) out.set(r.delivery_id, []);
+        out.get(r.delivery_id).push(r);
+      }
+      return out;
+    };
+    const itemsBy = by(items);
+    const emptiesBy = by(empties);
+    const returnedBy = by(returned);
+    res.json(sivs.map((d) => ({
+      ...d,
+      ...sivSummary({
+        printed_total: d.printed_total,
+        containers_amount: d.containers_amount,
+        payment_terms_days: d.payment_terms_days,
+        lines: (itemsBy.get(d.id) || []).map((it) => ({ ...it, unit_price: it.unit_cost })),
+        empties: emptiesBy.get(d.id) || [],
+        returned_empties: returnedBy.get(d.id) || [],
+      }, d.truck_day),
+    })));
   } catch (err) {
     next(err);
   }
@@ -582,6 +745,7 @@ router.post('/', async (req, res, next) => {
   let rows;
   let header = null;
   let empties = [];
+  let returned = [];
   let requestKey = null;
   let ref = null;
   try {
@@ -589,6 +753,7 @@ router.post('/', async (req, res, next) => {
     if (siv) {
       header = sivHeader(req.body);
       empties = emptiesRows(req.body.empties);
+      returned = returnedEmptiesRows(req.body.returned_empties);
       Object.assign(header, totalsColumns({
         lines: rows, containers_amount: header.containers_amount, printed_total: header.printed_total,
       }));
@@ -663,7 +828,9 @@ router.post('/', async (req, res, next) => {
 
     await insertLines(client, delivery.id, rows);
     await insertEmpties(client, delivery.id, empties);
+    await insertReturnedEmpties(client, delivery.id, returned);
     if (siv) await rememberMatches(client, rows, req.user.id);
+    await rememberSizes(client, returned, req.user.id);
 
     const deltas = {};
     for (const r of rows) {
@@ -679,7 +846,8 @@ router.post('/', async (req, res, next) => {
     const names = await productNameMap(client, rows.map((r) => r.product_id));
     await logActivity(client, {
       entityType: 'delivery', entityId: delivery.id, action: 'created',
-      summary: `${deliveryName(delivery)} entered from ${supplier_name}: ${describeLines(rows, names)}`,
+      summary: `${deliveryName(delivery)} entered from ${supplier_name}: ${describeLines(rows, names)}`
+             + `${returned.length ? `. Empties back: ${describeReturned(returned)}` : ''}`,
       performedBy: req.user.id,
     });
 
@@ -770,10 +938,12 @@ router.patch('/:id', async (req, res, next) => {
   let header = {};
   let newRows;
   let newEmpties;
+  let newReturned;
   try {
     if (siv) header = sivHeader(req.body, { partial: true });
     if (req.body.items !== undefined) newRows = lineRows(req.body.items, siv);
     if (req.body.empties !== undefined) newEmpties = emptiesRows(req.body.empties);
+    if (req.body.returned_empties !== undefined) newReturned = returnedEmptiesRows(req.body.returned_empties);
   } catch (err) {
     return next(err);
   }
@@ -866,6 +1036,17 @@ router.patch('/:id', async (req, res, next) => {
     }
 
     if (newRows) {
+      // An older app knows nothing of the deposit typed for what went back: its lines
+      // carry no such key. Keep what is stored, line by line (same article, same product).
+      if (newRows.every((r) => !r._returnDepositSent)) {
+        const pool = oldItems.filter((o) => o.return_deposit_per_case !== null);
+        for (const r of newRows) {
+          if (r.bo_cases + r.cancelled_cases === 0) continue;
+          const at = pool.findIndex((o) => Number(o.product_id) === Number(r.product_id)
+            && paperNumberKey(o.article_no) === paperNumberKey(r.article_no));
+          if (at >= 0) r.return_deposit_per_case = pool.splice(at, 1)[0].return_deposit_per_case;
+        }
+      }
       await client.query('DELETE FROM supplier_delivery_items WHERE delivery_id = $1', [delivery.id]);
       await insertLines(client, delivery.id, newRows);
       if (siv) await rememberMatches(client, newRows, req.user.id);
@@ -891,6 +1072,23 @@ router.patch('/:id', async (req, res, next) => {
         await insertEmpties(client, delivery.id, newEmpties);
         changes.push('Empties corrected');
       }
+    }
+
+    if (newReturned) {
+      const { rows: oldReturned } = await client.query(
+        `SELECT size_name, cases, deposit_per_case FROM supplier_delivery_returned_empties
+          WHERE delivery_id = $1 ORDER BY position, id`,
+        [delivery.id]
+      );
+      const before = describeReturned(oldReturned);
+      const after = describeReturned(newReturned);
+      if (before !== after) {
+        await client.query('DELETE FROM supplier_delivery_returned_empties WHERE delivery_id = $1', [delivery.id]);
+        await insertReturnedEmpties(client, delivery.id, newReturned);
+        changes.push(`Empties back were: ${before}. Now: ${after}`);
+      }
+      // A size used or re-priced here is remembered even when this SIV's rows are as they were.
+      await rememberSizes(client, newReturned, req.user.id);
     }
 
     if (changes.length) {

@@ -42,6 +42,19 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   removed again afterwards — read, reviewed, confirmed; checks the truckload is Complete,
   stock went up by each article's cases, and the photos reopen full screen. It creates
   four throwaway products for the match question, so never point it at a shared database.
+- `tests/siv-returns.test.mjs` — what went back on the truck, on one device (`DEVICE_UDID`,
+  default `emulator-5556`) against a throwaway local backend (`TEST_API_URL`,
+  `TEST_OUTPUT_DIR`): an invented SIV with a BO, its deposit typed and empties of a size
+  never used before (asked once); checks what PartnerKonnect should ask and the due date
+  follow the typing, the server works out the same amount, the size is remembered, and the
+  list by SIV finds it by its Delivery No typed with a leading zero. It creates one
+  throwaway product and article match, so never point it at a shared database.
+- `tests/price-history.test.mjs` — Coca-Cola's price history on one device against a
+  throwaway local backend (`TEST_API_URL`, `TEST_OUTPUT_DIR`): an invented product and the
+  first SIV of an invented article go in through the API, the second SIV is typed on the
+  device (the item shows "up" before it is confirmed), then the list of Coca-Cola articles,
+  the product's Price history in Inventory, and a change to Our price showing on it. It
+  creates a throwaway product, so never point it at a shared database.
 - `helpers/driver.js` — connects to Appium, switches into the Capacitor WebView context, and
   `withSession(fn)` wraps both plus session teardown around a test body.
 - `helpers/auth.js` — `loginAs(driver)` (the login flow every test starts from; defaults to
