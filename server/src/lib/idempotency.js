@@ -48,7 +48,9 @@
 
 // Whitelist, because the table name is interpolated into SQL. Never take this from
 // a request body.
-const RECEIPT_TABLES = new Set(['orders', 'supplier_deliveries']);
+// `supplier_load_manifests` (migration 054) carries only `request_key` — a manifest has no
+// device-issued reference, so it never takes the receipt-number fallback below.
+const RECEIPT_TABLES = new Set(['orders', 'supplier_deliveries', 'supplier_load_manifests']);
 
 // The same idea for `request_keys.entity_type`: a closed set, never a request field.
 // `order` mutations, and `product` creates (a products row has no `request_key` column

@@ -61,6 +61,10 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    // Reading the photographed truckload papers on the device: ML Kit text recognition
+    // with the Latin model built in, so it reads offline from the first launch
+    // (TextReaderPlugin.java). Free; ML Kit sends Google usage statistics, never images.
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
@@ -68,6 +72,27 @@ dependencies {
 }
 
 apply from: 'capacitor.build.gradle'
+
+// Never ship Capacitor without client/patches/@capacitor+android+*.patch (see
+// client/patches/README.md): without it the first plugin answer after a page reload can
+// be lost, and the app hangs on its start-up spinner. Fails the build when the patch is
+// missing, was skipped (install scripts off) or no longer applies (Capacitor updated).
+def capacitorMessageHandler = new File(project(':capacitor-android').projectDir,
+        'src/main/java/com/getcapacitor/MessageHandler.java')
+tasks.register('verifyCapacitorReplyProxyPatch') {
+    inputs.file(capacitorMessageHandler)
+    doLast {
+        def source = capacitorMessageHandler.text
+        if (!(source =~ /javaScriptReplyProxy\s*=\s*replyProxy;\s*postMessage\(message\.getData\(\)\);/)) {
+            throw new GradleException(
+                "Capacitor is not patched: ${capacitorMessageHandler} does not store the reply " +
+                "channel before handing off the call. The patch in client/patches/ was not applied " +
+                "(run `npm install` in client with install scripts enabled), or Capacitor was updated " +
+                "and the patch no longer applies. Read client/patches/README.md before going on.")
+        }
+    }
+}
+tasks.named('preBuild') { dependsOn 'verifyCapacitorReplyProxyPatch' }
 
 try {
     def servicesJSON = file('google-services.json')

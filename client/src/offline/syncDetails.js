@@ -197,6 +197,12 @@ export function describeRecord(record, lookups = buildLookups()) {
         detail: join(p.supplier_name, Array.isArray(p.items) && p.items.length
           ? `${p.items.length} ${p.items.length === 1 ? 'product' : 'products'}` : null),
       };
+    case 'load_manifest':
+      return {
+        title: `Load manifest ${p.shipment_no || ''}`.trim(),
+        detail: Array.isArray(p.lines) && p.lines.length
+          ? `${p.lines.length} ${p.lines.length === 1 ? 'product row' : 'product rows'}` : null,
+      };
     case 'personnel':
       return { title: `New personnel: ${p.full_name || 'unnamed'}`, detail: null };
     case 'personnel_update': {

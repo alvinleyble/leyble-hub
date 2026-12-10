@@ -159,3 +159,14 @@ export function reconcileKey(id) {
 // Audit Log). Anything else, including no value at all, is off. A device preference,
 // not an account setting: it is never synced and survives logout like the keys above.
 export const SHOW_EVERYTHING_KEY = `${NS}showEverything`;
+
+// ── Photo fill (Incoming) — photos of a truckload's papers, kept on this device ──
+//
+// A photo read session: the photos taken or picked for one truckload, what was read
+// from them and what the person typed on the review screen, until Confirm. One key per
+// session, so leaving the screen or closing the app loses nothing.
+export const PHOTO_SESSION_PREFIX = `${NS}photofill.`;
+// The photos kept after Confirm: one key per photo, tying the file in the app's own
+// storage to its truckload and to the SIV or load manifest it belongs to. The photo
+// files themselves stay where the TextReader bridge put them (files/photos/).
+export const PAPER_PHOTO_PREFIX = `${NS}paperphoto.`;

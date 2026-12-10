@@ -19,7 +19,7 @@ const OrderDetailPage = (await import('../src/pages/orders/OrderDetailPage.jsx')
 const ProductDetailPanel = (await import('../src/pages/inventory/ProductDetailPanel.jsx')).default;
 const CustomerDetailPanel = (await import('../src/pages/customers/CustomerDetailPanel.jsx')).default;
 const PersonnelDetailPanel = (await import('../src/pages/personnel/PersonnelDetailPanel.jsx')).default;
-const DeliveryDetailPanel = (await import('../src/pages/incoming/DeliveryDetailPanel.jsx')).default;
+const { SivDetail } = await import('../src/pages/incoming/SivDetail.jsx');
 
 let originalApiGet, originalApiPost, originalApiPatch, originalApiDel;
 
@@ -454,7 +454,7 @@ test('PersonnelDetailPanel: handles person with undefined is_active without cras
   unmount();
 });
 
-test('DeliveryDetailPanel: renders without crashing when delivery.items is null or undefined', async () => {
+test('SivDetail (an SIV opened in its truckload): renders without crashing when delivery.items is null or undefined', async () => {
   const partialDelivery = {
     id: 5,
     supplier_name: 'San Miguel Brewery Inc.',
@@ -464,18 +464,12 @@ test('DeliveryDetailPanel: renders without crashing when delivery.items is null 
     items: null, // Null items!
   };
 
-  api.get = async (path) => {
-    if (path === '/incoming/5') return partialDelivery;
-    return [];
-  };
-
   const { text, unmount } = render(
     React.createElement(
       ToastProvider,
       null,
-      React.createElement(DeliveryDetailPanel, {
-        deliveryId: 5,
-        onClose: () => {},
+      React.createElement(SivDetail, {
+        delivery: partialDelivery,
         onVoided: () => {},
       })
     )
@@ -487,6 +481,6 @@ test('DeliveryDetailPanel: renders without crashing when delivery.items is null 
 
   const content = text();
   assert.ok(content.includes('San Miguel Brewery Inc.'));
-  assert.ok(content.includes('Products Received (0)'));
+  assert.ok(content.includes('Items (0)')); // the SIV panel's heading (was 'Products Received')
   unmount();
 });

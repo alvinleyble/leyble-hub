@@ -15,11 +15,14 @@
     "test:audit": "node tests/audit.test.mjs",
     "test:concurrency": "node tests/concurrency.test.mjs",
     "test:product-code-clash": "node tests/product-code-clash.test.mjs",
-    "test:trimmed-default": "node tests/trimmed-default.test.mjs"
+    "test:trimmed-default": "node tests/trimmed-default.test.mjs",
+    "test:truckload": "node tests/truckload.test.mjs",
+    "test:photofill": "node tests/photofill.test.mjs"
   },
   "dependencies": {
     "appium": "^3.7.0",
     "appium-uiautomator2-driver": "^8.5.2",
+    "sharp": "^0.35.4",
     "webdriverio": "^9.31.5"
   },
   "allowScripts": {
