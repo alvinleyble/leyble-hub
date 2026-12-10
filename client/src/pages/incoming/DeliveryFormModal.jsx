@@ -6,7 +6,7 @@ import Button from '../../components/ui/Button';
 import FormField from '../../components/ui/FormField';
 import Spinner from '../../components/ui/Spinner';
 import { getCachedProducts } from '../../offline/catalogue.js';
-import { logDeliveryLocalFirst } from '../../offline/deliveries.js';
+import { logSivIntoTruckload } from '../../offline/truckloads.js';
 import { loadArticleMatches, matchFor } from '../../offline/articleMatches.js';
 import { paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
 import { formatPeso } from '../../utils/money';
@@ -23,6 +23,8 @@ const INPUT_ERR = 'border-red-500';
 const SECTION_TITLE = 'text-sm font-bold text-slate-600 uppercase tracking-widest';
 
 const peso = (cents) => formatPeso(cents / 100);
+// The day as a date input holds it; a stored TIMESTAMPTZ read in the tablet's own zone.
+const dayOf = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v) : new Date(v).toLocaleDateString('en-CA'));
 const centsOf = (v) => { try { return toCentavos(v) ?? 0; } catch { return 0; } };
 
 // Apply remembered matches to the lines: a line takes the product its article number is
@@ -47,8 +49,13 @@ function applyMatches(lines, matches) {
  * @param {object}  [prefill]   a plain SIV object to start from — see sivForm.js; the one
  *                              place a later photo reading fills this form
  * @param {(key:string)=>object|null} [findDuplicate]  live SIV already holding a Delivery No
+ * @param {object}  [truckload] the truckload this SIV is entered into (migration 054). The
+ *                              day the truck came is the truckload's: the field shows it
+ *                              and is changed on the truckload, not here.
  */
-export default function DeliveryFormModal({ onClose, onSaved, delivery = null, prefill = null, findDuplicate }) {
+export default function DeliveryFormModal({
+  onClose, onSaved, delivery = null, prefill = null, findDuplicate, truckload = null,
+}) {
   const { addToast } = useToast();
   const isEdit = !!delivery;
   // An entry made before SIV entry has no Delivery No and can be corrected without one.
@@ -58,9 +65,11 @@ export default function DeliveryFormModal({ onClose, onSaved, delivery = null, p
   const [matches, setMatches]   = useState(new Map());
   const [loading, setLoading]   = useState(true);
   const [saving, setSaving]     = useState(false);
-  const [form, setForm]         = useState(() => sivToFormState(
-    isEdit ? deliveryToSiv(delivery) : (prefill || {})
-  ));
+  const truckDay = truckload?.received_at ? dayOf(truckload.received_at) : null;
+  const [form, setForm]         = useState(() => {
+    const state = sivToFormState(isEdit ? deliveryToSiv(delivery) : (prefill || {}));
+    return truckDay ? { ...state, received_at: truckDay } : state;
+  });
   const [errors, setErrors]     = useState({});
   const [question, setQuestion] = useState(null); // { mode: 'confirm'|'change', questions }
 
@@ -145,7 +154,8 @@ export default function DeliveryFormModal({ onClose, onSaved, delivery = null, p
         // One code path online and blind: issue this device's delivery reference,
         // queue it, drain. Connected, that lands in about a second.
         const profileKey = await api.getActiveProfile();
-        const { synced, deliveryRef, refused } = await logDeliveryLocalFirst(payload, { profileKey });
+        const result = await logSivIntoTruckload(payload, truckload, { profileKey });
+        const { synced, deliveryRef, refused } = result;
         if (refused) {
           setErrors({ form: refused, ...(/Delivery No/.test(refused) ? { delivery_no: refused } : {}) });
           addToast(refused, 'error');
@@ -157,6 +167,8 @@ export default function DeliveryFormModal({ onClose, onSaved, delivery = null, p
             : `SIV ${payload.delivery_no} saved on this device (${deliveryRef}) · will sync when connected.`,
           'success'
         );
+        onSaved(result);
+        return;
       }
       onSaved();
     } catch (err) {
@@ -245,8 +257,11 @@ export default function DeliveryFormModal({ onClose, onSaved, delivery = null, p
                   <FormField label="Date on the paper" hint="As printed">
                     <input type="date" value={form.invoice_date} onChange={setField('invoice_date')} className={INPUT} />
                   </FormField>
-                  <FormField label="Day the truck came" required error={errors.received_at}>
-                    <input type="date" value={form.received_at} onChange={setField('received_at')} className={INPUT} />
+                  <FormField label="Day the truck came" required error={errors.received_at}
+                             hint={truckDay ? 'Same for every SIV on this truckload. Change it on the truckload.' : undefined}>
+                    <input type="date" value={form.received_at} onChange={setField('received_at')}
+                           className={`${INPUT} ${truckDay ? 'bg-slate-100 text-slate-700' : ''}`}
+                           disabled={Boolean(truckDay)} data-testid="siv-received-at" />
                   </FormField>
                   <FormField label="Supplier" required error={errors.supplier_name}>
                     <input type="text" value={form.supplier_name} onChange={setField('supplier_name')} className={INPUT} />

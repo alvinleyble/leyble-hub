@@ -12,6 +12,10 @@ const {
 const {
   toCentavos, centavosToText, computeSivTotals, paperNumberKey,
 } = require('../lib/sivTotals');
+const {
+  normalizeClientKey, normalizeTruckloadId, placeInTruckload, logTruckload, lockTruckload,
+  createTruckload, afterPapersChanged, truckloadLabels, allQueries,
+} = require('../lib/truckloads');
 
 // Matches the partial unique index created by migration 036.
 const DELIVERY_REF_INDEX = 'supplier_deliveries_receipt_number_uniq';
@@ -24,6 +28,9 @@ const CANCEL_REASONS = new Set(['wrong_item', 'wrong_booking', 'sotex', 'other']
 
 const router = express.Router();
 router.use(requireAuth);
+// The truckload and its load manifest (migration 054). Registered first: GET /:id below
+// would otherwise read "truckloads" and "manifests" as an SIV id.
+router.use(require('./truckloads'));
 
 // ─── SIV entry (migration 053) ──────────────────────────────────────────────
 //
@@ -323,65 +330,94 @@ async function reconcileDeliveryStock(client, oldItems, newItems, deliveryId, us
 
 const deliveryName = (d) => (d.delivery_no ? `SIV ${d.delivery_no}` : `Delivery #${d.id}`);
 
-async function getFullDelivery(deliveryId, runner = db) {
-  const { rows: [delivery] } = await runner.query(
-    `SELECT sd.*, sd.invoice_date::text AS invoice_date,
-            u.full_name AS created_by_name, vu.full_name AS voided_by_name
-     FROM supplier_deliveries sd
-     LEFT JOIN users u ON u.id = sd.created_by
-     LEFT JOIN users vu ON vu.id = sd.voided_by
-     WHERE sd.id = $1`,
-    [deliveryId]
-  );
-  if (!delivery) return null;
-
-  const [{ rows: items }, { rows: empties }, { rows: activity }, { rows: stock }] = await Promise.all([
-    runner.query(
+// Every SIV in `ids`, in full: its lines, EMPTIES and history. Batched so opening a
+// truckload costs the same handful of round trips however many SIVs it holds.
+async function getFullDeliveries(ids, runner = db) {
+  const list = [...new Set(ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!list.length) return [];
+  const [{ rows: deliveries }, { rows: items }, { rows: empties }, { rows: activity }, { rows: stock }] = await allQueries(runner, [
+    () => runner.query(
+      `SELECT sd.*, sd.invoice_date::text AS invoice_date,
+              u.full_name AS created_by_name, vu.full_name AS voided_by_name
+       FROM supplier_deliveries sd
+       LEFT JOIN users u ON u.id = sd.created_by
+       LEFT JOIN users vu ON vu.id = sd.voided_by
+       WHERE sd.id = ANY($1::int[])
+       ORDER BY sd.id`,
+      [list]
+    ),
+    () => runner.query(
       `SELECT sdi.*, p.name AS product_name, p.sku, p.unit
        FROM supplier_delivery_items sdi
        JOIN products p ON p.id = sdi.product_id
-       WHERE sdi.delivery_id = $1
+       WHERE sdi.delivery_id = ANY($1::int[])
        ORDER BY sdi.id`,
-      [deliveryId]
+      [list]
     ),
-    runner.query(
-      'SELECT * FROM supplier_delivery_empties WHERE delivery_id = $1 ORDER BY id',
-      [deliveryId]
+    () => runner.query(
+      'SELECT * FROM supplier_delivery_empties WHERE delivery_id = ANY($1::int[]) ORDER BY id',
+      [list]
     ),
-    runner.query(
-      `SELECT al.action, al.summary, al.created_at, u.full_name AS performed_by_name
+    () => runner.query(
+      `SELECT al.entity_id, al.action, al.summary, al.created_at, u.full_name AS performed_by_name
        FROM activity_logs al LEFT JOIN users u ON u.id = al.performed_by
-       WHERE al.entity_type = 'delivery' AND al.entity_id = $1`,
-      [deliveryId]
+       WHERE al.entity_type = 'delivery' AND al.entity_id = ANY($1::int[])`,
+      [list]
     ),
-    runner.query(
-      `SELECT ial.action_type, ial.delta, ial.previous_value, ial.new_value, ial.reason,
-              ial.created_at, p.name AS product_name, p.sku, p.unit, u.full_name AS performed_by_name
+    () => runner.query(
+      `SELECT ial.related_delivery_id, ial.action_type, ial.delta, ial.previous_value, ial.new_value,
+              ial.reason, ial.created_at, p.name AS product_name, p.sku, p.unit,
+              u.full_name AS performed_by_name
        FROM inventory_audit_logs ial
        JOIN products p ON p.id = ial.product_id
        LEFT JOIN users u ON u.id = ial.performed_by
-       WHERE ial.related_delivery_id = $1 AND ial.field_changed = 'current_stock'`,
-      [deliveryId]
+       WHERE ial.related_delivery_id = ANY($1::int[]) AND ial.field_changed = 'current_stock'`,
+      [list]
     ),
   ]);
 
-  // Corrections are kept, never overwritten: what was entered and every change after
-  // (activity_logs), and every stock movement it caused (inventory_audit_logs). Both
-  // tables are append-only. Oldest first.
-  const history = [
-    ...activity.map((a) => ({
-      kind: 'change', action: a.action, summary: a.summary,
-      at: a.created_at, by: a.performed_by_name || null,
-    })),
-    ...stock.map((m) => ({
-      kind: 'stock', action: m.action_type,
-      product: m.sku || m.product_name, unit: m.unit,
-      delta: m.delta, previous_value: m.previous_value, new_value: m.new_value,
-      summary: m.reason, at: m.created_at, by: m.performed_by_name || null,
-    })),
-  ].sort((a, b) => new Date(a.at) - new Date(b.at) || (a.kind === 'change' ? -1 : 1));
+  const group = (rows, field) => {
+    const out = new Map();
+    for (const r of rows) {
+      const k = Number(r[field]);
+      if (!out.has(k)) out.set(k, []);
+      out.get(k).push(r);
+    }
+    return out;
+  };
+  const itemsBy = group(items, 'delivery_id');
+  const emptiesBy = group(empties, 'delivery_id');
+  const activityBy = group(activity, 'entity_id');
+  const stockBy = group(stock, 'related_delivery_id');
 
-  return { ...delivery, items, empties, history };
+  return deliveries.map((delivery) => {
+    // Corrections are kept, never overwritten: what was entered and every change after
+    // (activity_logs), and every stock movement it caused (inventory_audit_logs). Both
+    // tables are append-only. Oldest first.
+    const history = [
+      ...(activityBy.get(delivery.id) || []).map((a) => ({
+        kind: 'change', action: a.action, summary: a.summary,
+        at: a.created_at, by: a.performed_by_name || null,
+      })),
+      ...(stockBy.get(delivery.id) || []).map((m) => ({
+        kind: 'stock', action: m.action_type,
+        product: m.sku || m.product_name, unit: m.unit,
+        delta: m.delta, previous_value: m.previous_value, new_value: m.new_value,
+        summary: m.reason, at: m.created_at, by: m.performed_by_name || null,
+      })),
+    ].sort((a, b) => new Date(a.at) - new Date(b.at) || (a.kind === 'change' ? -1 : 1));
+    return {
+      ...delivery,
+      items: itemsBy.get(delivery.id) || [],
+      empties: emptiesBy.get(delivery.id) || [],
+      history,
+    };
+  });
+}
+
+async function getFullDelivery(deliveryId, runner = db) {
+  const [delivery] = await getFullDeliveries([deliveryId], runner);
+  return delivery || null;
 }
 
 function describeLines(rows, productNames) {
@@ -530,6 +566,10 @@ router.put('/article-matches/:articleNo', async (req, res, next) => {
 router.post('/', async (req, res, next) => {
   const { supplier_name, notes, received_at, items, delivery_ref, request_key } = req.body;
   const siv = isSivBody(req.body);
+  // Which truckload (migration 054). All three are absent from piece 1's body and from
+  // the pre-SIV body; such an SIV is placed by its Load No, or in a truckload of its own.
+  let truckloadId = null;
+  let truckloadKey = null;
 
   // Validate input before opening a connection/transaction — an early return after
   // BEGIN would release the client mid-transaction (pg won't auto-rollback).
@@ -554,6 +594,8 @@ router.post('/', async (req, res, next) => {
       }));
     }
     requestKey = normalizeRequestKey(request_key);
+    truckloadId = normalizeTruckloadId(req.body.truckload_id);
+    truckloadKey = normalizeClientKey(req.body.truckload_key);
     if (delivery_ref !== undefined && delivery_ref !== null && delivery_ref !== '') {
       // Accepts both shapes: '1-DEL-00007' from a tablet that has not been updated yet
       // and '1A-DEL-00007' from one that has (ADR 0017 #14).
@@ -591,22 +633,32 @@ router.post('/', async (req, res, next) => {
     await client.query('BEGIN');
 
     const h = header || {};
+    const name = h.delivery_no ? `SIV ${h.delivery_no}` : `Delivery from ${supplier_name}`;
+    // The SIV follows its truckload's day; a truckload it starts takes the day it gave.
+    const placed = await placeInTruckload(client, {
+      truckloadId, truckloadKey,
+      numberHint: req.body.truckload_number, ownNumber: h.load_no,
+      receivedAt: received_at || null, userId: req.user.id,
+      newSummary: `Truckload started with ${name}`,
+    });
+    const truckload = placed.truckload;
+
     const { rows: [delivery] } = await client.query(
       `INSERT INTO supplier_deliveries
          (supplier_name, notes, received_at, created_by,
           receipt_station, receipt_device, receipt_sequence, request_key,
           delivery_no, order_no, load_no, invoice_date, payment_terms_days,
           printed_total, containers_amount, products_amount, discount_amount,
-          total_plain, total_with_deduction, total_rule)
+          total_plain, total_with_deduction, total_rule, truckload_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-               $14, $15, $16, $17, $18, $19, $20)
+               $14, $15, $16, $17, $18, $19, $20, $21)
        RETURNING *`,
-      [supplier_name, notes || null, received_at || new Date().toISOString(), req.user.id,
+      [supplier_name, notes || null, truckload.received_at, req.user.id,
        ref?.station ?? null, ref?.device ?? null, ref?.sequence ?? null, requestKey,
        h.delivery_no ?? null, h.order_no ?? null, h.load_no ?? null, h.invoice_date ?? null,
        h.payment_terms_days ?? null, h.printed_total ?? null, h.containers_amount ?? null,
        h.products_amount ?? null, h.discount_amount ?? null, h.total_plain ?? null,
-       h.total_with_deduction ?? null, h.total_rule ?? null]
+       h.total_with_deduction ?? null, h.total_rule ?? null, truckload.id]
     );
 
     await insertLines(client, delivery.id, rows);
@@ -630,6 +682,15 @@ router.post('/', async (req, res, next) => {
       summary: `${deliveryName(delivery)} entered from ${supplier_name}: ${describeLines(rows, names)}`,
       performedBy: req.user.id,
     });
+
+    const how = placed.how === 'number' && !truckloadId
+      ? ' (joined by its number: the same truck was already entered)'
+      : '';
+    const passed = placed.passedOver
+      ? ` It was meant for a truckload that had been voided, so it went here instead.`
+      : '';
+    await logTruckload(client, truckload.id, 'siv_added', `${deliveryName(delivery)} added${how}.${passed}`, req.user.id);
+    await afterPapersChanged(client, truckload.id, `${deliveryName(delivery)} added`, req.user.id);
 
     await client.query('COMMIT');
     res.status(201).json(await getFullDelivery(delivery.id));
@@ -740,7 +801,7 @@ router.patch('/:id', async (req, res, next) => {
       return res.status(400).json({ error: 'This SIV can only be corrected from the updated app.' });
     }
 
-    const { supplier_name, notes, received_at } = req.body;
+    const { supplier_name, notes } = req.body;
 
     if (supplier_name !== undefined && !String(supplier_name).trim()) {
       await client.query('ROLLBACK');
@@ -763,7 +824,9 @@ router.patch('/:id', async (req, res, next) => {
     const next_ = {
       supplier_name: supplier_name !== undefined ? String(supplier_name).trim() : delivery.supplier_name,
       notes:         notes !== undefined ? (notes || null) : delivery.notes,
-      received_at:   received_at ?? delivery.received_at,
+      // The day the truck came is the truckload's (migration 054): an SIV follows it and
+      // a correction cannot move one SIV's day away from its truck's.
+      received_at:   delivery.received_at,
       ...Object.fromEntries(
         ['delivery_no', 'order_no', 'load_no', 'invoice_date', 'payment_terms_days',
          'printed_total', 'containers_amount']
@@ -836,6 +899,9 @@ router.patch('/:id', async (req, res, next) => {
         summary: `${deliveryName(next_.delivery_no ? { ...next_, id: delivery.id } : delivery)} corrected: ${changes.join('; ')}`,
         performedBy: req.user.id,
       });
+      const named = deliveryName(next_.delivery_no ? { ...next_, id: delivery.id } : delivery);
+      await logTruckload(client, delivery.truckload_id, 'siv_corrected', `${named} corrected`, req.user.id);
+      await afterPapersChanged(client, delivery.truckload_id, `${named} corrected: its articles or cases changed`, req.user.id);
     }
 
     await client.query('COMMIT');
@@ -888,6 +954,8 @@ router.delete('/:id', async (req, res, next) => {
       summary: `${deliveryName(delivery)} voided; the stock it added was taken back`,
       performedBy: req.user.id,
     });
+    await logTruckload(client, delivery.truckload_id, 'siv_voided', `${deliveryName(delivery)} voided`, req.user.id);
+    await afterPapersChanged(client, delivery.truckload_id, `${deliveryName(delivery)} voided`, req.user.id);
 
     await client.query('COMMIT');
     res.status(204).end();
@@ -899,4 +967,84 @@ router.delete('/:id', async (req, res, next) => {
   }
 });
 
+// POST /api/v1/incoming/:id/move — move an SIV to another truckload: `truckload_id`
+// for an existing one, or `new_truckload: true` for a new one (which is also how an SIV
+// is taken out of a truckload it does not belong to). Stock does not change. Kept in
+// the SIV's history and in both truckloads'. Needs a connection.
+router.post('/:id/move', async (req, res, next) => {
+  let targetId = null;
+  try {
+    targetId = normalizeTruckloadId(req.body?.truckload_id);
+  } catch (err) {
+    return next(err);
+  }
+  const toNew = req.body?.new_truckload === true;
+  if (!targetId && !toNew) return res.status(400).json({ error: 'Choose the truckload to move it to' });
+
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [delivery] } = await client.query(
+      'SELECT * FROM supplier_deliveries WHERE id = $1 FOR UPDATE',
+      [req.params.id]
+    );
+    if (!delivery) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'SIV not found' });
+    }
+    if (delivery.voided_at) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'A voided SIV cannot be moved' });
+    }
+    const from = await lockTruckload(client, delivery.truckload_id);
+    let to;
+    if (toNew) {
+      to = await createTruckload(client, {
+        receivedAt: from.received_at, numberKey: delivery.load_no_key, userId: req.user.id,
+        summary: `Truckload started by moving ${deliveryName(delivery)} here`,
+      });
+    } else {
+      if (targetId === Number(delivery.truckload_id)) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'The SIV is already on that truckload' });
+      }
+      to = await lockTruckload(client, targetId);
+      if (!to) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Truckload not found' });
+      }
+      if (to.voided_at) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'That truckload is voided. Choose another.' });
+      }
+    }
+
+    await client.query(
+      'UPDATE supplier_deliveries SET truckload_id = $1, received_at = $2 WHERE id = $3',
+      [to.id, to.received_at, delivery.id]
+    );
+
+    const name = deliveryName(delivery);
+    await afterPapersChanged(client, from.id, `${name} moved away`, req.user.id);
+    await afterPapersChanged(client, to.id, `${name} moved here`, req.user.id);
+    const labels = await truckloadLabels(client, [from.id, to.id]);
+    await logActivity(client, {
+      entityType: 'delivery', entityId: delivery.id, action: 'moved',
+      summary: `${name} moved from ${labels.get(from.id)} to ${labels.get(to.id)}. Stock unchanged.`,
+      performedBy: req.user.id,
+    });
+    await logTruckload(client, from.id, 'siv_moved_out', `${name} moved to ${labels.get(to.id)}`, req.user.id);
+    await logTruckload(client, to.id, 'siv_moved_in', `${name} moved here from ${labels.get(from.id)}`, req.user.id);
+
+    await client.query('COMMIT');
+    res.json({ siv: await getFullDelivery(delivery.id), from_truckload_id: from.id, to_truckload_id: to.id });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    next(err);
+  } finally {
+    client.release();
+  }
+});
+
 module.exports = router;
+module.exports.getFullDeliveries = getFullDeliveries;

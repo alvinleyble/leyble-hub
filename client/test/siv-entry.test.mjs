@@ -19,7 +19,7 @@ import {
   sivToFormState, formToPayload, validateSivForm, stockedCases, formTotals,
   deliveryToSiv, unmatchedLines, hasHalfCases, unitLabel,
 } from '../src/pages/incoming/sivForm.js';
-import { groupByTruck, filterDeliveries } from '../src/pages/incoming/IncomingPage.jsx';
+import { filterTruckloads } from '../src/pages/incoming/IncomingPage.jsx';
 
 const DeliveryFormModal = (await import('../src/pages/incoming/DeliveryFormModal.jsx')).default;
 
@@ -163,28 +163,17 @@ test('the stock unit reads naturally for one and for many', () => {
   assert.equal(unitLabel(3, 'pcs'), 'pcs');
 });
 
-test('SIVs with the same Load No sit together under one truck; one without stands alone', () => {
+test('the list search finds a truckload by a Delivery No, Load No or Shipment Number, leading zeros ignored', () => {
   const rows = [
-    { id: 3, delivery_no: '30', load_no: '9001', load_no_key: '9001', received_at: '2026-12-09T08:00:00Z' },
-    { id: 2, delivery_no: '20', received_at: '2026-12-09T07:00:00Z' },
-    { id: 1, delivery_no: '10', load_no: '0009001', received_at: '2026-12-09T06:00:00Z' },
+    { id: 1, received_at: '2026-12-09', status: 'incomplete', shipment_no: '9001',
+      sivs: [{ id: 11, supplier_name: 'Coca-Cola', delivery_no: '0042001', load_no: '0009001' }] },
+    { id: 2, received_at: '2026-12-09', status: 'complete',
+      sivs: [{ id: 12, supplier_name: 'Other', delivery_no: '5' }] },
   ];
-  const groups = groupByTruck(rows);
-  assert.equal(groups.length, 2);
-  assert.equal(groups[0].load_no, '9001');
-  assert.deepEqual(groups[0].sivs.map((d) => d.id), [3, 1]);
-  assert.equal(groups[0].received_at, '2026-12-09T06:00:00Z', 'the truck came at the earliest');
-  assert.equal(groups[1].load_no, null);
-});
-
-test('the list search finds a Delivery No or Load No as well as the supplier', () => {
-  const rows = [
-    { id: 1, supplier_name: 'Coca-Cola', delivery_no: '0042001', load_no: '77', received_at: '2026-12-09' },
-    { id: 2, supplier_name: 'Other', delivery_no: '5', received_at: '2026-12-09' },
-  ];
-  assert.deepEqual(filterDeliveries(rows, { supplierFilter: '42001' }).map((d) => d.id), [1]);
-  assert.deepEqual(filterDeliveries(rows, { supplierFilter: '0077' }).map((d) => d.id), [1]);
-  assert.deepEqual(filterDeliveries(rows, { supplierFilter: 'other' }).map((d) => d.id), [2]);
+  assert.deepEqual(filterTruckloads(rows, { query: '42001' }).map((t) => t.id), [1]);
+  assert.deepEqual(filterTruckloads(rows, { query: '009001' }).map((t) => t.id), [1]);
+  assert.deepEqual(filterTruckloads(rows, { query: 'other' }).map((t) => t.id), [2]);
+  assert.deepEqual(filterTruckloads(rows, { status: 'complete' }).map((t) => t.id), [2]);
 });
 
 // ── Offline ───────────────────────────────────────────────────────────────────
