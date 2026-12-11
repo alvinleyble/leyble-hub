@@ -90,6 +90,19 @@ function StatusPill({ view }) {
   );
 }
 
+// A photo under SMALL_LONG_SIDE (textReader.js) is read like any other; its paper says,
+// in one plain line, to check the figures against the paper. Nothing is blocked by it.
+export const SMALL_PHOTO_TEXT = 'The photo is small. Check the figures against the paper.';
+
+function SmallPhotoNote() {
+  return (
+    <p className="flex items-start gap-2 text-base text-amber-900 font-semibold" data-testid="review-small-photo">
+      <NavIcon name="warning" className="w-5 h-5 mt-0.5 shrink-0 text-amber-700" />
+      <span>{SMALL_PHOTO_TEXT}</span>
+    </p>
+  );
+}
+
 const pagesText = (pages) => {
   const of = pages.find((p) => p.of)?.of;
   const ns = pages.map((p) => p.n).filter(Boolean);
@@ -106,6 +119,7 @@ const pagesText = (pages) => {
  * @param {Function} onChangeMatch (line)
  * @param {Function} onPhotos     open this paper's photos
  * @param {ReactNode} actions     extra actions (move / keep / leave out)
+ * @param {boolean}  [smallPhoto] a photo of this paper is under SMALL_LONG_SIDE
  * @param {Map}      [sizes]      the remembered sizes of empties (migration 055)
  * @param {Function} [onSizes]    (sizes) a size was added
  * @param {string}   [truckDay]   the day the truck came ('YYYY-MM-DD'): what the amount's
@@ -114,7 +128,7 @@ const pagesText = (pages) => {
  */
 export function SivReviewCard({
   view, onPaper, onAccept, productById, onAnswer, onChangeMatch, onPhotos, actions,
-  sizes = new Map(), onSizes = () => {}, truckDay = null,
+  sizes = new Map(), onSizes = () => {}, truckDay = null, smallPhoto = false,
 }) {
   const { paper, marks } = view;
   const locked = Boolean(paper.entered);
@@ -172,6 +186,7 @@ export function SivReviewCard({
         </div>
 
         {paper.error && <p role="alert" className="text-base text-red-700 font-medium">{paper.error}</p>}
+        {smallPhoto && !locked && <SmallPhotoNote />}
         {!locked && <MarkList marks={marks} onAccept={onAccept} />}
 
         <div className="flex flex-wrap gap-2">
@@ -326,7 +341,7 @@ export function SivReviewCard({
   );
 }
 
-export function ManifestReviewCard({ view, onPaper, onAccept, productNameFor, onPhotos, actions }) {
+export function ManifestReviewCard({ view, onPaper, onAccept, productNameFor, onPhotos, actions, smallPhoto = false }) {
   const { paper, marks } = view;
   const locked = Boolean(paper.entered);
   const [open, setOpen] = useState(true);
@@ -360,6 +375,7 @@ export function ManifestReviewCard({ view, onPaper, onAccept, productNameFor, on
           <StatusPill view={view} />
         </div>
         {paper.error && <p role="alert" className="text-base text-red-700 font-medium">{paper.error}</p>}
+        {smallPhoto && !locked && <SmallPhotoNote />}
         {!locked && <MarkList marks={marks} onAccept={onAccept} />}
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="secondary" onClick={() => setOpen((o) => !o)} aria-expanded={open}>

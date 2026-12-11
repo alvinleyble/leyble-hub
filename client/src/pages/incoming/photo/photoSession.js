@@ -1,8 +1,8 @@
 // A truckload's papers by photo, from the photos to Confirm — the logic behind the photo
 // screens (PhotoFillScreen.jsx), with no React in it.
 //
-//   1. photos in (camera or picked, several at once, any order); one under about 2,000
-//      pixels on its long side is refused at once
+//   1. photos in (camera or picked, several at once, any order), every one read whatever
+//      its size; a small one's paper says to check the figures (textReader.js)
 //   2. each photo read on the device, one at a time, with progress; a page that is
 //      neither an SIV nor a load manifest is refused
 //   3. the pages joined into papers (truckloadRead.js) and marked (reviewMarks.js)
@@ -21,7 +21,7 @@ import { placeSivPage } from './sivRead.js';
 import { pageKind, placeManifestPage } from './manifestRead.js';
 import { buildReviewPapers } from './truckloadRead.js';
 import { blocking, leftOut, manifestMarks, sivMarks } from './reviewMarks.js';
-import { readPhoto, removePhoto, tooSmall } from './textReader.js';
+import { readPhoto, removePhoto } from './textReader.js';
 import { newId } from '../../../offline/paperPhotos.js';
 
 const today = () => new Date().toLocaleDateString('en-CA');
@@ -61,24 +61,28 @@ export function newSession(target = null) {
   };
 }
 
-/** Photos the bridge returned → pages. A photo too small to read is refused at once. */
+/** Photos the bridge returned → pages, each waiting to be read, whatever its size. */
 export function addPhotos(session, photos, source) {
   const pages = photos.map((photo) => ({
     id: newId('pg'),
     source,
     photo,
-    state: tooSmall(photo) ? 'refused' : 'waiting',
-    refusal: tooSmall(photo) ? 'small' : null,
+    state: 'waiting',
+    refusal: null,
     added_at: new Date().toISOString(),
   }));
   return { ...session, pages: [...session.pages, ...pages] };
 }
 
-/** A page left 'reading' by a closed app is read again. */
+/**
+ * A page left 'reading' by a closed app is read again — and so is one a saved session
+ * still holds as refused for its size, from before every photo was read.
+ */
 export function resumeSession(session) {
+  const again = (p) => p.state === 'reading' || (p.state === 'refused' && p.refusal === 'small');
   return {
     ...session,
-    pages: session.pages.map((p) => (p.state === 'reading' ? { ...p, state: 'waiting' } : p)),
+    pages: session.pages.map((p) => (again(p) ? { ...p, state: 'waiting', refusal: null } : p)),
   };
 }
 
