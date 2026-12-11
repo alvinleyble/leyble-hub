@@ -162,12 +162,13 @@ router.get('/readings/latest', async (req, res, next) => {
 });
 
 // GET /api/v1/partnerkonnect/check — what PartnerKonnect asks for each SIV against what
-// the app works out it should ask: the bar's counts and pesos, the full list, and every
-// live SIV's outcome. Read-only; nothing is stored.
+// the app works out it should ask: the bar's counts and pesos, and the full list.
+// Every live SIV's own outcome rides GET /incoming/sivs instead, so this answer does
+// not grow with every SIV ever entered. Read-only; nothing is stored.
 router.get('/check', async (req, res, next) => {
   try {
-    const { check } = await loadPartnerKonnectCheck(db);
-    res.json(check);
+    const { check: { sivs, ...answer } } = await loadPartnerKonnectCheck(db);
+    res.json(answer);
   } catch (err) {
     next(err);
   }

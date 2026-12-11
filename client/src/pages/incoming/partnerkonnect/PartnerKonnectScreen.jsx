@@ -16,7 +16,7 @@ import { afterReading, createVisit, planReading, readingLine } from './visit.js'
 import PartnerKonnectReadingView from './PartnerKonnectReadingView.jsx';
 import PartnerKonnectCheckBar from './PartnerKonnectCheckBar.jsx';
 import PartnerKonnectCheckList from './PartnerKonnectCheckList.jsx';
-import { heldPartnerKonnectCheck, loadPartnerKonnectCheck } from '../../../offline/partnerKonnectCheck.js';
+import { loadPartnerKonnectCheck } from '../../../offline/partnerKonnectCheck.js';
 
 // The PartnerKonnect screen, from Incoming Supplies: Coca-Cola's live PartnerKonnect site
 // in the middle (the native PartnerKonnectPlugin lays it over the space left here), and
@@ -95,7 +95,8 @@ function SmallLink({ children, ...props }) {
  * @param {Function} onClose
  * @param {Function} [onOpenSiv]  (bill) open that SIV, from the check's full list
  * @param {boolean}  [covered]    something of the app's is open over this screen (an SIV
- *                                opened from the check), so the site stays hidden
+ *                                opened from the check), so the site stays hidden; when
+ *                                it closes, the check is worked out again
  */
 export default function PartnerKonnectScreen({ onClose, onOpenSiv, covered = false }) {
   const { user } = useAuth();
@@ -118,6 +119,7 @@ export default function PartnerKonnectScreen({ onClose, onOpenSiv, covered = fal
   // The PartnerKonnect check: { data, fromCache, cachedAt }, or null before any is held.
   const [check, setCheck] = useState(null);
 
+  const wasCoveredRef = useRef(covered);
   const visitRef = useRef(createVisit());
   const busyRef = useRef(false);
   const againRef = useRef(false);
@@ -141,6 +143,13 @@ export default function PartnerKonnectScreen({ onClose, onOpenSiv, covered = fal
   useEffect(() => {
     if (available && opened) setPortalVisible(!view && !covered).catch(() => {});
   }, [available, opened, view, covered]);
+
+  // An SIV opened from the check may have been corrected: once it closes, the check is
+  // worked out again from the server. PartnerKonnect itself is not read again.
+  useEffect(() => {
+    if (wasCoveredRef.current && !covered) refreshCheck();
+    wasCoveredRef.current = covered;
+  }, [covered, refreshCheck]);
 
   const readNow = useCallback(async () => {
     if (busyRef.current) { againRef.current = true; return; }
@@ -251,7 +260,6 @@ export default function PartnerKonnectScreen({ onClose, onOpenSiv, covered = fal
       })
       .catch(() => { if (alive) setLoadError('network'); });
     sendPendingReadings().catch(() => {});
-    heldPartnerKonnectCheck().then((held) => { if (alive && held) setCheck((c) => c || held); }).catch(() => {});
     return () => {
       alive = false;
       offs.forEach((off) => off());

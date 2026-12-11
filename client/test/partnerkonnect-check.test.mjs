@@ -9,7 +9,9 @@ import { render, React, act } from './render.mjs';
 import { api } from '../src/api/client.js';
 import { ToastProvider } from '../src/components/ui/Toast.jsx';
 import { __resetMemoryBackend } from '../src/offline/nativeStore.js';
-import { CHECK, CHECK_NOTHING_ENTERED } from './fixtures/partnerKonnectCheck.mjs';
+import {
+  CHECK, CHECK_NOTHING_ENTERED, DOCUMENTS, SIVS, checkOf, doc, siv, sivOutcomesOf,
+} from './fixtures/partnerKonnectCheck.mjs';
 
 const require = createRequire(import.meta.url);
 const { compactCheck } = require('../../server/src/lib/partnerKonnectCheck.js');
@@ -162,6 +164,35 @@ test('a differing bill opened: the working, the reason that fits, and a way to o
   r.unmount();
 });
 
+// Everything taken off: the sentence names the parts this SIV has, and no other.
+// Printed ₱22,253.57; PartnerKonnect asks exactly that, with nothing taken off.
+const TAKEN_OFF = [
+  ['a BO case and no empties', { goods: 28741, deposits: 15000 },
+    'the BO and cancelled goods and their deposits'],
+  ['empties and BO goods with no deposit', { empties: 450000, goods: 28741 },
+    'the empties and the BO and cancelled goods'],
+  ['empties and deposits', { empties: 450000, deposits: 15000 },
+    'the empties and the deposits of the BO and cancelled cases'],
+  ['all three', { empties: 450000, goods: 28741, deposits: 15000 },
+    'the empties, the BO and cancelled goods, and their deposits'],
+];
+for (const [name, parts, named] of TAKEN_OFF) {
+  test(`the gap equals everything taken off (${name}): only the parts written on the SIV are named`, () => {
+    const takenOff = (parts.empties || 0) + (parts.goods || 0) + (parts.deposits || 0);
+    const check = checkOf({
+      sivs: [siv(31, { dn: '819000301', printed: 2225357, ...parts, amount: 2225357 - takenOff })],
+      documents: [doc('5900000301', { dn: '819000301', amt: '22253.57' })],
+    });
+    const r = render(React.createElement(PartnerKonnectCheckList, { check, onBack: () => {} }));
+    const bill = $(r.container, 'pk-check-bill');
+    r.click($(bill, 'pk-check-bill-toggle'));
+    assert.equal($(bill, 'pk-check-working-asks').textContent, '₱22,253.57', 'PartnerKonnect asks the printed Total');
+    assert.equal($(bill, 'pk-check-reason').textContent,
+      `The gap equals everything written on this SIV: ${named}. PartnerKonnect has not taken them off so far.`);
+    r.unmount();
+  });
+}
+
 test('"Can\'t compare yet" opened: what is missing, and what PartnerKonnect asks', () => {
   const r = render(React.createElement(PartnerKonnectCheckList, { check: CHECK, onBack: () => {} }));
   const bill = $$(r.container, 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000188');
@@ -186,10 +217,53 @@ test('the held copy without a connection names its time', () => {
   r.unmount();
 });
 
+// An SIV whose bill shows on PartnerKonnect with no total to compare: only what an offset
+// left of it (819000210), or only a credit under it (819000220).
+const NO_TOTAL_INPUTS = {
+  sivs: [
+    ...SIVS,
+    siv(9, { dn: '819000210', truck: '2026-12-01', amount: 2000000 }),
+    siv(10, { dn: '819000220', truck: '2026-12-01', amount: 700000 }),
+  ],
+  documents: [
+    ...DOCUMENTS,
+    doc('5900000210', { dn: '819000210', date: '2026-12-09', amt: '4500.00' }),
+    doc('1400000220', { dn: '819000220', ref: '', date: '2026-12-05', amt: '-250.00' }),
+  ],
+  offsetting: [{ adjustment_no: 'ADJ0210', clearing_document_no: '1900000210', ara_remarks: '5900000210' }],
+};
+
+test('a bill PartnerKonnect shows with no total to compare is listed under "Can\'t compare yet", so every bill counted is a row', () => {
+  const r = render(React.createElement(PartnerKonnectCheckList, { check: checkOf(NO_TOTAL_INPUTS), onBack: () => {} }));
+  const group = $(r.container, 'pk-check-cant-compare');
+  const bill = (dn) => $$(group, 'pk-check-bill').find((b) => b.dataset.deliveryNo === dn);
+  assert.equal($(bill('819000210'), 'pk-check-outcome').textContent, "Can't compare yet");
+  assert.equal($(bill('819000210'), 'pk-check-detail').textContent,
+    'PartnerKonnect shows only what is left of this bill after an offset.');
+  assert.match(bill('819000210').textContent, /PartnerKonnect asks—/, 'no total is offered');
+  assert.equal($(bill('819000220'), 'pk-check-detail').textContent,
+    'PartnerKonnect shows no line of its own for this bill.');
+  r.click($(bill('819000210'), 'pk-check-bill-toggle'));
+  assert.match($(bill('819000210'), 'pk-check-lines').textContent, /5900000210.*left after an offset, not added in/);
+
+  // "Checked 5 of 10 bills": ten rows, each Delivery No. once.
+  const counted = Number(r.container.textContent.match(/Checked \d+ of (\d+) bills/)[1]);
+  r.click($(r.container, 'pk-check-not-entered-toggle'));
+  const listed = [
+    ...['pk-check-differs', 'pk-check-cant-compare', 'pk-check-matches']
+      .flatMap((id) => $$($(r.container, id), 'pk-check-bill').map((b) => b.dataset.deliveryNo)),
+    ...$$(r.container, 'pk-check-not-entered-row').map((row) => row.textContent.match(/^\d+/)[0]),
+  ];
+  assert.equal(counted, 10);
+  assert.equal(listed.length, counted, 'every bill counted is listed');
+  assert.equal(new Set(listed).size, listed.length, 'and listed once');
+  r.unmount();
+});
+
 // ── List by SIV ───────────────────────────────────────────────────────────────
 
-function sivRows() {
-  return CHECK.sivs.map((c, i) => ({
+function sivRows(inputs) {
+  return sivOutcomesOf(inputs).map((c, i) => ({
     id: c.siv_id, delivery_no: c.delivery_no, delivery_no_key: c.delivery_no, truck_day: c.truck_day,
     received_at: `${c.truck_day}T00:00:00Z`, due_date: c.due_date, printed: c.working.printed,
     taken_off: c.working.taken_off, amount: c.should_ask, missing: c.missing, bo_cases: 0, cancelled_cases: 0,
@@ -223,6 +297,21 @@ test('List by SIV: each SIV\'s outcome in words with the reading it rests on, on
   assert.equal(tableOutcomes.length, 8);
   assert.ok(tableOutcomes.includes('Not checked') && tableOutcomes.includes('Differs'));
   assert.equal(table.querySelectorAll('[data-testid="siv-list-pk-when"]').length, 7, 'all but "Not checked"');
+  r.unmount();
+});
+
+test('List by SIV: a bill with no total to compare reads "Can\'t compare yet" with the same words as the list', async () => {
+  api.get = async (path) => (path === '/incoming/sivs' ? sivRows(NO_TOTAL_INPUTS) : []);
+  const r = render(React.createElement(ToastProvider, null, React.createElement(SivListScreen, { truckloads: [], onClose: () => {} })));
+  await settle(60);
+  const card = (dn) => $$(r.container, 'siv-list-row').find((c) => c.dataset.deliveryNo === dn);
+  assert.equal($(card('819000210'), 'siv-list-pk-outcome').textContent, "Can't compare yet");
+  assert.match($(card('819000210'), 'siv-list-pk').textContent,
+    /PartnerKonnect shows only what is left of this bill after an offset\./);
+  assert.doesNotMatch($(card('819000210'), 'siv-list-pk').textContent, /PartnerKonnect asks/, 'no total is offered');
+  assert.match($(card('819000210'), 'siv-list-pk-when').textContent, /^Reading of Dec 11, \d{1,2}:41 [AP]M$/);
+  assert.equal($(card('819000220'), 'siv-list-pk-outcome').textContent, "Can't compare yet");
+  assert.match($(card('819000220'), 'siv-list-pk').textContent, /PartnerKonnect shows no line of its own for this bill\./);
   r.unmount();
 });
 

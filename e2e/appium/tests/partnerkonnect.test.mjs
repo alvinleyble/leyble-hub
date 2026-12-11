@@ -77,6 +77,7 @@ async function apiSend(method, p, body) {
 // (₱22,400.00 less a ₱1,920.00 credit line) and 0819000099 (a line an offset left), plus
 // a penalty, an incentive credit and a payment.
 const manilaToday = () => new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+const daysSince = (day) => Math.round((Date.parse(manilaToday()) - Date.parse(day)) / (24 * 3600 * 1000));
 const SEEDED = ['819000101', '819000102', '819000103', '819000098', '819000097'];
 let productId;
 
@@ -115,8 +116,11 @@ async function seedSivs() {
   }))).id;
   // Can't compare yet: no printed Total.
   ids['819000103'] = (await apiSend('POST', '/incoming', sivBody('819000103', { day: '2026-11-10', terms: 30, cases: 10, price: '2240.00', printed: false }))).id;
-  // Not seen on PartnerKonnect, and the same day and amount as the line 0819000099.
-  ids['819000098'] = (await apiSend('POST', '/incoming', sivBody('819000098', { day: '2026-10-28', terms: 60, cases: 5, price: '1463.00' }))).id;
+  // Not seen on PartnerKonnect, and the same day and amount as the line 0819000099. Its
+  // terms reach past today, so its bill is still open whatever day this runs.
+  ids['819000098'] = (await apiSend('POST', '/incoming', sivBody('819000098', {
+    day: '2026-10-28', terms: daysSince('2026-10-28') + 30, cases: 5, price: '1463.00',
+  }))).id;
   // Not checked: the truck came today.
   ids['819000097'] = (await apiSend('POST', '/incoming', sivBody('819000097', { day: manilaToday(), terms: 7, cases: 4, price: '1250.00' }))).id;
   return ids;

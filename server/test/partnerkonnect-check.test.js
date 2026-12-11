@@ -172,15 +172,33 @@ describe('an SIV with lines', () => {
     assert.equal(r.outcome, 'matches');
   });
 
-  it('a Delivery No. with only a remainder line is "Not checked", with its own words', () => {
-    const r = only(run({
+  it('a Delivery No. with only a remainder line is "Can\'t compare yet", with its own words', () => {
+    const out = run({
       sivs: [siv({ dn: '819000109', amount: 2000000 })],
       documents: [doc({ no: '5900000099', dn: '819000109', amt: '4500.00' })],
       offsetting: [{ adjustment_no: 'ADJ0003', ara_remarks: '5900000099' }],
-    }));
-    assert.equal(r.outcome, 'not_checked');
+    });
+    const r = only(out);
+    assert.equal(r.outcome, 'cant_compare');
     assert.equal(r.why, 'only_remainder');
     assert.equal(r.pk_total, undefined, 'no total is offered');
+    assert.equal(r.reading_at, READINGS[1].read_at);
+    assert.deepEqual(out.bills.cant_compare.map((b) => b.delivery_no), ['819000109'], 'listed, not left out');
+    assert.equal(out.counts.cant_compare, 1);
+    assert.equal(out.counts.checked, 0, 'and not among the checked bills');
+    assert.equal(out.pesos, null);
+  });
+
+  it('a Delivery No. with only a credit under it, no line of its own, is "Can\'t compare yet" too', () => {
+    const out = run({
+      sivs: [siv({ dn: '819000115', amount: 2000000 })],
+      documents: [doc({ no: '1400000115', dn: '819000115', ref: '', amt: '-300.00' })],
+    });
+    const r = only(out);
+    assert.equal(r.outcome, 'cant_compare');
+    assert.equal(r.why, 'no_own_line');
+    assert.equal(r.pk_total, undefined, 'a credit alone is not what PartnerKonnect asks for the bill');
+    assert.deepEqual(out.bills.cant_compare.map((b) => b.delivery_no), ['819000115']);
   });
 
   describe('naming the reason, only when PartnerKonnect asks more', () => {
@@ -199,6 +217,23 @@ describe('an SIV with lines', () => {
       assert.equal(r.reason, 'taken_off');
       assert.equal(r.pk_total, parts.printed, 'PartnerKonnect asks the printed Total');
     });
+    // Everything taken off, whichever two parts the SIV has: PartnerKonnect asks the printed Total.
+    for (const [name, o] of [
+      ['the BO and cancelled goods and their deposits, no empties', { printed: 2225357, goods: 28741, deposits: 15000 }],
+      ['the empties and the BO and cancelled goods, no deposits', { printed: 2225357, empties: 450000, goods: 28741 }],
+      ['the empties and the deposits', { printed: 2225357, empties: 450000, deposits: 15000 }],
+    ]) {
+      it(`the gap equals everything taken off: ${name}`, () => {
+        const r = withGap((o.empties || 0) + (o.goods || 0) + (o.deposits || 0), o);
+        assert.equal(r.reason, 'taken_off');
+        assert.equal(r.pk_total, o.printed);
+        assert.deepEqual(
+          [r.working.empties_total, r.working.goods_total, r.working.deposits_total],
+          [o.empties || 0, o.goods || 0, o.deposits || 0],
+          'the working says which parts are not zero'
+        );
+      });
+    }
     it('a gap equal to none of them is not named', () => assert.equal(withGap(12345).reason, null));
     it('PartnerKonnect asking less is not named', () => {
       const r = withGap(-parts.empties);
@@ -450,6 +485,36 @@ describe('the bar', () => {
     assert.equal(out.statement.reading_id, 2);
   });
 
+  it('every bill counted is listed once: an SIV whose bill shows only an offset\'s remainder, or only a credit', () => {
+    const out = run({
+      sivs: [
+        siv({ dn: '819000211', amount: 1000000 }), // matches
+        siv({ dn: '819000212', amount: 500000 }), // differs
+        siv({ dn: '819000213', amount: null, missing: ['printed_total'] }), // can't compare: the app's side
+        siv({ dn: '819000214', amount: 2000000 }), // only what an offset left of it
+        siv({ dn: '819000215', amount: 700000 }), // only a credit under it
+      ],
+      documents: [
+        doc({ no: '5900000211', dn: '819000211', amt: '10000.00' }),
+        doc({ no: '5900000212', dn: '819000212', amt: '5200.00' }),
+        doc({ no: '5900000213', dn: '819000213', amt: '7000.00' }),
+        doc({ no: '5900000214', dn: '819000214', amt: '4500.00' }),
+        doc({ no: '1400000215', dn: '819000215', ref: '', amt: '-250.00' }),
+        doc({ no: '5900000219', dn: '819000219', amt: '9999.00' }), // not entered
+      ],
+      offsetting: [{ adjustment_no: 'ADJ0214', ara_remarks: '5900000214' }],
+    });
+    assert.equal(out.counts.bills, 6, 'six Delivery Nos. on the statement');
+    const listed = [...out.bills.differs, ...out.bills.cant_compare, ...out.bills.matches, ...out.bills.not_entered]
+      .map((b) => b.delivery_no).sort();
+    assert.deepEqual(listed, ['819000211', '819000212', '819000213', '819000214', '819000215', '819000219'],
+      'each in exactly one group');
+    assert.equal(out.counts.matches + out.counts.differs + out.counts.cant_compare + out.counts.not_entered, out.counts.bills);
+    assert.deepEqual(out.bills.cant_compare.map((b) => [b.delivery_no, b.why]).sort(),
+      [['819000213', undefined], ['819000214', 'only_remainder'], ['819000215', 'no_own_line']]);
+    assert.equal(out.counts.checked, 2, 'only the two with a total on both sides are checked');
+  });
+
   it('the statement is the latest reading that read, whatever came after', () => {
     const out = run({
       readings: [...READINGS, { id: 3, read_at: '2026-12-10T08:00:00Z', outcome: 'failed', document_count: 0 }],
@@ -619,6 +684,11 @@ describe('GET /partnerkonnect/check and each SIV\'s outcome on GET /incoming/siv
     const differs = check.bills.differs[0];
     assert.equal(differs.siv_id, more.id);
     assert.equal(differs.reason, 'taken_off', 'the gap is everything written on the SIV: its BO goods and deposit');
+    assert.deepEqual(
+      [differs.working.empties_total, differs.working.goods_total, differs.working.deposits_total], [0, 28741, 15000],
+      'and no empties are written on it, so none may be named'
+    );
+    assert.equal(check.sivs, undefined, 'the bar and the list only: every SIV\'s own outcome rides GET /incoming/sivs');
     assert.deepEqual(check.bills.not_entered.map((b) => b.delivery_no), [dn(9)]);
     assert.deepEqual(check.bills.others.map((o) => o.label), [`LPP_${stamp}_GT`]);
 

@@ -28,13 +28,18 @@
 // matches       PartnerKonnect's total equals the app's to the centavo, and its due
 //               date the app's (by calendar day) where the app has one.
 // differs       one or both differ.
-// cant_compare  the app's amount is missing a figure; PartnerKonnect's total still shows.
+// cant_compare  the app's amount is missing a figure (PartnerKonnect's total still
+//               shows), or PartnerKonnect's lines give no honest total: only what an
+//               offset left of the bill, or no line of its own (only a credit under
+//               it), was ever seen. `why` says which of the last two.
 // not_seen      no line ever seen, and a reading that counts was made while the bill
 //               should have been on PartnerKonnect: from three business days after the
 //               truck came (Monday to Friday, Manila days, no holidays) to the due date.
-// not_checked   no honest answer: too early, PartnerKonnect wasn't read while the bill
-//               was open, or only what an offset left of the bill (or only a credit
-//               under it) was ever seen.
+// not_checked   no line ever seen and no honest answer: too early, or PartnerKonnect
+//               wasn't read while the bill was open.
+//
+// Every Delivery No. counted in the bar's bills is in exactly one group of the list:
+// an SIV with lines is always matches, differs or cant_compare.
 //
 // ── PartnerKonnect lines with no SIV ───────────────────────────────────────────
 // not_entered   a Delivery No. on the statement as last read that no live SIV has.
@@ -244,9 +249,9 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
     if (lines.length) {
       const readingAt = latestTime(lines.map((l) => l.last_seen_at));
       const counted = lines.filter((l) => !l.remainder);
-      if (!counted.length) return { ...base, outcome: 'not_checked', why: 'only_remainder', reading_at: readingAt };
+      if (!counted.length) return { ...base, outcome: 'cant_compare', why: 'only_remainder', reading_at: readingAt };
       const own = ownLine(lines);
-      if (!own) return { ...base, outcome: 'not_checked', why: 'no_own_line', reading_at: readingAt };
+      if (!own) return { ...base, outcome: 'cant_compare', why: 'no_own_line', reading_at: readingAt };
       const pkTotal = sum(counted);
       const pkDue = own.due_date;
       const out = { ...base, pk_total: pkTotal, pk_due_date: pkDue, reading_at: readingAt };

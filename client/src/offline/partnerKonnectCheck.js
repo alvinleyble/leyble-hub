@@ -1,5 +1,5 @@
 import { api } from '../api/client.js';
-import { loadWithCache, readBackOfficeCache, PK_CHECK_CACHE } from './backOfficeCache.js';
+import { loadWithCache, PK_CHECK_CACHE } from './backOfficeCache.js';
 
 // The PartnerKonnect check (GET /partnerkonnect/check): what PartnerKonnect asks for each
 // SIV against what the app works out it should ask. The server works it out on every
@@ -10,10 +10,4 @@ import { loadWithCache, readBackOfficeCache, PK_CHECK_CACHE } from './backOffice
 /** @returns {Promise<{data:object, fromCache:boolean, cachedAt:string|null}>} throws when nothing is held */
 export function loadPartnerKonnectCheck() {
   return loadWithCache(PK_CHECK_CACHE, () => api.get('/partnerkonnect/check'));
-}
-
-/** The last answer held on this device, or null. */
-export async function heldPartnerKonnectCheck() {
-  const held = await readBackOfficeCache(PK_CHECK_CACHE);
-  return held ? { data: held.value, fromCache: true, cachedAt: held.cachedAt } : null;
 }

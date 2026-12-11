@@ -33,7 +33,7 @@ function Row({ label, value, strong = false, testId }) {
 
 function Working({ bill, onOpenSiv }) {
   const w = bill.working || {};
-  const reason = reasonWords(bill.reason);
+  const reason = reasonWords(bill.reason, w);
   return (
     <div className="mt-3 rounded-lg border border-slate-300 bg-slate-50 p-3 space-y-3" data-testid="pk-check-working">
       <dl className="space-y-1">

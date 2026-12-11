@@ -348,7 +348,8 @@ export default function IncomingPage() {
         />
       )}
 
-      {/* Over the PartnerKonnect screen when an SIV is opened from its check. */}
+      {/* Over the PartnerKonnect screen when an SIV is opened from its check: there it is
+          for correcting figures by hand, so papers by photo are not offered. */}
       {opened && (
         <div className={partnerKonnect ? 'relative z-[60]' : undefined}>
           <TruckloadPanel
@@ -358,7 +359,7 @@ export default function IncomingPage() {
             findDuplicate={findDuplicate}
             onClose={() => { setOpened(null); reloadAll(); }}
             onChanged={reloadAll}
-            onPhotos={(target) => setPhotoFill({ target })}
+            onPhotos={partnerKonnect ? undefined : (target) => setPhotoFill({ target })}
           />
         </div>
       )}

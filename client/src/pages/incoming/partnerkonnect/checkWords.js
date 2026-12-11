@@ -40,8 +40,12 @@ export const needsWords = (missing = []) => missing.map((m) => NEEDS[m]).filter(
 const NOT_CHECKED = {
   too_early: 'Too early: a bill takes a few days to reach PartnerKonnect.',
   not_read_while_open: "PartnerKonnect wasn't read while this bill was open.",
+};
+
+// Why PartnerKonnect's lines under a Delivery No. give no total to compare.
+const NO_TOTAL = {
   only_remainder: 'PartnerKonnect shows only what is left of this bill after an offset.',
-  no_own_line: 'Only a credit under this Delivery No. was seen on PartnerKonnect, not the bill itself.',
+  no_own_line: 'PartnerKonnect shows no line of its own for this bill.',
 };
 
 /** The gap in words: "₱250.00 more than it should", "₱250.00 less than it should". */
@@ -52,8 +56,24 @@ export function gapWords(gap) {
 
 const days = (n) => plural(Math.abs(n), 'day');
 
-/** The reason line, only where the gap equals exactly one part of the app's working. */
-export function reasonWords(reason) {
+const listed = (names) => (names.length > 2
+  ? `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`
+  : names.join(' and '));
+
+// The parts of the working that are not zero, as "everything taken off" names them.
+function takenOffParts(w = {}) {
+  const names = [];
+  if (w.empties_total) names.push('the empties');
+  if (w.goods_total) names.push('the BO and cancelled goods');
+  if (w.deposits_total) names.push(w.goods_total ? 'their deposits' : 'the deposits of the BO and cancelled cases');
+  return names;
+}
+
+/**
+ * The reason line, only where the gap equals exactly one part of the app's working, or
+ * everything taken off (`working` then says which parts that is: only those not zero).
+ */
+export function reasonWords(reason, working) {
   switch (reason) {
     case 'empties':
       return 'The gap equals the empties written on this SIV. PartnerKonnect has not taken them off so far.';
@@ -62,7 +82,7 @@ export function reasonWords(reason) {
     case 'deposits':
       return 'The gap equals the deposits of the BO and cancelled cases written on this SIV. PartnerKonnect has not taken them off so far.';
     case 'taken_off':
-      return 'The gap equals everything written on this SIV: the empties, the BO and cancelled goods, and their deposits. PartnerKonnect has not taken them off so far.';
+      return `The gap equals everything written on this SIV: ${listed(takenOffParts(working))}. PartnerKonnect has not taken them off so far.`;
     default:
       return null;
   }
@@ -82,7 +102,10 @@ export function outcomeDetails(c) {
   if ((c.outcome === 'differs' || c.outcome === 'matches') && c.due_compared === false) {
     out.push('Due date not compared: this SIV has no payment terms.');
   }
-  if (c.outcome === 'cant_compare') out.push(needsWords(c.missing) || 'A figure is missing.');
+  if (c.outcome === 'cant_compare') {
+    const words = [NO_TOTAL[c.why], needsWords(c.missing)].filter(Boolean);
+    out.push(...(words.length ? words : ['A figure is missing.']));
+  }
   if (c.outcome === 'not_checked') out.push(NOT_CHECKED[c.why] || NOT_CHECKED.not_read_while_open);
   if ((c.maybe || []).length && c.outcome !== 'not_entered') {
     out.push(`The Delivery No. may have been typed wrong: PartnerKonnect has ${c.maybe.join(', ')} on the same day for the same amount.`);

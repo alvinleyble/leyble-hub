@@ -8,7 +8,7 @@ const { comparePartnerKonnect } = require('../../../server/src/lib/partnerKonnec
 
 const READ_AT = '2026-12-11T06:41:00.000Z'; // 2:41 PM in Manila
 
-function siv(id, o) {
+export function siv(id, o) {
   const empties = o.empties ?? 0;
   const goods = o.goods ?? 0;
   const deposits = o.deposits ?? 0;
@@ -28,7 +28,7 @@ function siv(id, o) {
   };
 }
 
-function doc(no, o) {
+export function doc(no, o) {
   const asg = o.asg ?? `0${o.dn}`;
   return {
     document_no: no,
@@ -73,13 +73,22 @@ export const DOCUMENTS = [
 
 export const READINGS = [{ id: 1, read_at: READ_AT, outcome: 'read', document_count: DOCUMENTS.length, statement_as_of: '2026-12-11' }];
 
-export const CHECK = comparePartnerKonnect({
-  sivs: SIVS, documents: DOCUMENTS, offsetting: [], readings: READINGS, today: '2026-12-11',
+const work = ({ sivs = SIVS, documents = DOCUMENTS, offsetting = [] } = {}) => comparePartnerKonnect({
+  sivs, documents, offsetting, readings: READINGS, today: '2026-12-11',
 });
 
+/** GET /partnerkonnect/check's answer for these inputs: the bar and the list. */
+export function checkOf(inputs) {
+  const { sivs, ...answer } = work(inputs);
+  return answer;
+}
+
+/** Each SIV's outcome for these inputs, as GET /incoming/sivs carries it in `pk_check`. */
+export const sivOutcomesOf = (inputs) => work(inputs).sivs;
+
+export const CHECK = checkOf();
+
 /** The same statement with no SIV in the app at all. */
-export const CHECK_NOTHING_ENTERED = comparePartnerKonnect({
-  sivs: [], documents: DOCUMENTS, offsetting: [], readings: READINGS, today: '2026-12-11',
-});
+export const CHECK_NOTHING_ENTERED = checkOf({ sivs: [] });
 
 export const READ_TIME = READ_AT;

@@ -51,9 +51,8 @@ export const SIV_LIST_CACHE = 'sivList';
 // history this device has opened, for reading one again blind.
 export const ARTICLE_PRICES_CACHE = 'articlePrices';
 export const PRODUCT_PRICE_HISTORY_CACHE = 'productPriceHistory';
-// The PartnerKonnect check's last answer (offline/partnerKonnectCheck.js): the bar, the
-// full list and every SIV's outcome, as one value. Each SIV's outcome also rides the
-// list by SIV's own copy.
+// The PartnerKonnect check's last answer (offline/partnerKonnectCheck.js): the bar and
+// the full list, as one value. Each SIV's own outcome rides the list by SIV's copy.
 export const PK_CHECK_CACHE = 'pkCheck';
 
 // Row caps per cached list. Deliberately generous enough that an outage never runs
