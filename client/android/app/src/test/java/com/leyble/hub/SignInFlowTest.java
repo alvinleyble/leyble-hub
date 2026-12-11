@@ -207,4 +207,42 @@ public class SignInFlowTest {
         assertEquals(SignInFlow.Action.NONE, flow.onPageFinished(LOGIN, true));
         assertEquals(0, flow.submits());
     }
+
+    // The real site, as it answers: login.aspx redirects to /login, and a sign-in that
+    // works lands on the portal home on the sign-in origin (/Default), not in /arssc_new/.
+    private static final String REAL_LOGIN = "https://partnerkonnect.ccbp.com.ph:1007/login";
+    private static final String PORTAL_HOME = "https://partnerkonnect.ccbp.com.ph:1007/Default";
+    private static final String PORTAL_CHANGE_PASSWORD = "https://partnerkonnect.ccbp.com.ph:1007/cp.aspx";
+
+    @Test
+    public void theRealSignInPageAtItsFriendlyAddressGetsTheSavedLoginOnce() {
+        flow.arm();
+        flow.onPageStarted();
+        assertEquals(SignInFlow.Action.FILL_AND_SUBMIT, flow.onPageFinished(REAL_LOGIN, true));
+        assertEquals(SignInFlow.Action.WAIT_THEN_JUDGE, flow.onPageFinished(REAL_LOGIN, true));
+        assertEquals(1, flow.submits());
+        assertEquals(SignInFlow.Action.SAVED_LOGIN_FAILED, flow.judgeLoginPageStayed());
+        assertEquals(SignInFlow.Action.NONE, flow.onPageFinished(REAL_LOGIN, true));
+        assertEquals(1, flow.submits());
+    }
+
+    @Test
+    public void landingOnThePortalHomeIsASignInThatWorked() {
+        flow.arm();
+        flow.onPageStarted();
+        assertEquals(SignInFlow.Action.FILL_AND_SUBMIT, flow.onPageFinished(REAL_LOGIN, true));
+        assertEquals(SignInFlow.Action.SAVED_LOGIN_WORKED, flow.onPageFinished(PORTAL_HOME, true));
+
+        SignInFlow typed = new SignInFlow(PortalSite.real());
+        typed.onLoginPosted();
+        assertEquals(SignInFlow.Action.OFFER_SAVE, typed.onPageFinished(PORTAL_HOME, true));
+    }
+
+    @Test
+    public void thePortalsChangePasswordPageIsNotASignInThatWorked() {
+        flow.arm();
+        flow.onPageStarted();
+        assertEquals(SignInFlow.Action.FILL_AND_SUBMIT, flow.onPageFinished(REAL_LOGIN, true));
+        assertEquals(SignInFlow.Action.SAVED_LOGIN_FAILED, flow.onPageFinished(PORTAL_CHANGE_PASSWORD, true));
+    }
 }

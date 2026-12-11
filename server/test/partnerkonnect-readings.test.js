@@ -17,7 +17,9 @@ process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret-key-32-chars
 const db = require('../src/db');
 const routes = require('../src/routes/partnerkonnect');
 const { errorHandler } = require('../src/middleware/errorHandler');
-const { parsePkDate, parsePkAmount, deliveryNoFrom, validateReading } = require('../src/lib/partnerKonnect');
+const {
+  parsePkDate, parsePkListDate, parsePkAmount, deliveryNoFrom, validateReading,
+} = require('../src/lib/partnerKonnect');
 
 const MIGRATION = fs.readFileSync(path.join(__dirname, '../db/migrations/056_partnerkonnect_readings.sql'), 'utf8');
 
@@ -30,6 +32,17 @@ describe('PartnerKonnect values as the page shows them', () => {
     assert.equal(parsePkDate('2026-11-30'), null);
     assert.equal(parsePkDate('11/30'), null);
     assert.equal(parsePkDate(''), null);
+  });
+
+  it('reads the Offsetting Summary\'s own date form, "Oct 14 2026 3:47PM", as a date', () => {
+    assert.equal(parsePkListDate('Oct 14 2026 3:47PM'), '2026-10-14');
+    assert.equal(parsePkListDate('Nov 27 2026  9:02AM'), '2026-11-27');
+    assert.equal(parsePkListDate('Jan 5 2027'), '2027-01-05');
+    assert.equal(parsePkListDate('10/30/26'), '2026-10-30', 'and mm/dd/yy as before');
+    assert.equal(parsePkListDate('Feb 30 2026 10:00AM'), null);
+    assert.equal(parsePkListDate('Oct 14 2026 13:47PM'), null);
+    assert.equal(parsePkListDate('Foo 11 2026'), null);
+    assert.equal(parsePkListDate(''), null);
   });
 
   it('reads 12,345.67 · -1,234.56 · .00 as exact decimals, and refuses anything else', () => {
@@ -227,6 +240,51 @@ describe('PartnerKonnect readings — routes', () => {
     assert.equal(o.last_seen_reading_id, b.id);
   });
 
+  it('keeps an offsetting record whose dates read like "Oct 14 2026 3:47PM"', async () => {
+    await save(reading({ read_at: '2026-12-05T02:00:00Z', rows: [doc(9)],
+      offsetting: { outcome: 'all', total_records: 1, records: [{ status_date: 'Oct 02 2026 10:41AM',
+        date_adjusted: 'Oct 3 2026  9:05AM', adjustment_no: adjNo(4), status: 'Submitted' }] } }));
+    const { rows: [o] } = await db.query(
+      `SELECT to_char(status_date, 'YYYY-MM-DD') AS status_date, to_char(date_adjusted, 'YYYY-MM-DD') AS date_adjusted
+         FROM partnerkonnect_offsetting_records WHERE adjustment_no = $1`, [adjNo(4)]
+    );
+    assert.deepEqual(o, { status_date: '2026-10-02', date_adjusted: '2026-10-03' });
+  });
+
+  it('a "read" reading with no document lines is kept as a failed reading, with no documents', async () => {
+    // What build 50 sent off the real statement: found, its as-of date read, no lines.
+    const { reading: r } = await save(reading({ read_at: '2026-12-06T02:00:00Z',
+      rows: [{ kind: 'other', open_amount: '12,345.67' }],
+      offsetting: { outcome: 'first_page', total_records: 1, records: [] } }));
+    assert.equal(r.outcome, 'failed');
+    assert.match(r.failure_reason, /No document lines/);
+    assert.equal(r.document_count, 0);
+    assert.equal(r.line_count, 0);
+    assert.equal(r.statement_as_of, null);
+    // No rows and no count from the page to say the statement is empty: not read either.
+    const v = validateReading({ read_at: '2026-12-06T02:00:00Z', outcome: 'read', statement_as_of: '10/05/26', rows: [] });
+    assert.equal(v.outcome, 'failed');
+    assert.deepEqual(v.rows, []);
+    // Rows that are not documents stay a failed reading even beside "Total Records: 0".
+    const others = validateReading({ read_at: '2026-12-06T02:00:00Z', outcome: 'read', statement_as_of: '10/05/26',
+      total_records: 0, rows: [{ kind: 'other', open_amount: '12,345.67' }] });
+    assert.equal(others.outcome, 'failed');
+    // A page that counts rows the phone did not send is not an empty statement.
+    const counted = validateReading({ read_at: '2026-12-06T02:00:00Z', outcome: 'read', statement_as_of: '10/05/26',
+      total_records: 53, rows: [] });
+    assert.equal(counted.outcome, 'failed');
+  });
+
+  it('a statement the page counts empty ("Total Records: 0", no rows) is kept as read, with no lines', async () => {
+    const { reading: r } = await save(reading({ read_at: '2026-12-06T03:00:00Z', statement_as_of: '12/05/26',
+      total_records: 0, rows: [] }));
+    assert.equal(r.outcome, 'read');
+    assert.equal(r.failure_reason, null);
+    assert.equal(r.statement_as_of, '2026-12-05');
+    assert.equal(r.line_count, 0);
+    assert.equal(r.document_count, 0);
+  });
+
   it('saves a failed reading with its reason and no documents', async () => {
     const { reading: r } = await save({ request_key: key(), read_at: '2026-12-06T01:00:00Z', outcome: 'failed',
       failure_reason: 'The statement table was not found', offsetting: { outcome: 'not_read' } });
@@ -270,6 +328,8 @@ describe('PartnerKonnect readings — routes', () => {
     await refused(reading({ offsetting: { outcome: 'all', records: [{ adjustment_no: '' }] } }), /Adjustment No/);
     await refused(reading({ offsetting: { outcome: 'not_read', records: [{ adjustment_no: 'A1' }] } }), /carries no records/);
     await refused(reading({ offsetting: { outcome: 'all', total_records: -1 } }), /whole number/);
+    await refused(reading({ rows: [], total_records: '0' }), /total_records must be a whole number/);
+    await refused(reading({ rows: [], total_records: 0.5 }), /total_records must be a whole number/);
     await refused(reading({ request_key: 'has spaces in it' }), /request_key/);
     const { rows: [{ n }] } = await db.query(
       'SELECT COUNT(*)::int AS n FROM partnerkonnect_documents WHERE document_no = $1', [docNo(6)]

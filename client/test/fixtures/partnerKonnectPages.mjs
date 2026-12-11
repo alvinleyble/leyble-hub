@@ -1,7 +1,9 @@
-// Made-up PartnerKonnect pages, built to the structure the real site has been seen to
-// have (an ASP.NET WebForms site written for Internet Explorer 8: layout tables around
-// everything, `ctl00_cph_body_…` ids, read-only input boxes in amount cells). EVERY
-// customer, document number, delivery number and amount here is invented.
+// Made-up PartnerKonnect pages, copying the real site's structure where the app depends
+// on it (an ASP.NET WebForms site written for Internet Explorer 8; the statement and the
+// Offsetting Summary were looked at signed in, and are copied below wrapper for wrapper:
+// header-only tables, rows in a separate table, disabled and hidden boxes in cells, the
+// pager and the "Total Records" line). EVERY customer, document number, delivery number,
+// date and amount here is invented.
 //
 // Used by the reader's unit tests (client/test/partnerkonnect-reader.test.mjs) and served
 // by the on-device test's fake site (e2e/appium/fixtures/partnerkonnect-site.mjs).
@@ -28,7 +30,8 @@ ${body}
 </td></tr></table></form></body></html>`;
 }
 
-/** The sign-in page: USER ID, PASSWORD, Submit, and a notice about password rules. */
+/** The sign-in page: USER ID, PASSWORD, its Submit (an image button, as on the real
+ *  page), and a notice about password rules. */
 export function loginPage({ message = '', action = 'login.aspx' } = {}) {
   return `<!DOCTYPE html><html><head><title>Partner KOnnect</title><meta name="viewport" content="width=device-width" />
 <style>body{font-family:Tahoma,Arial;font-size:14px} input{font-size:16px;padding:6px;margin:4px 0}</style></head>
@@ -37,7 +40,7 @@ export function loginPage({ message = '', action = 'login.aspx' } = {}) {
 <table id="tblLogin"><tr><td colspan="2"><b>Partner KOnnect</b></td></tr>
 <tr><td>USER ID</td><td><input name="txtUserID" type="text" id="txtUserID" /></td></tr>
 <tr><td>PASSWORD</td><td><input name="txtPassword" type="password" id="txtPassword" /></td></tr>
-<tr><td></td><td><input type="submit" name="btnSubmit" value="Submit" id="btnSubmit" /></td></tr>
+<tr><td></td><td><input type="image" name="btnSubmit" id="btnSubmit" src="images/icons/Login_btn.png" alt="Submit" style="height:40px;width:101px;" /></td></tr>
 ${message ? `<tr><td colspan="2"><span id="lblMessage" style="color:red">${esc(message)}</span></td></tr>` : ''}
 </table>
 <div id="divAnnouncement"><b>ANNOUNCEMENT:</b> Passwords must be at least 8 characters and are changed every 90 days.</div>
@@ -46,6 +49,18 @@ ${message ? `<tr><td colspan="2"><span id="lblMessage" style="color:red">${esc(m
 
 export function sessionExpiredPage() {
   return frame('Session Expired', '<p>Your session has expired. Please <a href="#">log in</a> again.</p>');
+}
+
+/**
+ * The portal home a sign-in lands on (on the sign-in origin). Its "View Invoices & Make
+ * Payments" link, to /arssc_new/Default.aspx with the session's own query, is the only
+ * way into the statement's part of the site.
+ */
+export function portalHomePage({ entryHref }) {
+  return frame('Partner KOnnect', `<p>Welcome, ${esc(INVENTED_CUSTOMER)}.</p>
+<table><tr><td><a href="Default.aspx">Home</a></td><td><a href="EditProfile.aspx">Edit Profile</a></td>
+<td><a href="cp.aspx">Change Password</a></td><td><a href="Default.aspx">Log out</a></td></tr>
+<tr><td colspan="4"><a href="${esc(entryHref)}"><img src="images/icons/View Invoices &amp;   Make Payments  .png" alt="View Invoices &amp; Make Payments"></a></td></tr></table>`);
 }
 
 export function homePage() {
@@ -59,88 +74,374 @@ export function changePasswordPage() {
 }
 
 // ── The Payment page: a payment entry form, then the Statement of Account ──────
+//
+// Laid out the way the real page is (its markup was looked at signed in; every value
+// here is invented): the "Statement of Account as of" line with the date in its own
+// span after a line break; a header-only table; the rows in a SEPARATE table inside a
+// scrolling box, with the same eleven columns; the totals in a third table with
+// different columns; then "Page [box] of N", the << and >> buttons (disabled on a
+// one-page statement) and "Total Records: N", which counts every row of the rows table.
+// Each document row's checkbox is disabled; the Invoice Amount cell shows the figure in
+// a span beside a hidden (display: none) box holding it unformatted; Amount Paid,
+// Offsetting Amount and Open Amount are disabled boxes; Payment Amount is a span. A
+// delivery with a separate credit line is a group row first (an expand button, no
+// checkbox, the first member's Document No.) and then its member rows, hidden until
+// expanded.
 
 const DEFAULT_HEADERS = ['Doc. Date', 'Document No.', 'Reference No.', 'Assignment No.', 'Due Date',
-  'Invoice Amount', 'Amount Paid', 'Offsetting Amount', 'Open Amount', 'Payment Amount'];
+  'Invoice Amount', 'Amount Paid', 'Offsetting Amount ', 'Open Amount', 'Payment Amount'];
 
-// Amount cells hold a read-only box whose value is the figure, the way PartnerKonnect
-// draws them; `boxes: false` draws plain text instead.
-function amountCell(v, boxes, name) {
+const COLGROUP = `<colgroup>
+                <col width="2%">
+                <col width="8%">
+                <col width="9%">
+                <col width="9%">
+                <col width="9%">
+                <col width="8%">
+                <col width="9%">
+                <col width="12%">
+                <col width="12%">
+                <col width="12%">
+                <col width="10%">
+            </colgroup>`;
+
+const unformatted = (v) => String(v).replace(/,/g, '').replace(/^(-?)\./, '$10.').replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
+
+// A box cell, as the real page draws it (`boxes: false` draws plain text instead).
+function boxCell(v, boxes, name, { lead = false } = {}) {
+  const id = name.replace(/\$/g, '_');
   return boxes
-    ? `<td align="right"><input name="${name}" type="text" value="${esc(v)}" readonly="readonly" class="ro" /></td>`
-    : `<td align="right">${esc(v)}</td>`;
+    ? `<td align="center">${lead ? '\n                                    &nbsp;' : ''}
+                       <input name="${name}" type="text" value="${esc(v)}" id="${id}" disabled="disabled" class="controls_txtbox_label" style="width:100px;">
+                                </td>`
+    : `<td align="center">${esc(v)}</td>`;
+}
+
+function statementRow(r, i, { boxes, checked }) {
+  const n = `ctl00$cph_body$rpt_dtl$ctl${String(i + 1).padStart(2, '0')}`;
+  const id = n.replace(/\$/g, '_');
+  const cls = r.kind === 'net' ? 'alternate_row' : r.expand ? 'expand_row' : (i % 2 ? 'alternate_row' : 'normal_row');
+  const style = r.expand ? ' style="display: none;"' : '';
+  const first = r.kind === 'net'
+    ? `<td align="center">
+                                    <input type="image" name="${n}$img_expand" id="${id}_img_expand" src="images/plus.gif" style="border-width:0px;">
+                                    <input type="hidden" name="${n}$hf_GrpFlag" id="${id}_hf_GrpFlag" value="H">
+                                </td>`
+    : `<td align="center">
+                                    <span disabled="disabled"><input id="${id}_cbx_check" type="checkbox" name="${n}$cbx_check"${checked ? ' checked="checked"' : ''} disabled="disabled" onclick="chk_onClick(this);"></span>
+                                    <!--begin expand-->
+                                    ${r.expand ? '<input type="hidden" name="' + n + '$hf_GrpFlag" id="' + id + '_hf_GrpFlag" value="D">' : ''}
+                                    <input type="hidden" name="${n}$hf_txtType" id="${id}_hf_txtType" value="INV">
+                                    <!--end expand-->
+                                    <input type="hidden" name="${n}$hf_id" id="${id}_hf_id" value="${100 + i}">
+                                </td>`;
+  const invoice = boxes
+    ? `<td align="right">
+                                    <span id="${id}_lbl_InvoiceAmount">${esc(r.invoice_amount ?? '')}</span>&nbsp;
+                        <input name="${n}$txt_InvoiceAmount" type="text" value="${esc(unformatted(r.invoice_amount ?? ''))}" id="${id}_txt_InvoiceAmount" style="width:1px;display: none;">
+                                    <input type="hidden" name="${n}$hf_trans_inv" id="${id}_hf_trans_inv" value="0">
+                                    <input type="hidden" name="${n}$hf_open_amt" id="${id}_hf_open_amt" value="${esc(unformatted(r.open_amount ?? ''))}">
+                                </td>`
+    : `<td align="right">${esc(r.invoice_amount ?? '')}</td>`;
+  return `
+                            <tr id="${id}_rpt_dtl_TR" class="${cls}"${style}>
+		${first}
+		<td align="center">
+                                    <span id="${id}_lbl_InvoiceDate">${esc(r.doc_date || '')}</span>
+                                    <span id="${id}_lbl_bankRefNo"></span>
+                                </td>
+		<td align="center">
+                                    <span id="${id}_lbl_CreditInv">${esc(r.document_no || '')}</span>
+                                </td>
+		<td align="center">
+                                    <span id="${id}_lblReferenceNo">${esc(r.reference_no || '')}</span>
+                                </td>
+		<td align="center">
+                                    <span id="${id}_lbl_InvoiceNo">${esc(r.assignment_no || '')}</span>
+                                </td>
+		<td align="center">
+                                    <span id="${id}_lbl_DueDate">${esc(r.due_date || '')}</span>
+                                </td>
+		${invoice}
+		${boxCell(r.amount_paid ?? '', boxes, `${n}$txt_AmountPAid`)}
+		${boxCell(r.offsetting_amount ?? '', boxes, `${n}$txt_AmountAdjusted`)}
+		${boxCell(r.open_amount ?? '', boxes, `${n}$txt_openamt_dyn`, { lead: true })}
+		<td align="right">
+                                    <span id="${id}_lbl_Pdamt">${esc(r.payment_amount ?? '0.00')}</span>
+                                    &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+                                </td>
+	</tr>`;
+}
+
+// "Page [box] of N", << and >> (pressable only when there is another page), and the
+// count of the list's rows — the same block on both pages.
+function pagerBlock({ pages, total, cols }) {
+  const more = pages > 1;
+  return `<table width="100%">
+                    <tbody><tr>
+                        <td style="width: 40%"></td>
+                        <td align="left" class="style1">
+                            <span id="ctl00_cph_body_Label26">Page </span>
+                            <input name="ctl00$cph_body$txt_page_no" type="text" value="1" maxlength="8" id="ctl00_cph_body_txt_page_no" class="controls" style="height:15px;width:25px;">
+                            <span id="ctl00_cph_body_Label30">of </span>
+                            <span id="ctl00_cph_body_lbl_tot_page">${pages}</span>
+                            &nbsp;
+                             <input type="submit" name="ctl00$cph_body$btn_go_page" value="Go" id="ctl00_cph_body_btn_go_page"${more ? '' : ' disabled="disabled"'}>
+                                <input type="submit" name="ctl00$cph_body$btn_prev" value="&lt;&lt;" id="ctl00_cph_body_btn_prev" disabled="disabled" class="next_button">
+                            &nbsp;&nbsp;
+                                <input type="submit" name="ctl00$cph_body$btn_next" value="&gt;&gt;" id="ctl00_cph_body_btn_next"${more ? '' : ' disabled="disabled"'} class="next_button">
+                        </td>
+                    </tr>
+                    <tr>
+                        <td colspan="${cols}" align="left">
+                            <span id="ctl00_cph_body_Label31" class="td_texts">Total Records: </span>
+                            <span id="ctl00_cph_body_lbl_tot">${total}</span>
+                        </td>
+                    </tr>
+                </tbody></table>`;
 }
 
 /**
  * @param {object} o
  * @param {string} o.asOf       mm/dd/yy
- * @param {object[]} o.rows     { kind: 'document'|'net', doc_date, document_no, ... }
+ * @param {object[]} o.rows     { kind: 'document'|'net', expand?, doc_date, document_no, ... }
  * @param {string[]} [o.headers]
- * @param {boolean} [o.boxes]   amount cells as read-only input boxes (default true)
- * @param {object} [o.totals]   the totals row's figures
- * @param {number} [o.pages]    pager pages drawn (1 draws none)
+ * @param {boolean} [o.boxes]   amount cells as disabled boxes, the real way (default true)
+ * @param {object} [o.totals]   the totals table's figures
+ * @param {number} [o.pages]    "Page 1 of N"; more than 1 makes >> pressable
+ * @param {number} [o.total]    "Total Records: N" (default: every row drawn)
+ * @param {boolean} [o.oneTable] the rows in the header's own table (not the real layout)
  */
-export function paymentPage({ asOf, rows, headers = DEFAULT_HEADERS, boxes = true, totals = null, checked = [], pages = 1 }) {
-  const body = rows.map((r, i) => {
-    const n = `ctl00$cph_body$gvSOA$ctl${String(i + 2).padStart(2, '0')}`;
-    const check = r.kind === 'net'
-      ? '<td></td>'
-      : `<td><input id="${n}_chk" type="checkbox" name="${n}$chk"${checked.includes(i) ? ' checked="checked"' : ''} /></td>`;
-    return `<tr>${check}<td>${esc(r.doc_date || '')}</td><td>${esc(r.document_no || '')}</td><td>${esc(r.reference_no || '')}</td>
-<td>${esc(r.assignment_no || '')}</td><td>${esc(r.due_date || '')}</td>
-${amountCell(r.invoice_amount ?? '', boxes, `${n}$txtInv`)}${amountCell(r.amount_paid ?? '', boxes, `${n}$txtPaid`)}
-${amountCell(r.offsetting_amount ?? '', boxes, `${n}$txtOff`)}${amountCell(r.open_amount ?? '', boxes, `${n}$txtOpen`)}
-<td>${r.kind === 'net' ? '' : `<input name="${n}$txtPay" type="text" value="${esc(r.payment_amount ?? '.00')}" />`}</td></tr>`;
-  }).join('\n');
-  const total = totals ? `<tr><td colspan="6" align="right"><b>TOTAL</b></td>
-${amountCell(totals.invoice_amount, false)}${amountCell(totals.amount_paid, false)}${amountCell(totals.offsetting_amount, false)}
-${amountCell(totals.open_amount, false)}${amountCell(totals.payment_amount || '.00', false)}</tr>` : '';
-  const pager = pages > 1
-    ? `<tr><td colspan="${headers.length + 1}"><table><tr><td><span>1</span></td>${Array.from({ length: pages - 1 }, (_, i) =>
-      `<td><a href="javascript:__doPostBack('ctl00$cph_body$gvSOA','Page$${i + 2}')">${i + 2}</a></td>`).join('')}</tr></table></td></tr>`
-    : '';
-  return frame('Partner KOnnect - Payment', `
-<table id="ctl00_cph_body_tblPayment"><tr><td>Payment Mode</td><td><select name="ctl00$cph_body$ddlMode"><option>Bank</option></select></td></tr>
-<tr><td>Bank</td><td><input name="ctl00$cph_body$txtBank" type="text" /></td></tr>
-<tr><td>Amount</td><td><input name="ctl00$cph_body$txtAmount" type="text" value=".00" /></td></tr>
-<tr><td></td><td><input type="submit" name="ctl00$cph_body$btnSave" value="Save Payment" /></td></tr></table>
-<p><span id="ctl00_cph_body_lblSOA">Statement of Account as of ${esc(asOf)}</span></p>
-<table id="ctl00_cph_body_gvSOA" cellspacing="0" border="1">
-<tr><th><input id="ctl00_cph_body_gvSOA_chkAll" type="checkbox" /></th>${headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>
-${body}
-${total}
-${pager}
-</table>`);
+export function paymentPage({
+  asOf, rows, headers = DEFAULT_HEADERS, boxes = true, totals = null, checked = [], pages = 1,
+  total = rows.length, oneTable = false,
+}) {
+  const body = rows.map((r, i) => statementRow(r, i, { boxes, checked: checked.includes(i) })).join('');
+  const headerRow = `<tr class="tr_header">
+                <td>&nbsp;
+                </td>${headers.map((h, i) => `
+                <td align="center">
+                    <span id="ctl00_cph_body_label${11 + i}">${esc(h)}</span>
+                </td>`).join('')}
+            </tr>`;
+  const t = totals || {};
+  const list = oneTable
+    ? `<table border="1" cellpadding="0" cellspacing="0" class="tbl_dtl">${COLGROUP}<tbody>${headerRow}${body}</tbody></table>`
+    : `<!-- Header table-->
+        <table border="1" cellpadding="0" cellspacing="0" class="tbl_dtl">
+            ${COLGROUP}
+            <tbody>${headerRow}
+        </tbody></table>
+        <!-- Header table-->
+
+        <!-- Repeater-->
+        <div id="ctl00_cph_body_div_rpt_dtl" style="margin-top:-5px;margin-bottom:5px;overflow:scroll;overflow-x:hidden;width:960px;height:300px;">
+            <span id="ctl00_cph_body_upd_rpt">
+                            <table width="920px" border="1" cellpadding="0" cellspacing="0" class="tbl_dtl_rpt_paym" style="margin-top: -4px;">
+                                ${COLGROUP}
+                            <tbody>${body}
+                            </tbody></table>
+                    <!-- Repeater-->
+                </span>
+        </div>`;
+  return frame('AR Shared Services', `
+    <span id="ctl00_cph_body_upd_header">
+            <fieldset class="fld_set_dtl">
+                <table>
+                    <tbody><tr><td>Mode of Payment</td><td><select name="ctl00$cph_body$ddlMode"><option>Check</option></select></td>
+                        <td>Date of Payment</td><td><input name="ctl00$cph_body$txt_DateofPayment" type="text" readonly="readonly" class="controls"></td></tr>
+                    <tr><td>Bank</td><td><input name="ctl00$cph_body$txtBank" type="text" class="controls"></td>
+                        <td>Amount</td><td><input name="ctl00$cph_body$txtAmount" type="text" value=".00" class="controls"></td></tr>
+                    <tr>
+                        <td colspan="6" style="border: 1px solid #CCCCCC; background-color: #FEFBDA" align="center" class="td_message">Statement of Account as of
+                            <span id="ctl00_cph_body_lbl_CutDate">${esc(asOf)}</span>
+                        </td>
+                    </tr>
+                </tbody></table>
+            </fieldset>
+        </span>
+    <!-- Detail-->
+    <fieldset class="fld_set_dtl">
+        <div id="ctl00_cph_body_UpdatePanel1">
+                <table cellpadding="0" cellspacing="0" width="100%" style="margin-top: 5px;">
+                    <tbody><tr>
+                        <td align="right">
+                            <span id="ctl00_cph_body_Label35" style="font-weight:bold;">Page: </span>
+                            <span id="ctl00_cph_body_lbl_pge_no" style="font-weight:bold;">1</span>
+                            &nbsp;&nbsp;&nbsp;
+                        </td>
+                    </tr>
+                </tbody></table>
+        </div>
+        ${list}
+        <div id="ctl00_cph_body_upd_tot">
+                <!--Total-->
+                <table border="1" cellpadding="0" cellspacing="0" class="tbl_dtl" style="margin-top: -7px">
+                    <colgroup><col width="45%"><col width="9%"><col width="12%"><col width="12%"><col width="12%"><col width="10%"></colgroup>
+                    <tbody><tr class="tr_total">
+                        <td align="right"><span id="ctl00_cph_body_label28">Total:</span>&nbsp;</td>
+                        <td align="right"><span id="ctl00_cph_body_lbl_TotInvAmt">${esc(t.invoice_amount ?? '')}</span>&nbsp;</td>
+                        <td align="center">&nbsp;
+                    <input name="ctl00$cph_body$txt_TotAmtPd" type="text" id="ctl00_cph_body_txt_TotAmtPd" disabled="disabled" style="width:100px;display: none;">
+                            <input name="ctl00$cph_body$txt_TotAmtPd_disp" type="text" value="${esc(t.amount_paid ?? '')}" readonly="readonly" id="ctl00_cph_body_txt_TotAmtPd_disp" style="width:100px;">
+                        </td>
+                        <td align="right"><span id="ctl00_cph_body_lbl_TotAmtAdj">${esc(t.offsetting_amount ?? '')}</span>&nbsp;</td>
+                        <td align="right"><input name="ctl00$cph_body$txt_TotOpAmt" type="text" value="${esc(t.open_amount ?? '')}" id="ctl00_cph_body_txt_TotOpAmt" style="width:100px;border: none;"></td>
+                        <td align="right"><span id="ctl00_cph_body_lbl_TotPd">${esc(t.payment_amount ?? '0.00')}</span>&nbsp;</td>
+                    </tr>
+                </tbody></table>
+                <!--Total-->
+                ${pagerBlock({ pages, total, cols: 2 })}
+                <table cellpadding="0" cellspacing="0" class="tbl_dtl"><tbody><tr class="td_message"><td></td><td>Remarks</td></tr>
+                    <tr><td colspan="2"><textarea name="ctl00$cph_body$txt_Remarks" rows="2" cols="20" id="ctl00_cph_body_txt_Remarks" class="controls"></textarea></td></tr>
+                </tbody></table>
+                <table cellpadding="0" cellspacing="0" class="tbl_total" width="100%"><tbody><tr align="center">
+                    <td align="left"><input id="Button1" type="button" value="Back" class="back_button" onclick="history.go(-1); return true;"></td>
+                    <td align="right"><input type="submit" name="ctl00$cph_body$btn_print" value="Print" id="ctl00_cph_body_btn_print" class="back_button">
+                        <input type="submit" name="ctl00$cph_body$btn_Process" value="Process" id="ctl00_cph_body_btn_Process" class="proc_button"></td>
+                </tr></tbody></table>
+        </div>
+    </fieldset>
+    <!-- Detail-->`);
 }
 
 // ── The Offsetting Summary ─────────────────────────────────────────────────────
+//
+// The same split as the statement: a header-only table (sortable headers are links,
+// ARA Remarks a span), then the records in their own table. Status Date reads like
+// "Nov 26 2026 10:15AM"; ARA Remarks is a read-only text area; under the list, Cancel,
+// "Page [box] of N" with Go, << and >>, and "Total Records: N", followed by a hidden
+// link whose text is a number.
 
 /**
  * @param {object[]} records  { status_date, date_adjusted, adjustment_no, status, clearing_document_no, ara_remarks }
  * @param {number} total      "Total Records: N"
- * @param {number} [pages]    pager pages drawn (1 draws none)
+ * @param {number} [pages]    "Page 1 of N"; more than 1 makes >> pressable
  */
 export function offsettingPage({ records, total = records.length, pages = 1 }) {
-  const rows = records.map((r, i) => `<tr><td><input id="ctl00_cph_body_gvOffset_ctl${String(i + 2).padStart(2, '0')}_chk" type="checkbox" /></td>
-<td>${esc(r.status_date)}</td><td>${esc(r.date_adjusted || '')}</td>
-<td><a href="javascript:__doPostBack('ctl00$cph_body$gvOffset','Select$${i}')">${esc(r.adjustment_no)}</a></td>
-<td>${esc(r.status)}</td><td>${esc(r.clearing_document_no || '')}</td><td>${esc(r.ara_remarks || '')}</td></tr>`).join('\n');
-  const pager = pages > 1
-    ? `<tr><td colspan="7"><table><tr><td><span>1</span></td>${Array.from({ length: pages - 1 }, (_, i) =>
-      `<td><a href="javascript:__doPostBack('ctl00$cph_body$gvOffset','Page$${i + 2}')">${i + 2}</a></td>`).join('')}</tr></table></td></tr>`
-    : '';
-  return frame('Partner KOnnect - Offsetting Summary', `
-<table><tr><td>Date From</td><td><input name="ctl00$cph_body$txtFrom" type="text" value="11/01/26" /></td>
-<td>Date To</td><td><input name="ctl00$cph_body$txtTo" type="text" value="11/30/26" /></td>
-<td><input type="submit" name="ctl00$cph_body$btnSearch" value="Search" /></td></tr></table>
-<table id="ctl00_cph_body_gvOffset" cellspacing="0" border="1">
-<tr><th>&nbsp;</th><th>Status Date</th><th>Date Adjusted</th><th>Adjustment No</th><th>Status</th><th>Clearing Document No.</th><th>ARA Remarks</th></tr>
-${rows}
-${pager}
-</table>
-<p>Total Records: ${total}</p>
-<input type="submit" name="ctl00$cph_body$btnCancel" value="Cancel Offsetting" />
-<input type="submit" name="ctl00$cph_body$btnPrint" value="Print Adjustment Slip" />`);
+  const cols = `<colgroup>
+                                <col width="40px"><col width="150px"><col width="150px"><col width="150px">
+                                <col width="150px"><col width="150px"><col width="180px">
+                            </colgroup>`;
+  const rows = records.map((r, i) => {
+    const n = `ctl00$cph_body$rpt_dtl$ctl${String(i + 1).padStart(2, '0')}`;
+    const id = n.replace(/\$/g, '_');
+    return `<tr id="${id}_tr" bgcolor="#CCFFCC">
+		<td align="center">
+                                <input id="${id}_cbx_check" type="checkbox" name="${n}$cbx_check">
+                                <input type="hidden" name="${n}$hf_id" id="${id}_hf_id" value="${200 + i}">
+                            </td>
+		<td align="center">
+                                <span id="${id}_lbl_dateadj" class="label_break">${esc(r.status_date)}</span>
+                                <input type="hidden" name="${n}$hf_stat_code" id="${id}_hf_stat_code" value="S">
+                            </td>
+		<td align="center">
+                                <span id="${id}_Label15" class="label_break">${esc(r.date_adjusted || '')}</span>
+                            </td>
+		<td align="center">
+                                <a id="${id}_lbt_adjno" class="label_break" href="javascript:__doPostBack('${n}$lbt_adjno','')">${esc(r.adjustment_no)}</a>
+                            </td>
+		<td align="center">
+                                <span id="${id}_lbl_status" class="label_break">${esc(r.status)}</span>
+                            </td>
+		<td align="center">
+                                <span id="${id}_lbl_clearingdoc" class="label_break">${esc(r.clearing_document_no || '')}</span>
+                            </td>
+		<td align="center">
+                                <textarea name="${n}$txt_araremarks" rows="2" cols="20" readonly="readonly" id="${id}_txt_araremarks" class="controls" style="width:170px;">${esc(r.ara_remarks || '')}</textarea>
+                            </td>
+	</tr>`;
+  }).join('\n');
+  const more = pages > 1;
+  return frame('AR Shared Services', `
+    <fieldset class="fld_set_hdr">
+        <table><tbody><tr>
+            <td><span id="ctl00_cph_body_Label1" style="font-weight:bold;">Status Date </span></td>
+            <td>From <input name="ctl00$cph_body$txtFrom" type="text" value="11/01/2026" class="controls"></td>
+            <td>To <input name="ctl00$cph_body$txtTo" type="text" value="11/30/2026" class="controls"></td>
+            <td><span id="ctl00_cph_body_Label12" style="font-weight:bold;">Adjustment No.: </span><input name="ctl00$cph_body$txtAdjNo" type="text" class="controls"></td>
+            <td><input type="submit" name="ctl00$cph_body$btnSearch" value="Search" class="back_button"></td>
+        </tr></tbody></table>
+    </fieldset>
+    <fieldset class="fld_set_dtl">
+        <div id="ctl00_cph_body_Updatepanel2">
+                <table cellpadding="0" cellspacing="0" width="100%" style="margin-top: 5px;">
+                    <tbody><tr>
+                        <td align="right">
+                            <span id="ctl00_cph_body_Label35" style="font-weight:bold;">Page: </span>
+                            <span id="ctl00_cph_body_lbl_pge_no" style="font-weight:bold;">1</span>
+                            &nbsp;&nbsp;&nbsp;
+                        </td>
+                    </tr>
+                </tbody></table>
+                <!-- Header table-->
+                <input type="hidden" name="ctl00$cph_body$hf_sort_column" id="ctl00_cph_body_hf_sort_column" value="">
+                <input type="hidden" name="ctl00$cph_body$hf_sort_order" id="ctl00_cph_body_hf_sort_order" value="">
+                <table border="1" cellpadding="0" cellspacing="0" class="tbl_dtl">
+                    ${cols}
+                    <tbody><tr class="tr_header">
+                        <td></td>
+                        <td align="center">
+                            <a id="ctl00_cph_body_lbtord_adjdate" href="javascript:__doPostBack('ctl00$cph_body$lbtord_adjdate','')" style="color:White;">Status Date</a>
+                        </td>
+                        <td align="center">
+                            <a id="ctl00_cph_body_lbt_ord_dateadj" href="javascript:__doPostBack('ctl00$cph_body$lbt_ord_dateadj','')" style="color:White;">Date Adjusted</a>
+                        </td>
+                        <td align="center">
+                            <a id="ctl00_cph_body_lbtord_ajdno" href="javascript:__doPostBack('ctl00$cph_body$lbtord_ajdno','')" style="color:White;">Adjustment No</a>
+                        </td>
+                        <td align="center">
+                            <a id="ctl00_cph_body_lbtord_stat" href="javascript:__doPostBack('ctl00$cph_body$lbtord_stat','')" style="color:White;">Status</a>
+                        </td>
+                        <td align="center">
+                            <a id="ctl00_cph_body_lbtord_cleardoc" href="javascript:__doPostBack('ctl00$cph_body$lbtord_cleardoc','')" style="color:White;">Clearing Document No.</a>
+                        </td>
+                        <td align="center">
+                            <span id="ctl00_cph_body_Label3" class="label_break">ARA Remarks</span>
+                        </td>
+                    </tr>
+                </tbody></table>
+                <!-- Header table-->
+        </div>
+        <span id="ctl00_cph_body_upd_rpt">
+                <!-- Repeater-->
+                        <table border="1" cellpadding="0" cellspacing="0" class="tbl_dtl" style="margin-top: -8px">
+                            ${cols}
+                        <tbody>${rows}
+                        </tbody></table>
+                <!-- Repeater-->
+                <!-- Process btn-->
+                <table cellpadding="0" cellspacing="0" class="tbl_total">
+                    <tbody><tr align="center">
+                        <td align="left" class="style1" style="width: 230px">
+                            <input type="submit" name="ctl00$cph_body$btnDelete" value="Cancel Offsetting" onclick="return confirm('Are you sure you want to CANCEL transaction?');" id="ctl00_cph_body_btnDelete" class="cancel_button">
+                        </td>
+                        <td align="center" class="style1" style="width: 500px">
+                            <span id="ctl00_cph_body_Label8">Page </span>
+                            <input name="ctl00$cph_body$txt_page_no" type="text" value="1" maxlength="8" id="ctl00_cph_body_txt_page_no" class="controls" style="height:15px;width:25px;">
+                            <span id="ctl00_cph_body_Label9">of </span>
+                            <span id="ctl00_cph_body_lbl_tot_page">${pages}</span>
+                            &nbsp;
+                            <input type="submit" name="ctl00$cph_body$btn_go_page" value="Go" id="ctl00_cph_body_btn_go_page"${more ? '' : ' disabled="disabled"'}>
+                            <input type="submit" name="ctl00$cph_body$btn_prev" value="&lt;&lt;" id="ctl00_cph_body_btn_prev" disabled="disabled" class="next_button">
+                            &nbsp;&nbsp;
+                            <input type="submit" name="ctl00$cph_body$btn_next" value="&gt;&gt;" id="ctl00_cph_body_btn_next"${more ? '' : ' disabled="disabled"'} class="next_button">
+                        </td>
+                        <td class="style1" align="right">
+                            <input type="submit" name="ctl00$cph_body$btnPrint" value="Print Adjustment Slip" class="back_button">
+                        </td>
+                    </tr>
+                    <tr>
+                        <td colspan="2" align="center">
+                            <span id="ctl00_cph_body_Label4" class="td_texts">Total Records: </span>
+                            <span id="ctl00_cph_body_lbl_tot">${total}</span>
+                        </td>
+                    </tr>
+                </tbody></table>
+                <!-- Process btn-->
+                <a id="ctl00_cph_body_lbt_hid" href="javascript:__doPostBack('ctl00$cph_body$lbt_hid','')" style="display: none;">1</a>
+            </span>
+    </fieldset>`);
 }
 
 // ── An invented account's statement ───────────────────────────────────────────
@@ -153,12 +454,14 @@ export const SAMPLE_ROWS = [
     due_date: '12/03/26', invoice_amount: '48,250.00', amount_paid: '.00', offsetting_amount: '.00', open_amount: '48,250.00' },
   { doc_date: '11/07/26', document_no: '5190000102', reference_no: '9190000102', assignment_no: '0819000102',
     due_date: '12/07/26', invoice_amount: '31,780.50', amount_paid: '10,000.00', offsetting_amount: '.00', open_amount: '21,780.50' },
-  { doc_date: '11/10/26', document_no: '5190000103', reference_no: '9190000103', assignment_no: '0819000103',
+  // A delivery with a separate credit line: the group row (its net, the first member's
+  // Document No., no checkbox), then the two members, hidden until expanded.
+  { kind: 'net', doc_date: '11/10/26', document_no: '5190000103', reference_no: '9190000103', assignment_no: '0819000103',
+    due_date: '12/10/26', invoice_amount: '20,480.00', amount_paid: '.00', offsetting_amount: '.00', open_amount: '20,480.00' },
+  { expand: true, doc_date: '11/10/26', document_no: '5190000103', reference_no: '9190000103', assignment_no: '0819000103',
     due_date: '12/10/26', invoice_amount: '22,400.00', amount_paid: '.00', offsetting_amount: '.00', open_amount: '22,400.00' },
-  { doc_date: '11/10/26', document_no: '6190000103', reference_no: '9190000103', assignment_no: '0819000103',
-    due_date: '12/10/26', invoice_amount: '-1,920.00', amount_paid: '.00', offsetting_amount: '.00', open_amount: '-1,920.00' },
-  { kind: 'net', doc_date: '', document_no: '', reference_no: '', assignment_no: '0819000103', due_date: '',
-    invoice_amount: '20,480.00', amount_paid: '.00', offsetting_amount: '.00', open_amount: '20,480.00' },
+  { expand: true, doc_date: '11/10/26', document_no: '6190000103', reference_no: '', assignment_no: '0819000103',
+    due_date: '11/10/26', invoice_amount: '-1,920.00', amount_paid: '.00', offsetting_amount: '.00', open_amount: '-1,920.00' },
   { doc_date: '11/15/26', document_no: '1890000201', reference_no: 'LPP2610', assignment_no: 'LPP_2610_GT',
     due_date: '11/30/26', invoice_amount: '412.35', amount_paid: '.00', offsetting_amount: '.00', open_amount: '412.35' },
   { doc_date: '11/20/26', document_no: '1890000202', reference_no: 'VIP2610', assignment_no: '2610 VIP',
@@ -174,10 +477,10 @@ export const SAMPLE_TOTALS = {
 };
 
 export const SAMPLE_OFFSETS = [
-  { status_date: '11/26/26', date_adjusted: '11/27/26', adjustment_no: 'ADJ2600011', status: 'Approved',
+  { status_date: 'Nov 26 2026 10:15AM', date_adjusted: 'Nov 27 2026  9:02AM', adjustment_no: 'ADJ2600011', status: 'Approved',
     clearing_document_no: '1590000011', ara_remarks: '590000099' },
-  { status_date: '11/29/26', date_adjusted: '', adjustment_no: 'ADJ2600012', status: 'For Approval',
+  { status_date: 'Nov 29 2026  2:40PM', date_adjusted: '', adjustment_no: 'ADJ2600012', status: 'Submitted',
     clearing_document_no: '', ara_remarks: '' },
-  { status_date: '11/30/26', date_adjusted: '', adjustment_no: 'ADJ2600013', status: 'Cancelled',
+  { status_date: 'Nov 30 2026 11:05AM', date_adjusted: '', adjustment_no: 'ADJ2600013', status: 'Cancelled',
     clearing_document_no: '', ara_remarks: '' },
 ];

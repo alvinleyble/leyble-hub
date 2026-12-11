@@ -284,6 +284,35 @@ test('a statement that does not read: "Couldn\'t read the statement", no documen
   view.unmount();
 });
 
+test('a statement whose rows are not recognised: "Couldn\'t read the statement", never a 0-line reading', async () => {
+  // Build 50 saved this as "read", with 0 lines: the statement and its as-of date were
+  // found, and no line under them.
+  const portal = fakePortal();
+  portal.statementHtml = paymentPage({ asOf: '12/01/26', rows: SAMPLE_ROWS, totals: SAMPLE_TOTALS })
+    .replace(/<input id="[^"]*_cbx_check" type="checkbox"[^>]*>/g, '');
+  const view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.match(q(view, 'pk-reading-line').textContent, /Couldn't read the statement/);
+  assert.doesNotMatch(q(view, 'pk-reading-line').textContent, /0 lines/);
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].outcome, 'failed', 'not saved as a successful reading');
+  assert.deepEqual(posted[0].rows, [], 'so no documents are stored');
+  assert.match(posted[0].failure_reason, /No document lines/);
+  view.unmount();
+});
+
+test('signed in on the portal home: "Open the statement" takes the way PartnerKonnect allows', async () => {
+  const portal = fakePortal();
+  const view = await open(portal);
+  await portal.emit('page', { kind: 'portal_home' });
+  assert.ok(q(view, 'pk-open-statement'), 'the portal home is a signed-in page');
+  view.click(q(view, 'pk-open-statement'));
+  await settle();
+  assert.equal(portal.count('openStatement'), 1);
+  assert.equal(portal.count('readStatement'), 0, 'nothing is read off the portal home');
+  view.unmount();
+});
+
 test('a reading that cannot reach the server is kept on the phone and sent when the screen opens again', async () => {
   postAnswer = () => { throw Object.assign(new Error('Failed to fetch'), { timedOut: true }); };
   let portal = fakePortal();
