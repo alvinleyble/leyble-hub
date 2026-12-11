@@ -562,9 +562,35 @@ describe('an SIV with no lines', () => {
     assert.equal(r.why, 'too_early');
   });
 
-  it('no due date: PartnerKonnect wasn\'t read while this bill was open', () => {
-    const r = only(run({ sivs: [siv({ dn: '819000123', truck: '2026-12-01', due: null })] }));
-    assert.equal(r.why, 'not_read_while_open');
+  // PartnerKonnect read every day from 3 to 11 Dec, each reading with lines.
+  const dailyReadings = [3, 4, 5, 6, 7, 8, 9, 10, 11].map((day, i) => ({
+    id: 20 + i, read_at: `2026-12-${String(day).padStart(2, '0')}T02:00:00Z`, outcome: 'read', document_count: 3,
+  }));
+
+  it('no payment terms, read every day: "Not checked" for want of the terms, never "wasn\'t read"', () => {
+    const out = run({ sivs: [siv({ dn: '819000123', truck: '2026-12-01', due: null })], readings: dailyReadings });
+    const r = only(out);
+    assert.equal(r.outcome, 'not_checked');
+    assert.equal(r.why, 'needs_terms');
+    assert.equal(out.counts.not_seen, 0, 'with no due date a later reading that lacks it proves nothing');
+    assert.deepEqual(out.bills.not_seen, []);
+  });
+
+  it('due before the third business day after the truck, read every day: "Not checked", never "wasn\'t read"', () => {
+    // Truck Tuesday 1 Dec, due Thursday 3 Dec; a bill reaches PartnerKonnect from Friday 4 Dec.
+    const out = run({ sivs: [siv({ dn: '819000126', truck: '2026-12-01', due: '2026-12-03' })], readings: dailyReadings });
+    const r = only(out);
+    assert.equal(r.outcome, 'not_checked');
+    assert.equal(r.why, 'due_before_reach');
+    assert.equal(out.counts.not_seen, 0);
+  });
+
+  it('due on the third business day itself: there is a day it should be there', () => {
+    const sivs = [siv({ dn: '819000127', truck: '2026-12-01', due: '2026-12-04' })];
+    assert.equal(only(run({ sivs, readings: dailyReadings })).outcome, 'not_seen');
+    const missed = only(run({ sivs, readings: dailyReadings.filter((r) => !r.read_at.startsWith('2026-12-04')) }));
+    assert.equal(missed.outcome, 'not_checked');
+    assert.equal(missed.why, 'not_read_while_open', 'the one day it was open went unread');
   });
 
   it('a reading with no lines, and a failed reading, do not count', () => {

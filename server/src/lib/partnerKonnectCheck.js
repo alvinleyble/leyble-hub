@@ -51,8 +51,14 @@
 // not_seen      no line ever seen, and a reading that counts was made while the bill
 //               should have been on PartnerKonnect: from three business days after the
 //               truck came (Monday to Friday, Manila days, no holidays) to the due date.
-// not_checked   no line ever seen and no honest answer: too early, or PartnerKonnect
-//               wasn't read while the bill was open.
+// not_checked   no line ever seen and no honest answer, and `why` says what is in the way:
+//                 too_early            three business days have not passed since the truck
+//                 needs_terms          no payment terms, so no due date: the app cannot
+//                                      tell until when the bill should be there
+//                 due_before_reach     due before the third business day after the
+//                                      truck: there was no time it should have been there
+//                 not_read_while_open  it had such a time, and no reading that counts
+//                                      was made in it
 //
 // Every Delivery No. counted in the bar's bills is in exactly one group of the list:
 // an SIV with lines is always matches, differs or cant_compare.
@@ -310,7 +316,8 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
     const from = addBusinessDays(truckDay, BUSINESS_DAYS_TO_REACH);
     const window = { expected_from: from, expected_to: dueDate };
     if (todayDay < from) return { ...base, ...window, outcome: 'not_checked', why: 'too_early', reading_at: null };
-    if (!dueDate) return { ...base, ...window, outcome: 'not_checked', why: 'not_read_while_open', reading_at: null };
+    if (!dueDate) return { ...base, ...window, outcome: 'not_checked', why: 'needs_terms', reading_at: null };
+    if (dueDate < from) return { ...base, ...window, outcome: 'not_checked', why: 'due_before_reach', reading_at: null };
     const inside = counting.filter((r) => r.day && r.day >= from && r.day <= dueDate);
     if (!inside.length) return { ...base, ...window, outcome: 'not_checked', why: 'not_read_while_open', reading_at: null };
     return { ...base, ...window, outcome: 'not_seen', reading_at: inside[inside.length - 1].at };

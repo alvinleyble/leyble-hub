@@ -39,6 +39,8 @@ export const needsWords = (missing = []) => missing.map((m) => NEEDS[m]).filter(
 
 const NOT_CHECKED = {
   too_early: 'Too early: a bill takes a few days to reach PartnerKonnect.',
+  needs_terms: 'Needs the payment terms: without a due date, the app cannot tell when this bill should be on PartnerKonnect.',
+  due_before_reach: 'This bill was due before a bill usually reaches PartnerKonnect, so the app cannot tell whether it was missing.',
   not_read_while_open: "PartnerKonnect wasn't read while this bill was open.",
 };
 
@@ -114,7 +116,7 @@ export function outcomeDetails(c) {
     const words = [NO_TOTAL[c.why], needsWords(c.missing)].filter(Boolean);
     out.push(...(words.length ? words : ['A figure is missing.']));
   }
-  if (c.outcome === 'not_checked') out.push(NOT_CHECKED[c.why] || NOT_CHECKED.not_read_while_open);
+  if (c.outcome === 'not_checked' && NOT_CHECKED[c.why]) out.push(NOT_CHECKED[c.why]);
   if ((c.maybe || []).length && c.outcome !== 'not_entered') {
     out.push(`The Delivery No. may have been typed wrong: PartnerKonnect has ${c.maybe.join(', ')} on the same day for the same amount.`);
   }

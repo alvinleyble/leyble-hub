@@ -422,6 +422,48 @@ test('List by SIV: a bill held back for the Offsetting Summary reads "Can\'t com
   r.unmount();
 });
 
+// PartnerKonnect read every day from 3 to 11 Dec, each reading with lines: nothing here
+// went unread.
+const DAILY_READINGS = [3, 4, 5, 6, 7, 8, 9, 10, 11].map((day, i) => ({
+  ...READINGS[0], id: 20 + i, read_at: `2026-12-${String(day).padStart(2, '0')}T02:00:00.000Z`, document_count: 3,
+}));
+const NO_OPEN_TIME_INPUTS = {
+  readings: DAILY_READINGS,
+  documents: [],
+  sivs: [
+    siv(51, { dn: '819000610', truck: '2026-12-01', due: null, amount: 500000 }), // no payment terms
+    siv(52, { dn: '819000620', truck: '2026-12-01', due: '2026-12-03', amount: 500000 }), // due before a bill reaches PartnerKonnect
+    siv(53, { dn: '819000630', truck: '2026-12-01', due: '2026-12-08', amount: 500000 }), // open 4 to 8 Dec, and read then
+  ],
+};
+
+test('List by SIV: "Not checked" says what is in the way, and never "wasn\'t read" when PartnerKonnect was read every day', async () => {
+  api.get = async (path) => (path === '/incoming/sivs' ? sivRows(NO_OPEN_TIME_INPUTS) : []);
+  const r = render(React.createElement(ToastProvider, null, React.createElement(SivListScreen, { truckloads: [], onClose: () => {} })));
+  await settle(60);
+  const pk = (dn) => $($$(r.container, 'siv-list-row').find((c) => c.dataset.deliveryNo === dn), 'siv-list-pk');
+  assert.equal($(pk('819000610'), 'siv-list-pk-outcome').textContent, 'Not checked');
+  assert.match(pk('819000610').textContent,
+    /Needs the payment terms: without a due date, the app cannot tell when this bill should be on PartnerKonnect\./);
+  assert.equal($(pk('819000620'), 'siv-list-pk-outcome').textContent, 'Not checked');
+  assert.match(pk('819000620').textContent,
+    /This bill was due before a bill usually reaches PartnerKonnect, so the app cannot tell whether it was missing\./);
+  for (const dn of ['819000610', '819000620']) {
+    assert.doesNotMatch(pk(dn).textContent, /wasn't read/);
+    assert.doesNotMatch($(pk(dn), 'siv-list-pk-outcome').className, WARNING, 'shown plainly, not as a problem');
+  }
+  assert.equal($(pk('819000630'), 'siv-list-pk-outcome').textContent, 'Not seen on PartnerKonnect');
+  r.unmount();
+});
+
+test('the full list leaves out an SIV that is "Not checked", whatever is in the way', () => {
+  const r = render(React.createElement(PartnerKonnectCheckList, { check: checkOf(NO_OPEN_TIME_INPUTS), onBack: () => {} }));
+  assert.deepEqual($$(r.container, 'pk-check-bill').map((b) => b.dataset.deliveryNo), ['819000630']);
+  assert.equal(r.container.textContent.includes('819000610'), false);
+  assert.equal(r.container.textContent.includes('819000620'), false);
+  r.unmount();
+});
+
 test('List by SIV: an SIV with no outcome (waiting to sync, or an older server) shows none', async () => {
   api.get = async (path) => (path === '/incoming/sivs' ? sivRows().map((x) => ({ ...x, pk_check: undefined })) : []);
   const r = render(React.createElement(ToastProvider, null, React.createElement(SivListScreen, { truckloads: [], onClose: () => {} })));
