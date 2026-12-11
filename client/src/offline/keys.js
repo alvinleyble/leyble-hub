@@ -170,3 +170,11 @@ export const PHOTO_SESSION_PREFIX = `${NS}photofill.`;
 // storage to its truckload and to the SIV or load manifest it belongs to. The photo
 // files themselves stay where the TextReader bridge put them (files/photos/).
 export const PAPER_PHOTO_PREFIX = `${NS}paperphoto.`;
+
+// ── PartnerKonnect (Incoming) — readings that could not reach the server yet ──
+//
+// One key per reading of Coca-Cola's PartnerKonnect statement, kept until the server
+// has it, and sent the next time the PartnerKonnect screen opens. Never the
+// PartnerKonnect login: that is kept only by the native screen, encrypted by Android
+// (PartnerKonnectPlugin.java), and never reaches this storage.
+export const PK_PENDING_PREFIX = `${NS}partnerkonnect.pending.`;
