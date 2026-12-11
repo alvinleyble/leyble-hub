@@ -428,3 +428,124 @@ test('the truckload shows its photos on the device that took them, and says so p
   assert.match(viewer.textContent, /150%/);
   view.unmount();
 });
+
+// ── Opened from inside a truckload, and throwing a set away ───────────────────
+
+test('inside an open truckload, Add papers by photo lies on top of it, and closing it goes back to the same truckload, read again', async () => {
+  const IncomingPage = (await import('../src/pages/incoming/IncomingPage.jsx')).default;
+  const base = api.get;
+  let detailReads = 0;
+  api.get = async (path) => {
+    if (path === '/incoming/truckloads/41') detailReads += 1;
+    return base(path);
+  };
+  const view = render(React.createElement(ToastProvider, null, React.createElement(IncomingPage)));
+  const $ = (id) => document.querySelector(`[data-testid="${id}"]`);
+  await until(() => view.all('[data-testid="truckload-row"]').length > 0);
+  view.click(view.all('[data-testid="truckload-row"]')[0]);
+  await until(() => $('truckload-add-photo'));
+  const readsBefore = detailReads;
+
+  view.click($('truckload-add-photo'));
+  await until(() => $('photofill-take'));
+  const panel = $('truckload-panel');
+  const screen = $('photofill-screen');
+  assert.ok(panel, 'the truckload stays open underneath');
+  // Both are z-50 in one stacking context, so the one later in the document is painted on
+  // top and is what a tap reaches.
+  const layer = (el) => el.className.split(/\s+/).find((c) => /^z-/.test(c));
+  assert.equal(layer(screen), layer(panel), 'the same layer');
+  assert.ok(panel.compareDocumentPosition(screen) & Node.DOCUMENT_POSITION_FOLLOWING, 'the photo screen comes after the truckload, so it is on top');
+  assert.equal(screen.parentElement, panel.parentElement.parentElement, 'and not inside a wrapper that sets its own layer');
+
+  view.click($('photofill-close'));
+  await settle(60);
+  assert.equal($('photofill-screen'), null, 'the photo screen is closed');
+  assert.ok($('truckload-panel'), 'the same truckload is still open');
+  assert.match($('truckload-panel').textContent, /Add papers by photo/);
+  assert.ok(detailReads > readsBefore, 'and it reads its papers again, to show the ones just added');
+  view.unmount();
+});
+
+test('a set with photos and no paper read can be thrown away, and that takes it off the device', async () => {
+  const view = mount({ target: { id: 41 } });
+  await settle();
+  await pick(view, [photo('note', paperRead(notAPaper()))]);
+  await until(readingDone(view));
+  await settle(400);
+  assert.equal(view.$('photofill-papers'), null, 'no paper was read');
+  assert.equal((await listSessions()).length, 1, 'the set is kept');
+  const open = view.all('button').find((b) => b.textContent === 'Throw these photos away');
+  assert.ok(open, '"Throw these photos away" is offered');
+  view.click(open);
+  await settle();
+  assert.match(view.text(), /Throw away every photo and what was read\?/);
+  assert.match(view.text(), /Nothing has been entered from them\. This can't be undone\./);
+  view.click(view.all('button').find((b) => b.textContent === 'Yes, throw them away'));
+  await settle(400);
+  assert.equal(view.closed.n, 1, 'the screen closes');
+  assert.equal((await listSessions()).length, 0, 'the kept set is gone');
+  assert.deepEqual(removed, ['/data/files/photos/note.jpg'], 'and so is its photo');
+  view.unmount();
+});
+
+test('throwing a set away while a photo is still being read: the read finishes into nothing and the set stays gone', async () => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  __setTextReader({
+    takePhoto: async () => ({ photo: picked.shift() }),
+    pickPhotos: async () => { const out = picked; picked = []; return { photos: out }; },
+    read: async ({ path }) => { await held; return reads[path]; },
+    removePhoto: async ({ path }) => { removed.push(path); },
+  });
+  const view = mount({ target: { id: 41 } });
+  await settle();
+  await pick(view, [photo('b1', sivDocs(TRUCK.sivB)[0]), photo('b2', sivDocs(TRUCK.sivA)[0])]);
+  await until(() => view.$$('photofill-page').some((p) => p.dataset.state === 'reading'));
+  assert.equal((await listSessions()).length, 1);
+  view.click(view.all('button').find((b) => b.textContent === 'Throw these photos away'));
+  await settle();
+  view.click(view.all('button').find((b) => b.textContent === 'Yes, throw them away'));
+  await settle(60);
+  assert.equal(view.closed.n, 1);
+  release();
+  await settle(400);
+  assert.equal((await listSessions()).length, 0, 'the read that finished afterwards did not keep the set again');
+  assert.deepEqual([...removed].sort(), ['/data/files/photos/b1.jpg', '/data/files/photos/b2.jpg']);
+  view.unmount();
+  await settle(400);
+  assert.equal((await listSessions()).length, 0, 'nor did leaving the screen');
+});
+
+test('removing the last photo of a kept set takes the set off the device', async () => {
+  const view = mount({ target: { id: 41 } });
+  await settle();
+  await pick(view, [photo('note', paperRead(notAPaper()))]);
+  await until(readingDone(view));
+  await settle(400);
+  assert.equal((await listSessions()).length, 1, 'kept once it has a photo');
+  view.click(view.$('photofill-page-remove'));
+  await settle(60);
+  assert.equal(view.$$('photofill-page').length, 0);
+  assert.equal((await listSessions()).length, 0, 'no longer kept, so no card on the Incoming list');
+  view.unmount();
+  await settle(400);
+  assert.equal((await listSessions()).length, 0, 'and leaving the screen does not bring it back');
+});
+
+test('a set left behind with its photo file already gone opens and can be thrown away', async () => {
+  // What the old screen left: the stored copy still holds the last photo taken out.
+  await saveSession({
+    id: 'photofill-left', created_at: '2026-12-01T00:00:00.000Z', day: '2026-12-01', target: { kind: 'new', client_key: 'tl-left' },
+    pages: [{ id: 'pg-gone', state: 'refused', refusal: 'not-paper', kind: null, placed: null, photo: photo('gone') }],
+    papers: [], repeats: [],
+  });
+  const view = mount({ sessionId: 'photofill-left' });
+  await until(() => view.$$('photofill-page').length === 1);
+  view.click(view.all('button').find((b) => b.textContent === 'Throw these photos away'));
+  await settle();
+  view.click(view.all('button').find((b) => b.textContent === 'Yes, throw them away'));
+  await settle(60);
+  assert.equal((await listSessions()).length, 0);
+  view.unmount();
+});

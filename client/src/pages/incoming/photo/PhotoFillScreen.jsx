@@ -87,10 +87,15 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   // ── The session: held in a ref so the reading loop always works on the latest ──
   const persist = useCallback((s, { now = false } = {}) => {
     clearTimeout(saveTimer.current);
-    // Nothing is saved for a session with no photo yet: leaving it costs nothing.
-    if (!s || !s.pages.length) return Promise.resolve(s);
+    // A session thrown away or entered is never saved again.
+    if (!s || s._done) return Promise.resolve(s);
+    // Nothing is kept for a session with no photo: leaving it costs nothing, and one kept
+    // earlier whose last photo was just removed leaves the Incoming list.
+    if (!s.pages.length) return removeSession(s.id).then(() => s);
     if (now) return saveSession(s);
-    saveTimer.current = setTimeout(() => { saveSession(ref.current).catch(() => {}); }, 300);
+    saveTimer.current = setTimeout(() => {
+      if (ref.current?.pages?.length && !ref.current._done) saveSession(ref.current).catch(() => {});
+    }, 300);
     return Promise.resolve(s);
   }, []);
   const update = useCallback(async (fn, opts) => {
@@ -342,10 +347,14 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   };
   const onConfirmClick = () => { if (!askMatches(true)) doConfirm(); };
 
+  // Safe while a photo is still being read: the session is emptied and marked done
+  // first, so the reading loop finds its page gone and stops, and nothing saves it again.
   const discardAll = async () => {
-    for (const pg of ref.current.pages) await removePhoto(pg.photo?.path);
-    ref.current = { ...ref.current, _done: true };
-    await removeSession(ref.current.id);
+    const { id, pages: all } = ref.current;
+    clearTimeout(saveTimer.current);
+    ref.current = { ...ref.current, pages: [], _done: true };
+    for (const pg of all) await removePhoto(pg.photo?.path);
+    await removeSession(id);
     onClose();
   };
 
@@ -542,21 +551,25 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                   </section>
                 )}
 
-                <section className="px-4 sm:px-6 pb-8">
-                  {!discarding ? (
-                    <Button variant="ghost" onClick={() => setDiscarding(true)} className="text-red-700">Throw these photos away</Button>
-                  ) : (
-                    <div className="p-4 bg-red-50 rounded-lg border border-red-200">
-                      <p className="text-base font-semibold text-red-900 mb-1">Throw away every photo and what was read?</p>
-                      <p className="text-sm text-red-800 mb-3">Nothing has been entered from them. This can't be undone.</p>
-                      <div className="flex flex-wrap gap-2">
-                        <Button variant="secondary" onClick={() => setDiscarding(false)}>Keep them</Button>
-                        <Button variant="danger" onClick={discardAll}>Yes, throw them away</Button>
-                      </div>
-                    </div>
-                  )}
-                </section>
               </>
+            )}
+
+            {/* Offered for any set holding a photo, read into a paper or not. */}
+            {pages.length > 0 && (
+              <section className={`px-4 sm:px-6 pb-8${hasPapers && toRead.length === 0 ? '' : ' pt-5'}`} data-testid="photofill-discard">
+                {!discarding ? (
+                  <Button variant="ghost" onClick={() => setDiscarding(true)} className="text-red-700" data-testid="photofill-discard-open">Throw these photos away</Button>
+                ) : (
+                  <div className="p-4 bg-red-50 rounded-lg border border-red-200">
+                    <p className="text-base font-semibold text-red-900 mb-1">Throw away every photo and what was read?</p>
+                    <p className="text-sm text-red-800 mb-3">Nothing has been entered from them. This can't be undone.</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button variant="secondary" onClick={() => setDiscarding(false)}>Keep them</Button>
+                      <Button variant="danger" onClick={discardAll} data-testid="photofill-discard-yes">Yes, throw them away</Button>
+                    </div>
+                  </div>
+                )}
+              </section>
             )}
           </div>
 

@@ -6,6 +6,14 @@
 // check that stock went up by the SIVs' cases and the truckload is Complete. Then reopen
 // the truckload and open one of its photos full screen.
 //
+// Then, inside an open truckload: Add papers by photo must be what a tap reaches (on top
+// of the truckload, not under it), and Done must land back on the same truckload showing
+// the paper just added — twice, once while the truckload is still only on this device and
+// once after it synced. Last, a set of photos with no paper read: "Throw these photos
+// away" is offered and takes its card off the Incoming list; removing its only photo does
+// too; and a card the old screen left behind (its photo file already gone) opens and is
+// thrown away.
+//
 // Every paper is invented (client/test/fixtures/syntheticPapers.mjs, rendered by
 // fixtures/make-photofill-papers.mjs) and its numbers differ on every run. The test
 // creates four throwaway products on the backend for the match question, so never
@@ -90,6 +98,46 @@ async function pickAll(driver, count) {
   assert(await chosen.isExisting() || count === 1, `ticked all ${count} photos`);
   await (await driver.$('//*[@text="Done" or @text="Add"]')).click();
   await switchToWebview(driver);
+}
+
+// What a tap at the centre of a control reaches. A WebView click succeeds even on a
+// covered element, so this asks the page which element is really on top there.
+async function tapReaches(driver, id) {
+  return driver.execute((tid) => {
+    const el = document.querySelector(`[data-testid="${tid}"]`);
+    if (!el) return { found: false };
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return {
+      found: true,
+      itself: Boolean(top && el.contains(top)),
+      inScreen: Boolean(top?.closest('[data-testid="photofill-screen"]')),
+      inPanel: Boolean(top?.closest('[data-testid="truckload-panel"]')),
+    };
+  }, id);
+}
+async function assertOnTop(driver, id, where) {
+  const hit = await tapReaches(driver, id);
+  assert(hit.found && hit.itself && hit.inScreen && !hit.inPanel,
+    `a tap on ${id} reaches it, on the photo screen, not the truckload underneath (${where}: ${JSON.stringify(hit)})`);
+}
+const panelText = (driver) => driver.execute(() => document.querySelector('[data-testid="truckload-panel"]')?.textContent || '');
+const cardCount = (driver) => driver.execute(() => document.querySelectorAll('[data-testid="photofill-continue"]').length);
+async function clickButton(driver, text) {
+  const clicked = await driver.execute((t) => {
+    const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === t && x.offsetParent);
+    if (!b) return false;
+    b.click();
+    return true;
+  }, text);
+  assert(clicked, `tapped "${text}"`);
+}
+// Confirm, then Done: back to whatever the photo screen was opened from.
+async function confirmAndDone(driver) {
+  await clickTestId(driver, 'photofill-confirm');
+  await waitForTestId(driver, 'photofill-result', { timeout: 60000 });
+  await clickTestId(driver, 'photofill-done');
+  await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-screen"]')).isExisting()), { timeout: 10000 });
 }
 
 async function run() {
@@ -254,6 +302,123 @@ async function run() {
     await driver.saveScreenshot(`${shots}/photofill-photo-full-screen.png`);
     await clickTestId(driver, 'photo-viewer-close');
     assert(true, 'a photo opened full screen and zoomed');
+    await driver.execute(() => document.querySelector('[aria-label="Close truckload"]')?.click());
+    await driver.waitUntil(async () => !(await (await driver.$('[data-testid="truckload-panel"]')).isExisting()), { timeout: 10000 });
+
+    // ── Inside an open truckload: Add papers by photo ──────────────────────────
+    // A second truck, its numbers apart from the first's. Its articles are matched now.
+    const n2 = (n + 50000) % 100000;
+    const made2 = JSON.parse(execFileSync('node', [path.join(here, '../fixtures/make-photofill-papers.mjs'), `${output}/papers2`, String(n2)], { encoding: 'utf8' }));
+    const file2 = (name) => made2.files.find((f) => f.endsWith(name));
+    const [sivA2, sivB2] = made2.delivery_nos;
+
+    // A truckload started on this device, open, and papers by photo opened from it.
+    await clickTestId(driver, 'truckload-new');
+    await clickButton(driver, 'Start truckload');
+    await waitForTestId(driver, 'truckload-add-photo');
+    await clickTestId(driver, 'truckload-add-photo');
+    await waitForTestId(driver, 'photofill-take');
+    await assertOnTop(driver, 'photofill-take', 'opened inside a truckload');
+    await assertOnTop(driver, 'photofill-pick', 'opened inside a truckload');
+    await assertOnTop(driver, 'photofill-close', 'opened inside a truckload');
+    assert(await (await driver.$('[data-testid="truckload-panel"]')).isExisting(), 'the truckload stays open underneath');
+    await driver.saveScreenshot(`${shots}/photofill-from-truckload.png`);
+
+    // Close it: back on the same truckload.
+    await clickTestId(driver, 'photofill-close');
+    await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-screen"]')).isExisting()), { timeout: 10000 });
+    assert(/Started on this device/.test(await panelText(driver)), 'X goes back to the same truckload, still open');
+
+    // One SIV by photo; Confirm, Done: back on the truckload, the SIV on it.
+    await clickTestId(driver, 'truckload-add-photo');
+    await waitForTestId(driver, 'photofill-take');
+    await assertOnTop(driver, 'photofill-pick', 'opened again');
+    onlyThesePhotos([file2('clean/3-siv-b.jpg')]);
+    await pickAll(driver, 1);
+    pages = await waitReadingDone(driver, 1, 'one SIV, inside the truckload');
+    assert(pages[0].state === 'read', `the SIV was read (${pages[0].caption})`);
+    await confirmAndDone(driver);
+    await waitForTestId(driver, 'truckload-panel');
+    await driver.waitUntil(async () => (await panelText(driver)).includes(sivB2), { timeout: 30000, interval: 1000, timeoutMsg: `the truckload does not show SIV ${sivB2}` });
+    assert(true, `Done lands back on the same truckload, showing SIV ${sivB2} just added`);
+
+    // Once it synced it is the server's truckload: add the other SIV the same way.
+    await driver.waitUntil(async () => !/Started on this device/.test(await panelText(driver)), { timeout: 60000, interval: 2000, timeoutMsg: 'the truckload did not sync' });
+    await clickTestId(driver, 'truckload-add-photo');
+    await waitForTestId(driver, 'photofill-take');
+    await assertOnTop(driver, 'photofill-take', 'opened inside the synced truckload');
+    onlyThesePhotos([file2('clean/2-siv-a-page2.jpg'), file2('clean/4-siv-a-page1-sideways.jpg')]);
+    await pickAll(driver, 2);
+    pages = await waitReadingDone(driver, 2, 'the other SIV, inside the synced truckload');
+    assert(pages.every((p) => p.state === 'read'), `both pages were read (${pages.map((p) => p.caption).join(' | ')})`);
+    await confirmAndDone(driver);
+    await waitForTestId(driver, 'truckload-panel');
+    await driver.waitUntil(async () => { const t = await panelText(driver); return t.includes(sivA2) && t.includes(sivB2); },
+      { timeout: 30000, interval: 1000, timeoutMsg: `the truckload does not show both SIVs ${sivA2} and ${sivB2}` });
+    assert(true, `back on the same truckload, showing both SIVs (${sivA2}, ${sivB2})`);
+    await driver.execute(() => document.querySelector('[data-testid="truckload-photos"]')?.scrollIntoView({ block: 'start' }));
+    await driver.saveScreenshot(`${shots}/photofill-back-on-truckload.png`);
+    await driver.execute(() => document.querySelector('[aria-label="Close truckload"]')?.click());
+    await driver.waitUntil(async () => !(await (await driver.$('[data-testid="truckload-panel"]')).isExisting()), { timeout: 10000 });
+
+    // ── A set with no paper read can always be removed ─────────────────────────
+    const before2 = await cardCount(driver);
+    const startNoPaper = async () => {
+      await clickTestId(driver, 'truckload-photo');
+      await waitForTestId(driver, 'photofill-take');
+      onlyThesePhotos([file2('refuse/2-not-a-paper.jpg')]);
+      await pickAll(driver, 1);
+      pages = await waitReadingDone(driver, 1, 'a page that is no paper');
+      assert(pages[0].state === 'refused', 'the page that is no paper was refused');
+      await clickTestId(driver, 'photofill-close');
+      await driver.waitUntil(async () => (await cardCount(driver)) === before2 + 1, { timeout: 10000, timeoutMsg: 'the unfinished set is not on the Incoming list' });
+      await driver.execute(() => [...document.querySelectorAll('[data-testid="photofill-continue"]')][0].click());
+      await waitForTestId(driver, 'photofill-screen');
+      await driver.waitUntil(async () => (await pageStates(driver)).length === 1, { timeout: 10000 });
+    };
+
+    // Thrown away.
+    await startNoPaper();
+    assert(await (await driver.$('[data-testid="photofill-discard-open"]')).isDisplayed(), '"Throw these photos away" is offered for a set with no paper read');
+    await driver.saveScreenshot(`${shots}/photofill-throw-away-offered.png`);
+    await clickTestId(driver, 'photofill-discard-open');
+    await waitForTestId(driver, 'photofill-discard-yes');
+    await driver.execute(() => document.querySelector('[data-testid="photofill-discard-yes"]').scrollIntoView({ block: 'center' }));
+    await driver.saveScreenshot(`${shots}/photofill-throw-away-confirm.png`);
+    await clickTestId(driver, 'photofill-discard-yes');
+    await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-screen"]')).isExisting()), { timeout: 10000 });
+    await driver.waitUntil(async () => (await cardCount(driver)) === before2, { timeout: 10000, timeoutMsg: 'the thrown-away set is still on the Incoming list' });
+    assert(true, 'thrown away: its card is gone from the Incoming list');
+    await driver.saveScreenshot(`${shots}/photofill-thrown-away-list.png`);
+
+    // Its only photo removed.
+    await startNoPaper();
+    await clickTestId(driver, 'photofill-page-remove');
+    await driver.waitUntil(async () => (await pageStates(driver)).length === 0, { timeout: 10000 });
+    await clickTestId(driver, 'photofill-close');
+    await driver.waitUntil(async () => (await cardCount(driver)) === before2, { timeout: 10000, timeoutMsg: 'the set whose only photo was removed is still on the Incoming list' });
+    assert(true, 'its only photo removed: its card is gone from the Incoming list');
+
+    // A card the old screen left behind: kept, its photo file already deleted.
+    await driver.executeAsync((done) => {
+      const id = `ps-left-${Date.now()}`;
+      const session = {
+        id, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), day: new Date().toISOString().slice(0, 10),
+        target: { kind: 'new', client_key: `tl-${id}` }, papers: [], repeats: [],
+        pages: [{ id: 'pg-gone', state: 'refused', refusal: 'not-paper', kind: null, placed: null,
+          photo: { id: 'gone', path: '/data/user/0/com.leyble.hub/files/photos/left-behind-test.jpg', url: null, thumbUrl: null, w: 1800, h: 2600 } }],
+      };
+      window.Capacitor.Plugins.Preferences.set({ key: `v25.photofill.${id}`, value: JSON.stringify(session) }).then(() => done(true), () => done(false));
+    });
+    await navigateTo(driver, 'dashboard');
+    await navigateTo(driver, 'incoming');
+    await driver.waitUntil(async () => (await cardCount(driver)) === before2 + 1, { timeout: 15000, timeoutMsg: 'the left-behind card is not on the Incoming list' });
+    await driver.execute(() => [...document.querySelectorAll('[data-testid="photofill-continue"]')][0].click());
+    await waitForTestId(driver, 'photofill-discard-open');
+    await clickTestId(driver, 'photofill-discard-open');
+    await clickTestId(driver, 'photofill-discard-yes');
+    await driver.waitUntil(async () => (await cardCount(driver)) === before2, { timeout: 10000, timeoutMsg: 'the left-behind card is still on the Incoming list' });
+    assert(true, 'a card left behind with its photo file gone opens and is thrown away');
   } finally {
     await driver.deleteSession().catch(() => {});
     removeTestPhotos();
