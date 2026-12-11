@@ -109,6 +109,18 @@ Device registration and receipt identity allocation under [ADR 0017](../adr/0017
 
 ---
 
+## PartnerKonnect readings — `partnerkonnect.js`
+
+What the phone read off Coca-Cola's PartnerKonnect portal (migration 056). Validation lives in
+`server/src/lib/partnerKonnect.js`; comparing the lines with the app's own SIVs is not done here.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/partnerkonnect/readings` | Save one reading. Body: `read_at`, `device_key`, `outcome` (`read` with `statement_as_of` (`mm/dd/yy`) + `rows[]`, or `failed` with `failure_reason` and no rows), optional `offsetting` (`outcome` ∈ `all`/`first_page`/`not_read`/`failed`, `records[]`, `total_records`, `failure_reason`; omitted = `not_read`), optional `request_key`. `read_by` is the signed-in account. Upserts one row per Document No. and per Adjustment No., keeping first/last seen. `201` new; `200` with the stored reading when `request_key` is already held |
+| GET | `/partnerkonnect/readings/latest` | The latest reading by `read_at`, with its `rows` and `offsetting_rows` as read, or `{ reading: null }` |
+
+---
+
 ## Tickets — `tickets.js`
 
 | Method | Path | Notes |

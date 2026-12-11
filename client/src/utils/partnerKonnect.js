@@ -1,0 +1,212 @@
+// PartnerKonnect, as the app reads it: what its pages' tables mean.
+//
+// The page reader (pages/incoming/partnerkonnect/pageReader.js) runs inside the
+// PartnerKonnect page and hands back the tables it found by their header texts, cell by
+// cell. This module turns those cells into the rows the app keeps, and refuses a page
+// that does not read: a missing table, a changed header, a date or an amount that is not
+// in PartnerKonnect's own shape. A reading is all or nothing — never a partial reading
+// shown as complete.
+//
+// The values mirror server/src/lib/partnerKonnect.js — keep the two in step.
+
+export const MAX_ROWS = 500;
+
+// The Payment page's Statement of Account, in PartnerKonnect's own column names. The
+// Payment Amount column is on the page too, but it belongs to the payment entry form
+// and is never read.
+export const STATEMENT_COLUMNS = [
+  ['doc_date', 'Doc. Date'],
+  ['document_no', 'Document No.'],
+  ['reference_no', 'Reference No.'],
+  ['assignment_no', 'Assignment No.'],
+  ['due_date', 'Due Date'],
+  ['invoice_amount', 'Invoice Amount'],
+  ['amount_paid', 'Amount Paid'],
+  ['offsetting_amount', 'Offsetting Amount'],
+  ['open_amount', 'Open Amount'],
+];
+
+export const OFFSETTING_COLUMNS = [
+  ['status_date', 'Status Date'],
+  ['date_adjusted', 'Date Adjusted'],
+  ['adjustment_no', 'Adjustment No'],
+  ['status', 'Status'],
+  ['clearing_document_no', 'Clearing Document No.'],
+  ['ara_remarks', 'ARA Remarks'],
+];
+
+/** What the page reader looks for, by header text: passed into the page as-is. */
+export const READER_SPECS = {
+  statement: STATEMENT_COLUMNS.map(([, h]) => h),
+  offsetting: OFFSETTING_COLUMNS.map(([, h]) => h),
+};
+
+/** A header's comparison form: letters and digits only, lower-case. "Doc. Date" → "docdate". */
+export const headerKey = (text) => String(text ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+const NUMBER_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,39}$/;
+const DATE_RE = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/;
+const AMOUNT_RE = /^-?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d{1,2})?$/;
+
+/** mm/dd/yy or mm/dd/yyyy → 'YYYY-MM-DD', or null when it is not a real date. */
+export function parsePkDate(text) {
+  const m = DATE_RE.exec(String(text ?? '').trim());
+  if (!m) return null;
+  const month = Number(m[1]);
+  const day = Number(m[2]);
+  const year = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || year < 2000 || year > 2099) return null;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  if (d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return null;
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/** "12,345.67" · "-1,234.56" · ".00" → an exact decimal string ("12345.67"), or null. */
+export function parsePkAmount(text) {
+  const t = String(text ?? '').trim();
+  if (!t || !/\d/.test(t) || !AMOUNT_RE.test(t)) return null;
+  const negative = t.startsWith('-');
+  const [whole, frac = ''] = t.replace(/^-/, '').replace(/,/g, '').split('.');
+  const digits = (whole || '0').replace(/^0+(?=\d)/, '');
+  if (digits.length > 10) return null;
+  const value = `${digits}.${frac.padEnd(2, '0')}`;
+  return negative && value !== '0.00' ? `-${value}` : value;
+}
+
+/** An SIV's line carries the paper's Delivery No. with a leading zero: 0812345678. */
+export function deliveryNoFrom(assignmentNo) {
+  const t = String(assignmentNo ?? '').trim();
+  return /^0\d{9}$/.test(t) ? t.slice(1) : null;
+}
+
+const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+
+// A cell's figure: the value of the read-only box inside it when it holds one, its
+// visible text otherwise.
+const cellValue = (cell) => clean(cell && cell.input !== null && cell.input !== undefined ? cell.input : cell?.text);
+
+// The page reader hands back only the asked-for columns, in the order asked for; check
+// it found each of them by its own header text before trusting the positions.
+function columnIndex(table, columns) {
+  const keys = (table.headers || []).map(headerKey);
+  const index = {};
+  for (let i = 0; i < columns.length; i += 1) {
+    const [field, header] = columns[i];
+    if (keys[i] !== headerKey(header)) return { missing: header };
+    index[field] = i;
+  }
+  return { index };
+}
+
+const fail = (reason) => ({ ok: false, reason });
+
+// A list's pager row: links to its other pages, and no line of its own.
+const PAGER_LINK_RE = /^(\d+|\.\.\.|>|>>|next|last)$/i;
+const isPagerRow = (raw) => (raw?.links || []).some((l) => PAGER_LINK_RE.test(clean(l)));
+
+const AS_OF_RE = /Statement\s+of\s+Account\s+as\s+of\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i;
+
+/**
+ * The Statement of Account, from what the page reader returned for the Payment page.
+ *
+ * @returns {{ ok: true, asOf: string, rows: object[], documentCount: number }
+ *          | { ok: false, reason: string }}
+ */
+export function parseStatement(page) {
+  if (!page || typeof page !== 'object') return fail('The page could not be read');
+  if (page.error) return fail(`The page could not be read (${clean(page.error).slice(0, 80)})`);
+  const table = page.tables?.statement;
+  if (!table) return fail('The statement table was not found');
+  const { index, missing } = columnIndex(table, STATEMENT_COLUMNS);
+  if (missing) return fail(`The statement has no "${missing}" column`);
+  const asOfMatch = AS_OF_RE.exec(String(page.text || ''));
+  if (!asOfMatch || !parsePkDate(asOfMatch[1])) return fail('The "Statement of Account as of" date was not found');
+  if (!Array.isArray(table.rows)) return fail('The statement table has no rows');
+  if (table.rows.length > MAX_ROWS) return fail(`The statement has more than ${MAX_ROWS} rows`);
+
+  const rows = [];
+  for (const raw of table.rows) {
+    const cells = Array.isArray(raw?.cells) ? raw.cells : [];
+    const row = { kind: raw?.checkbox ? 'document' : 'other' };
+    if (row.kind === 'other' && isPagerRow(raw)) return fail('The statement has more than one page');
+    for (const [field] of STATEMENT_COLUMNS) row[field] = cellValue(cells[index[field]]);
+    const empty = STATEMENT_COLUMNS.every(([f]) => row[f] === '');
+    if (empty) continue;
+    if (row.kind === 'document') {
+      const n = rows.filter((r) => r.kind === 'document').length + 1;
+      if (!NUMBER_RE.test(row.document_no)) return fail(`Line ${n} has no Document No.`);
+      for (const f of ['doc_date', 'due_date']) {
+        if (row[f] !== '' && !parsePkDate(row[f])) return fail(`Line ${n} has a date that does not read: "${row[f].slice(0, 20)}"`);
+      }
+      for (const f of ['invoice_amount', 'amount_paid', 'offsetting_amount', 'open_amount']) {
+        if (row[f] !== '' && parsePkAmount(row[f]) === null) {
+          return fail(`Line ${n} has an amount that does not read: "${row[f].slice(0, 20)}"`);
+        }
+      }
+    }
+    for (const f of Object.keys(row)) if (row[f].length > 100) row[f] = row[f].slice(0, 100);
+    rows.push(row);
+  }
+  return {
+    ok: true,
+    asOf: asOfMatch[1],
+    rows,
+    documentCount: rows.filter((r) => r.kind === 'document').length,
+  };
+}
+
+const TOTAL_RE = /Total\s+Records\s*:?\s*(\d+)/i;
+
+/**
+ * The Offsetting Summary's list as shown by default (its first page). The app never
+ * presses its pager: when PartnerKonnect lists more than the page shows, the reading
+ * notes that the rest were not read.
+ *
+ * @returns {{ outcome: 'all'|'first_page'|'failed', records: object[],
+ *             total_records: number|null, failure_reason?: string }}
+ */
+export function parseOffsetting(page) {
+  const failed = (reason) => ({ outcome: 'failed', records: [], total_records: null, failure_reason: reason });
+  if (!page || typeof page !== 'object') return failed('The Offsetting Summary could not be read');
+  if (page.error) return failed('The Offsetting Summary could not be read');
+  const totalMatch = TOTAL_RE.exec(String(page.text || ''));
+  const total = totalMatch ? Number(totalMatch[1]) : null;
+  const table = page.tables?.offsetting;
+  if (!table) {
+    // An empty list may be drawn with no table at all.
+    if (total === 0) return { outcome: 'all', records: [], total_records: 0 };
+    return failed('The Offsetting Summary table was not found');
+  }
+  const { index, missing } = columnIndex(table, OFFSETTING_COLUMNS);
+  if (missing) return failed(`The Offsetting Summary has no "${missing}" column`);
+  const records = [];
+  let pager = false;
+  for (const raw of (Array.isArray(table.rows) ? table.rows : []).slice(0, MAX_ROWS)) {
+    const cells = Array.isArray(raw?.cells) ? raw.cells : [];
+    const rec = {};
+    for (const [field] of OFFSETTING_COLUMNS) rec[field] = cellValue(cells[index[field]]);
+    if (NUMBER_RE.test(rec.adjustment_no) && parsePkDate(rec.status_date)) {
+      if (rec.date_adjusted !== '' && !parsePkDate(rec.date_adjusted)) {
+        return failed(`Record ${rec.adjustment_no} has a date that does not read`);
+      }
+      rec.ara_remarks = rec.ara_remarks.slice(0, 300);
+      for (const f of ['status', 'clearing_document_no']) rec[f] = rec[f].slice(0, 100);
+      records.push(rec);
+    } else if (isPagerRow(raw)) {
+      pager = true;
+    }
+  }
+  const more = (total !== null && total > records.length) || pager;
+  return { outcome: more ? 'first_page' : 'all', records, total_records: total };
+}
+
+/**
+ * The part of a reading that decides whether it is saved again in the same visit: the
+ * documents, by their Document No., in the nine columns PartnerKonnect bills by.
+ */
+export function statementSignature(rows) {
+  return JSON.stringify((rows || [])
+    .filter((r) => r.kind === 'document')
+    .map((r) => STATEMENT_COLUMNS.map(([f]) => r[f] ?? ''))
+    .sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)));
+}

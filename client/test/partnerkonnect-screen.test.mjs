@@ -1,0 +1,358 @@
+// The PartnerKonnect screen (pages/incoming/partnerkonnect/PartnerKonnectScreen.jsx) with
+// a stand-in for the native screen: the sign-in button and its small print, the save
+// question, the no-screen-lock line, the "saved login did not work" line, the statement
+// read by itself and saved (once, then again only when a document changed), the
+// Offsetting Summary read once a visit, the reading line, "Couldn't read the statement",
+// a reading kept on the phone and sent the next time (as the account that read it), a
+// tap that could not reach PartnerKonnect, and Settings' Forget line.
+// Every value on the made-up pages is invented.
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { render, React, act } from './render.mjs';
+import { api } from '../src/api/client.js';
+import { ToastProvider } from '../src/components/ui/Toast.jsx';
+import { AuthProvider, __setIsNativeForTest } from '../src/context/AuthContext.jsx';
+import { __resetMemoryBackend } from '../src/offline/nativeStore.js';
+import { __setPortal } from '../src/pages/incoming/partnerkonnect/portal.js';
+import { pendingReadingCount } from '../src/offline/partnerKonnectReadings.js';
+import {
+  paymentPage, offsettingPage, SAMPLE_ROWS, SAMPLE_TOTALS, SAMPLE_OFFSETS,
+} from './fixtures/partnerKonnectPages.mjs';
+
+const PartnerKonnectScreen = (await import('../src/pages/incoming/partnerkonnect/PartnerKonnectScreen.jsx')).default;
+const PartnerKonnectLoginRow = (await import('../src/pages/settings/PartnerKonnectLoginRow.jsx')).default;
+
+const JOSIE = { id: 2, email: 'josie@leyblestore.com', full_name: 'Josie', role: 'admin' };
+const LUIS = { id: 3, email: 'luis@leyblestore.com', full_name: 'Luis', role: 'admin' };
+
+const PAY_URL = 'https://partnerkonnect.ccbp.com.ph/arssc_new/meps_ar_payment.aspx';
+const OFF_URL = 'https://partnerkonnect.ccbp.com.ph/arssc_new/meps_ar_offsetting_summ.aspx';
+
+function evalIn(html, url, script) {
+  return new JSDOM(html, { url, runScripts: 'outside-only' }).window.eval(script);
+}
+
+/** A stand-in for PartnerKonnectPlugin: records calls, serves made-up pages, emits events. */
+function fakePortal({ saved = false, secure = true } = {}) {
+  const listeners = {};
+  const f = {
+    calls: [],
+    statementHtml: paymentPage({ asOf: '12/01/26', rows: SAMPLE_ROWS, totals: SAMPLE_TOTALS }),
+    offsettingHtml: offsettingPage({ records: SAMPLE_OFFSETS }),
+    saveAnswer: { saved: true },
+    signInAnswer: { started: true },
+    log(name, arg) { f.calls.push(arg === undefined ? [name] : [name, arg]); },
+    status: async () => ({ saved, secure }),
+    open: async (o) => { f.log('open', o); return { saved, secure }; },
+    setBounds: async () => {},
+    setVisible: async (o) => f.log('setVisible', o.visible),
+    signInWithSaved: async () => { f.log('signInWithSaved'); return f.signInAnswer; },
+    typeDifferentLogin: async () => f.log('typeDifferentLogin'),
+    saveTypedLogin: async () => { f.log('saveTypedLogin'); return f.saveAnswer; },
+    discardTypedLogin: async () => f.log('discardTypedLogin'),
+    forgetLogin: async (o) => f.log('forgetLogin', o.userId),
+    openStatement: async () => f.log('openStatement'),
+    readStatement: async ({ script }) => { f.log('readStatement'); return { json: evalIn(f.statementHtml, PAY_URL, script) }; },
+    readOffsetting: async ({ script }) => { f.log('readOffsetting'); return { json: evalIn(f.offsettingHtml, OFF_URL, script) }; },
+    close: async () => f.log('close'),
+    signOut: async () => f.log('signOut'),
+    addListener: (event, fn) => {
+      (listeners[event] ||= []).push(fn);
+      return Promise.resolve({ remove() { listeners[event] = listeners[event].filter((x) => x !== fn); } });
+    },
+    emit: (event, data) => act(async () => {
+      (listeners[event] || []).forEach((fn) => fn(data));
+      for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0));
+    }),
+    count: (name) => f.calls.filter((c) => c[0] === name).length,
+  };
+  return f;
+}
+
+let savedApi;
+let posted;
+let postedOpts;
+let postAnswer;
+let me;
+
+beforeEach(() => {
+  savedApi = { get: api.get, post: api.post, request: api.request };
+  __resetMemoryBackend();
+  __setIsNativeForTest(false);
+  localStorage.clear();
+  posted = [];
+  postedOpts = [];
+  postAnswer = null;
+  me = JOSIE;
+  api.get = async (path) => {
+    if (path === '/auth/me') return me;
+    throw new Error(`unexpected GET ${path}`);
+  };
+  api.post = async (path, body, opts) => {
+    if (path !== '/partnerkonnect/readings') throw new Error(`unexpected POST ${path}`);
+    if (postAnswer) return postAnswer(body);
+    posted.push(body);
+    postedOpts.push(opts);
+    return { reading: { id: posted.length } };
+  };
+});
+
+afterEach(async () => {
+  Object.assign(api, savedApi);
+  __setPortal(null);
+  await api.forgetAccountToken(JOSIE.email);
+});
+
+const settle = () => act(async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0)); });
+
+async function open(portal) {
+  __setPortal(portal);
+  const view = render(React.createElement(ToastProvider, null,
+    React.createElement(AuthProvider, null, React.createElement(PartnerKonnectScreen, { onClose: () => {} }))));
+  await settle();
+  return view;
+}
+
+const q = (view, id) => view.container.querySelector(`[data-testid="${id}"]`);
+
+test('with a saved login: the one-tap button, its small print and the link under it', async () => {
+  const portal = fakePortal({ saved: true });
+  const view = await open(portal);
+  assert.equal(portal.calls[0][0], 'open');
+  assert.equal(portal.calls[0][1].userId, '2', 'opened for the signed-in Leyble Hub user');
+  const button = q(view, 'pk-sign-in');
+  assert.equal(button.textContent.trim(), 'Sign in to PartnerKonnect');
+  assert.ok(button.querySelector('svg'), 'with a fingerprint mark');
+  assert.match(button.className, /bg-blue-700/, "the app's primary Button");
+  assert.match(q(view, 'pk-one-tap').textContent, /Uses your fingerprint or screen lock/);
+  assert.equal(q(view, 'pk-type-different').textContent, 'Type a different login');
+
+  view.click(button);
+  await settle();
+  assert.equal(portal.count('signInWithSaved'), 1, 'one tap, one sign-in');
+  assert.match(q(view, 'pk-sign-in').textContent, /Signing in/);
+  view.unmount();
+});
+
+test('"Type a different login" leaves the saved login unused this time', async () => {
+  const portal = fakePortal({ saved: true });
+  const view = await open(portal);
+  view.click(q(view, 'pk-type-different'));
+  await settle();
+  assert.equal(portal.count('typeDifferentLogin'), 1);
+  assert.equal(q(view, 'pk-sign-in'), null);
+  assert.match(q(view, 'pk-type-hint').textContent, /Type your PartnerKonnect login on the page above/);
+  view.unmount();
+});
+
+test('a typed login that worked: the save question, Save asks the phone, Not now forgets it', async () => {
+  let portal = fakePortal();
+  let view = await open(portal);
+  assert.match(q(view, 'pk-type-hint').textContent, /Once it works, you can save it for one-tap sign-in/);
+  await portal.emit('signIn', { result: 'typed-worked' });
+  assert.match(q(view, 'pk-save-question').textContent, /Save this login for one-tap sign-in on this phone\?/);
+  view.click(q(view, 'pk-save'));
+  await settle();
+  assert.equal(portal.count('saveTypedLogin'), 1);
+  assert.equal(q(view, 'pk-save-question'), null);
+  view.unmount();
+
+  portal = fakePortal();
+  view = await open(portal);
+  await portal.emit('signIn', { result: 'typed-worked' });
+  view.click(q(view, 'pk-not-now'));
+  await settle();
+  assert.equal(portal.count('discardTypedLogin'), 1);
+  assert.equal(portal.count('saveTypedLogin'), 0);
+  assert.equal(q(view, 'pk-save-question'), null);
+  view.unmount();
+});
+
+test('no secure screen lock: no offer to save, and a line saying why', async () => {
+  const portal = fakePortal({ secure: false });
+  const view = await open(portal);
+  await portal.emit('signIn', { result: 'typed-worked-no-lock' });
+  assert.equal(q(view, 'pk-save-question'), null);
+  assert.equal(q(view, 'pk-no-lock').querySelector('p').textContent,
+    'Set a screen lock on this phone to use one-tap sign-in.');
+  view.unmount();
+});
+
+test('a saved login that PartnerKonnect turned down: one line saying it was forgotten, no button', async () => {
+  const portal = fakePortal({ saved: true });
+  const view = await open(portal);
+  view.click(q(view, 'pk-sign-in'));
+  await settle();
+  await portal.emit('page', { kind: 'login' });
+  await portal.emit('signIn', { result: 'saved-failed' });
+  assert.match(q(view, 'pk-saved-failed').textContent, /The saved login did not work and was forgotten/);
+  assert.equal(q(view, 'pk-sign-in'), null, 'nothing to tap again: it is typed once');
+  assert.equal(portal.count('signInWithSaved'), 1);
+  view.unmount();
+});
+
+test('a tap that could not reach PartnerKonnect: the saved login is kept and the button stays to try again', async () => {
+  const portal = fakePortal({ saved: true });
+  const view = await open(portal);
+  view.click(q(view, 'pk-sign-in'));
+  await settle();
+  await portal.emit('signIn', { result: 'saved-unreached' });
+  assert.equal(q(view, 'pk-saved-unreached').textContent.trim(),
+    "Couldn't reach PartnerKonnect. Your saved login is kept; tap Sign in to try again.");
+  assert.equal(q(view, 'pk-saved-failed'), null, 'not told it was forgotten');
+  assert.equal(q(view, 'pk-sign-in').textContent.trim(), 'Sign in to PartnerKonnect');
+  assert.equal(portal.count('forgetLogin'), 0);
+  view.click(q(view, 'pk-sign-in'));
+  await settle();
+  assert.equal(portal.count('signInWithSaved'), 2, 'tried again only because it was tapped again');
+  assert.equal(q(view, 'pk-saved-unreached'), null);
+  view.unmount();
+});
+
+test('the statement is read by itself, saved with the Offsetting Summary, and the line says so', async () => {
+  const portal = fakePortal();
+  const view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.equal(portal.count('readStatement'), 1);
+  assert.equal(portal.count('readOffsetting'), 1);
+  assert.equal(posted.length, 1);
+  const r = posted[0];
+  assert.equal(r.outcome, 'read');
+  assert.equal(r.statement_as_of, '12/01/26');
+  assert.equal(r.rows.filter((x) => x.kind === 'document').length, 8);
+  assert.equal(r.offsetting.outcome, 'all');
+  assert.equal(r.offsetting.records.length, 3);
+  assert.match(r.request_key, /^rk_/);
+  assert.equal(JSON.stringify(r).includes('payment_amount'), false);
+  assert.match(q(view, 'pk-reading-line').textContent, /^Read \d{1,2}:\d{2} [AP]M · 8 lines · 3 offsetting records$/);
+  assert.equal(await pendingReadingCount(), 0, 'sent, so nothing waits on the phone');
+
+  // The same statement again (a redraw): read, not saved again, Offsetting Summary not reread.
+  await portal.emit('page', { kind: 'statement' });
+  assert.equal(portal.count('readStatement'), 2);
+  assert.equal(posted.length, 1);
+  assert.equal(portal.count('readOffsetting'), 1);
+
+  // A document changed: saved again, still without rereading the Offsetting Summary.
+  portal.statementHtml = paymentPage({
+    asOf: '12/01/26',
+    rows: SAMPLE_ROWS.map((x, i) => (i === 0 ? { ...x, amount_paid: '48,250.00', open_amount: '.00' } : x)),
+  });
+  await portal.emit('page', { kind: 'statement' });
+  assert.equal(posted.length, 2);
+  assert.equal(posted[1].offsetting.outcome, 'not_read');
+  assert.equal(portal.count('readOffsetting'), 1);
+
+  // What was read: the lines and the offsetting records; the site is hidden meanwhile.
+  view.click(q(view, 'pk-reading-line'));
+  await settle();
+  assert.ok(q(view, 'pk-read-view'));
+  assert.deepEqual(portal.calls.filter((c) => c[0] === 'setVisible').at(-1), ['setVisible', false]);
+  assert.equal(view.all('[data-testid="pk-read-lines-table"] tbody tr').length, 8);
+  assert.match(q(view, 'pk-read-lines-table').textContent, /0819000101/);
+  assert.match(q(view, 'pk-read-lines-table').textContent, /₱48,250\.00/);
+  assert.equal(view.all('[data-testid="pk-read-offset"]').length, 3);
+  view.click(q(view, 'pk-read-back'));
+  await settle();
+  assert.deepEqual(portal.calls.filter((c) => c[0] === 'setVisible').at(-1), ['setVisible', true]);
+  view.unmount();
+  assert.equal(portal.count('close'), 1, 'closing the screen signs out of PartnerKonnect');
+});
+
+test('a statement that does not read: "Couldn\'t read the statement", no documents, the reason kept', async () => {
+  const portal = fakePortal();
+  portal.statementHtml = paymentPage({
+    asOf: '12/01/26', rows: SAMPLE_ROWS,
+    headers: ['Doc. Date', 'Document No.', 'Reference No.', 'Assignment No.', 'Due Date',
+      'Invoice Amount', 'Amount Paid', 'Offsetting Amount', 'Balance', 'Payment Amount'],
+  });
+  const view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.match(q(view, 'pk-reading-line').textContent, /Couldn't read the statement/);
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].outcome, 'failed');
+  assert.deepEqual(posted[0].rows, []);
+  assert.match(posted[0].failure_reason, /statement table was not found/);
+  assert.equal(portal.count('readOffsetting'), 0);
+  // The same failure again is not saved again.
+  await portal.emit('page', { kind: 'statement' });
+  assert.equal(posted.length, 1);
+  view.click(q(view, 'pk-reading-line'));
+  await settle();
+  assert.ok(q(view, 'pk-read-failed'));
+  view.unmount();
+});
+
+test('a reading that cannot reach the server is kept on the phone and sent when the screen opens again', async () => {
+  postAnswer = () => { throw Object.assign(new Error('Failed to fetch'), { timedOut: true }); };
+  let portal = fakePortal();
+  let view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.ok(q(view, 'pk-reading-kept'));
+  assert.equal(await pendingReadingCount(), 1);
+  view.unmount();
+
+  postAnswer = null;
+  portal = fakePortal();
+  view = await open(portal);
+  assert.equal(posted.length, 1, 'sent as the screen opened');
+  assert.equal(await pendingReadingCount(), 0);
+  view.unmount();
+});
+
+test('a kept reading is sent as the account that read it, never as whoever is signed in now', async () => {
+  postAnswer = () => { throw Object.assign(new Error('Failed to fetch'), { timedOut: true }); };
+  const portal = fakePortal();
+  let view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.equal(await pendingReadingCount(), 1, 'read by Josie, kept on the phone');
+  view.unmount();
+
+  // Luis signs in on this phone, which holds no sign-in for Josie: it waits.
+  postAnswer = null;
+  me = LUIS;
+  await api.setActiveProfile(LUIS.email);
+  view = await open(fakePortal());
+  assert.equal(posted.length, 0, 'never sent as Luis');
+  assert.equal(await pendingReadingCount(), 1);
+  view.unmount();
+
+  // Josie's own sign-in is held on this phone again: sent under it.
+  await api.rememberAccountToken(JOSIE.email, 'josie-token');
+  view = await open(fakePortal());
+  assert.equal(posted.length, 1);
+  assert.deepEqual(postedOpts[0], { accountKey: JOSIE.email });
+  assert.equal(await pendingReadingCount(), 0);
+  view.unmount();
+});
+
+test('a reading the server refuses is not kept to be resent forever', async () => {
+  postAnswer = () => { throw Object.assign(new Error('Row 1 is not a row'), { status: 400 }); };
+  const portal = fakePortal();
+  const view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.equal(await pendingReadingCount(), 0);
+  view.unmount();
+});
+
+test('Settings: "Forget the saved PartnerKonnect login" only when one is saved, and it forgets', async () => {
+  let forgot = null;
+  let view = render(React.createElement(ToastProvider, null, React.createElement(PartnerKonnectLoginRow, {
+    userId: 2, check: async () => false, forget: async () => {},
+  })));
+  await settle();
+  assert.equal(q(view, 'settings-pk-forget'), null);
+  view.unmount();
+
+  view = render(React.createElement(ToastProvider, null, React.createElement(PartnerKonnectLoginRow, {
+    userId: 2, check: async () => true, forget: async (id) => { forgot = id; },
+  })));
+  await settle();
+  assert.match(q(view, 'settings-pk-forget').textContent, /Forget the saved PartnerKonnect login/);
+  view.click(q(view, 'settings-pk-forget'));
+  await settle();
+  assert.equal(forgot, 2);
+  assert.equal(q(view, 'settings-pk-forget'), null);
+  view.unmount();
+});
