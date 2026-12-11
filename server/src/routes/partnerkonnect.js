@@ -3,16 +3,20 @@ const db = require('../db');
 const { requireAuth } = require('../middleware/auth');
 const { normalizeRequestKey } = require('../lib/idempotency');
 const { validateReading, documentsFrom, offsettingRecordsFrom } = require('../lib/partnerKonnect');
+const { loadPartnerKonnectCheck } = require('../lib/sivList');
 
 // PartnerKonnect readings (migration 056): what the phone read off Coca-Cola's portal.
 //
 //   POST /api/v1/partnerkonnect/readings         save one reading
 //   GET  /api/v1/partnerkonnect/readings/latest  the latest reading, with its lines
+//   GET  /api/v1/partnerkonnect/check            the check: every live SIV against
+//                                                every reading kept (read-only)
 //
 // The same sign-in and app-version rules as every other /api/v1 route (requireAuth),
 // and, like every other route in this app, any signed-in account may use them
-// (users.role authorizes nothing). Comparing what was read with the app's own SIVs is a
-// later change; these routes only keep what the page showed.
+// (users.role authorizes nothing). The readings routes keep what the page showed; the
+// check route compares it with the app's own SIVs (lib/partnerKonnectCheck.js), worked
+// out on every read and never stored.
 
 const router = express.Router();
 router.use(requireAuth);
@@ -152,6 +156,18 @@ router.get('/readings/latest', async (req, res, next) => {
         LIMIT 1`
     );
     res.json({ reading: r || null });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/partnerkonnect/check — what PartnerKonnect asks for each SIV against what
+// the app works out it should ask: the bar's counts and pesos, the full list, and every
+// live SIV's outcome. Read-only; nothing is stored.
+router.get('/check', async (req, res, next) => {
+  try {
+    const { check } = await loadPartnerKonnectCheck(db);
+    res.json(check);
   } catch (err) {
     next(err);
   }

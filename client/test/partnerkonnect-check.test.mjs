@@ -1,0 +1,236 @@
+// The PartnerKonnect check on screen: the bar (pages/incoming/partnerkonnect/
+// PartnerKonnectCheckBar.jsx), the full list behind it (PartnerKonnectCheckList.jsx) and
+// each SIV's outcome in List by SIV (SivListScreen.jsx). The check itself is worked out
+// by the server's own rule on an invented statement (fixtures/partnerKonnectCheck.mjs).
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { render, React, act } from './render.mjs';
+import { api } from '../src/api/client.js';
+import { ToastProvider } from '../src/components/ui/Toast.jsx';
+import { __resetMemoryBackend } from '../src/offline/nativeStore.js';
+import { CHECK, CHECK_NOTHING_ENTERED } from './fixtures/partnerKonnectCheck.mjs';
+
+const require = createRequire(import.meta.url);
+const { compactCheck } = require('../../server/src/lib/partnerKonnectCheck.js');
+
+const PartnerKonnectCheckBar = (await import('../src/pages/incoming/partnerkonnect/PartnerKonnectCheckBar.jsx')).default;
+const PartnerKonnectCheckList = (await import('../src/pages/incoming/partnerkonnect/PartnerKonnectCheckList.jsx')).default;
+const SivListScreen = (await import('../src/pages/incoming/SivListScreen.jsx')).default;
+
+const $ = (root, id) => root.querySelector(`[data-testid="${id}"]`);
+const $$ = (root, id) => [...root.querySelectorAll(`[data-testid="${id}"]`)];
+const settle = (n = 40) => act(async () => { for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0)); });
+const WARNING = /amber|red|rose/;
+
+let savedApi;
+beforeEach(() => {
+  savedApi = { get: api.get, request: api.request };
+  __resetMemoryBackend();
+});
+afterEach(() => { Object.assign(api, savedApi); });
+
+// ── The bar ───────────────────────────────────────────────────────────────────
+
+test('the bar: the checked bills, their pesos, the other counts and the time of the reading', () => {
+  const r = render(React.createElement(PartnerKonnectCheckBar, {
+    check: CHECK, readingLine: 'Read 2:41 PM · 13 lines', onOpen: () => {},
+  }));
+  assert.equal($(r.container, 'pk-check-counts').textContent, 'Checked 5 of 8 bills: 2 match, 3 differ');
+  const pesos = $(r.container, 'pk-check-pesos').textContent;
+  assert.match(pesos, /PartnerKonnect asks ₱87,336\.37/);
+  assert.match(pesos, /PartnerKonnect should ask ₱82,786\.37/);
+  assert.equal($(r.container, 'pk-check-gap').textContent, '₱4,550.00 more than it should');
+  assert.deepEqual([...$(r.container, 'pk-check-others').children].map((c) => c.textContent),
+    ['2 not entered', '1 not seen', "1 can't compare yet", '2 others']);
+  const [notEntered, notSeen, cant, others] = [...$(r.container, 'pk-check-others').children];
+  assert.match(notSeen.className, WARNING, 'not seen may use the warning colour');
+  for (const quiet of [notEntered, cant, others]) assert.doesNotMatch(quiet.className, WARNING, `${quiet.textContent} is plain`);
+  assert.equal($(r.container, 'pk-reading-line').textContent, 'Read 2:41 PM · 13 lines');
+  assert.equal($(r.container, 'pk-check-waiting'), null);
+  r.unmount();
+});
+
+test('the bar with nothing checked: "Checked 0 of 8 bills" and no peso line', () => {
+  const r = render(React.createElement(PartnerKonnectCheckBar, { check: CHECK_NOTHING_ENTERED, onOpen: () => {} }));
+  assert.equal($(r.container, 'pk-check-counts').textContent, 'Checked 0 of 8 bills');
+  assert.equal($(r.container, 'pk-check-pesos'), null);
+  assert.deepEqual([...$(r.container, 'pk-check-others').children].map((c) => c.textContent), ['8 not entered', '2 others']);
+  r.unmount();
+});
+
+test('the bar while this reading waits to reach the server: it says so and names the held check\'s time', () => {
+  const r = render(React.createElement(PartnerKonnectCheckBar, {
+    check: CHECK, fromCache: true, cachedAt: '2026-12-11T06:42:00.000Z', waiting: true, onOpen: () => {},
+  }));
+  assert.match($(r.container, 'pk-check-waiting').textContent,
+    /^This reading is waiting to be sent to Leyble Hub\. Showing the last check held, from the reading of Dec 11, \d{1,2}:41 [AP]M\.$/);
+  assert.ok($(r.container, 'pk-check-counts'), 'and the last outcomes held');
+  r.unmount();
+});
+
+test('the gap in words: the same, or less than it should', () => {
+  const same = { ...CHECK, pesos: { pk_asks: 100, should_ask: 100, gap: 0 } };
+  let r = render(React.createElement(PartnerKonnectCheckBar, { check: same, onOpen: () => {} }));
+  assert.equal($(r.container, 'pk-check-gap').textContent, 'The same as it should');
+  r.unmount();
+  const less = { ...CHECK, pesos: { pk_asks: 100, should_ask: 25100, gap: -25000 } };
+  r = render(React.createElement(PartnerKonnectCheckBar, { check: less, onOpen: () => {} }));
+  assert.equal($(r.container, 'pk-check-gap').textContent, '₱250.00 less than it should');
+  r.unmount();
+});
+
+// ── The full list ─────────────────────────────────────────────────────────────
+
+test('the full list: Differs, Not seen, Can\'t compare yet, Matches, then Not entered and Others folded', async () => {
+  const opened = [];
+  let shown = 0;
+  const r = render(React.createElement(PartnerKonnectCheckList, {
+    check: CHECK, onBack: () => {}, onShowLines: () => { shown += 1; }, onOpenSiv: (b) => opened.push(b),
+  }));
+  const order = $$(r.container, 'pk-check-list')[0].querySelectorAll('section');
+  assert.deepEqual([...order].map((s) => s.dataset.testid), [
+    'pk-check-differs', 'pk-check-not-seen', 'pk-check-cant-compare', 'pk-check-matches',
+    'pk-check-not-entered', 'pk-check-others-group',
+  ]);
+  const dns = (id) => $$($(r.container, id), 'pk-check-bill').map((b) => b.dataset.deliveryNo);
+  assert.deepEqual(dns('pk-check-differs'), ['819000199', '819000144', '819000122']);
+  assert.deepEqual(dns('pk-check-not-seen'), ['819000156']);
+  assert.deepEqual(dns('pk-check-cant-compare'), ['819000188']);
+  assert.deepEqual(dns('pk-check-matches'), ['819000133', '819000111']);
+  assert.equal(r.container.textContent.includes('819000200'), false, '"Not checked" shows only in List by SIV');
+
+  // A bill's row: Delivery No., the truck's day, both figures and the outcome in words.
+  const due = $$(r.container, 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000144');
+  assert.match(due.textContent, /Truck came.*Dec 6, 2026/);
+  assert.match(due.textContent, /PartnerKonnect should ask₱8,450\.00/);
+  assert.match(due.textContent, /PartnerKonnect asks₱8,450\.00/);
+  assert.equal($(due, 'pk-check-outcome').textContent, 'Differs');
+  assert.match(due.textContent, /Due 8 days earlier on PartnerKonnect\./);
+
+  const notSeen = $$(r.container, 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000156');
+  assert.match(notSeen.textContent, /PartnerKonnect asksNot on it/);
+  assert.match(notSeen.textContent, /The Delivery No\. may have been typed wrong: PartnerKonnect has 819000165 on the same day for the same amount\./);
+
+  // The folded groups are closed, quiet, and open on a tap.
+  assert.equal($(r.container, 'pk-check-not-entered-rows'), null);
+  assert.equal($(r.container, 'pk-check-not-entered-toggle').textContent, 'Not entered · 2');
+  assert.doesNotMatch($(r.container, 'pk-check-not-entered-toggle').className, WARNING);
+  r.click($(r.container, 'pk-check-not-entered-toggle'));
+  const rows = $$(r.container, 'pk-check-not-entered-row');
+  assert.equal(rows.length, 2);
+  assert.match(rows[0].textContent, /819000165.*₱9,840\.00/);
+  assert.match($(rows[0], 'pk-check-maybe').textContent, /May be SIV 819000156/);
+  assert.match(rows[1].textContent, /819000177.*₱6,000\.00.*2 lines/);
+
+  assert.equal($(r.container, 'pk-check-others-group-rows'), null);
+  r.click($(r.container, 'pk-check-others-group-toggle'));
+  assert.deepEqual($$(r.container, 'pk-check-other-row').map((x) => x.textContent.replace(/Doc\. Date.*?(?=₱|−)/, ' ')),
+    ['LPP_26P11_GT ₱1,250.00', '26P12 VIP −₱6,552.76']);
+
+  r.click($(r.container, 'pk-check-show-lines'));
+  assert.equal(shown, 1, 'the lines as read are one link away');
+  r.unmount();
+});
+
+test('a differing bill opened: the working, the reason that fits, and a way to open the SIV', () => {
+  const opened = [];
+  const r = render(React.createElement(PartnerKonnectCheckList, { check: CHECK, onBack: () => {}, onOpenSiv: (b) => opened.push(b) }));
+  const bill = $$(r.container, 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000122');
+  assert.equal($(bill, 'pk-check-working'), null, 'closed until tapped');
+  r.click($(bill, 'pk-check-bill-toggle'));
+  const w = $(bill, 'pk-check-working');
+  assert.match(w.textContent, /Total as printed₱22,253\.57/);
+  assert.match(w.textContent, /Empties that went back−₱4,500\.00/);
+  assert.match(w.textContent, /BO and cancelled goods−₱287\.41/);
+  assert.match(w.textContent, /Their deposits−₱150\.00/);
+  assert.equal($(w, 'pk-check-working-should').textContent, '₱17,316.16');
+  assert.equal($(w, 'pk-check-working-asks').textContent, '₱21,816.16');
+  assert.equal($(w, 'pk-check-working-gap').textContent, '₱4,500.00 more than it should');
+  assert.equal($(w, 'pk-check-reason').textContent,
+    'The gap equals the empties written on this SIV. PartnerKonnect has not taken them off so far.');
+  r.click($(w, 'pk-check-open-siv'));
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].siv_id, 2);
+  assert.equal(opened[0].truckload_id, 902);
+
+  // A gap that equals no part: only the gap.
+  const other = $$(r.container, 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000199');
+  r.click($(other, 'pk-check-bill-toggle'));
+  assert.equal($(other, 'pk-check-reason'), null);
+  assert.equal($(other, 'pk-check-working-gap').textContent, '₱50.00 more than it should');
+  r.unmount();
+});
+
+test('"Can\'t compare yet" opened: what is missing, and what PartnerKonnect asks', () => {
+  const r = render(React.createElement(PartnerKonnectCheckList, { check: CHECK, onBack: () => {} }));
+  const bill = $$(r.container, 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000188');
+  assert.match($(bill, 'pk-check-outcome').className, /slate/);
+  assert.match(bill.textContent, /Needs the printed Total/);
+  r.click($(bill, 'pk-check-bill-toggle'));
+  const w = $(bill, 'pk-check-working');
+  assert.match(w.textContent, /Total as printedNot entered/);
+  assert.equal($(w, 'pk-check-working-should').textContent, '—');
+  assert.equal($(w, 'pk-check-working-asks').textContent, '₱12,480.00');
+  assert.equal($(w, 'pk-check-open-siv'), null, 'no way to open an SIV where none is offered');
+  r.unmount();
+});
+
+test('the held copy without a connection names its time', () => {
+  const r = render(React.createElement(PartnerKonnectCheckList, {
+    check: CHECK, fromCache: true, cachedAt: '2026-12-11T07:00:00.000Z', onBack: () => {},
+  }));
+  assert.match(r.container.textContent, /Viewing offline data/);
+  assert.match(r.container.textContent, /Last updated Dec 11, \d{1,2}:00 [AP]M/);
+  assert.match($(r.container, 'pk-check-when').textContent, /^Reading of Dec 11, \d{1,2}:41 [AP]M · Statement of Account as of Dec 11, 2026$/);
+  r.unmount();
+});
+
+// ── List by SIV ───────────────────────────────────────────────────────────────
+
+function sivRows() {
+  return CHECK.sivs.map((c, i) => ({
+    id: c.siv_id, delivery_no: c.delivery_no, delivery_no_key: c.delivery_no, truck_day: c.truck_day,
+    received_at: `${c.truck_day}T00:00:00Z`, due_date: c.due_date, printed: c.working.printed,
+    taken_off: c.working.taken_off, amount: c.should_ask, missing: c.missing, bo_cases: 0, cancelled_cases: 0,
+    empties_back: [], empties_back_cases: 0, delivery_ref: `1A-DEL-0000${i + 1}`, truckload_id: c.truckload_id,
+    pk_check: compactCheck(c),
+  }));
+}
+
+test('List by SIV: each SIV\'s outcome in words with the reading it rests on, on cards and in the table', async () => {
+  api.get = async (path) => (path === '/incoming/sivs' ? sivRows() : []);
+  const r = render(React.createElement(ToastProvider, null, React.createElement(SivListScreen, { truckloads: [], onClose: () => {} })));
+  await settle(60);
+  const cards = $$(r.container, 'siv-list-row');
+  const card = (dn) => cards.find((c) => c.dataset.deliveryNo === dn);
+  const outcome = (el) => $(el, 'siv-list-pk-outcome').textContent;
+  assert.equal(outcome(card('819000111')), 'Matches');
+  assert.equal(outcome(card('819000122')), 'Differs');
+  assert.match($(card('819000122'), 'siv-list-pk').textContent, /PartnerKonnect asks ₱4,500\.00 more\./);
+  assert.equal(outcome(card('819000156')), 'Not seen on PartnerKonnect');
+  assert.equal(outcome(card('819000188')), "Can't compare yet");
+  assert.match($(card('819000188'), 'siv-list-pk').textContent, /PartnerKonnect asks ₱12,480\.00\./);
+  assert.equal(outcome(card('819000200')), 'Not checked');
+  assert.match($(card('819000200'), 'siv-list-pk').textContent, /Too early: a bill takes a few days to reach PartnerKonnect\./);
+  assert.equal($(card('819000200'), 'siv-list-pk-when'), null, 'no reading to rest on');
+  assert.doesNotMatch($(card('819000200'), 'siv-list-pk-outcome').className, WARNING, 'not checked is plain');
+  assert.match($(card('819000111'), 'siv-list-pk-when').textContent, /^Reading of Dec 11, \d{1,2}:41 [AP]M$/);
+
+  const table = r.container.querySelector('table');
+  assert.match(table.querySelector('thead').textContent, /PartnerKonnect$/);
+  const tableOutcomes = [...table.querySelectorAll('[data-testid="siv-list-pk-outcome"]')].map((x) => x.textContent);
+  assert.equal(tableOutcomes.length, 8);
+  assert.ok(tableOutcomes.includes('Not checked') && tableOutcomes.includes('Differs'));
+  assert.equal(table.querySelectorAll('[data-testid="siv-list-pk-when"]').length, 7, 'all but "Not checked"');
+  r.unmount();
+});
+
+test('List by SIV: an SIV with no outcome (waiting to sync, or an older server) shows none', async () => {
+  api.get = async (path) => (path === '/incoming/sivs' ? sivRows().map((x) => ({ ...x, pk_check: undefined })) : []);
+  const r = render(React.createElement(ToastProvider, null, React.createElement(SivListScreen, { truckloads: [], onClose: () => {} })));
+  await settle(60);
+  assert.equal($$(r.container, 'siv-list-row').length, 8);
+  assert.equal($$(r.container, 'siv-list-pk').length, 0);
+  r.unmount();
+});

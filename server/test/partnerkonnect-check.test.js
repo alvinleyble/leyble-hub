@@ -1,0 +1,651 @@
+// The PartnerKonnect check (lib/partnerKonnectCheck.js): what PartnerKonnect asks for
+// each SIV against what the app works out it should ask, from every reading kept.
+// Every Delivery No., document number, date and amount here is invented.
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const { comparePartnerKonnect, addBusinessDays, manilaDay } = require('../src/lib/partnerKonnectCheck');
+
+// ── Invented inputs ───────────────────────────────────────────────────────────
+
+let nextId = 1;
+/** A live SIV as GET /incoming/sivs lists it. Money in centavos. */
+function siv(o = {}) {
+  const id = o.id ?? nextId++;
+  return {
+    id,
+    delivery_no: o.dn ?? '819000100',
+    truck_day: o.truck ?? '2026-12-01',
+    truckload_id: o.truckload ?? 70 + id,
+    due_date: o.due === undefined ? '2026-12-08' : o.due,
+    printed: o.printed ?? (o.amount ?? 1000000),
+    empties_total: o.empties ?? 0,
+    goods_total: o.goods ?? 0,
+    deposits_total: o.deposits ?? 0,
+    taken_off: (o.empties ?? 0) + (o.goods ?? 0) + (o.deposits ?? 0),
+    amount: o.amount === undefined ? 1000000 : o.amount,
+    missing: o.missing ?? [],
+    voided_at: o.voided_at,
+  };
+}
+
+/** A kept document, as partnerkonnect_documents holds it. */
+function doc(o = {}) {
+  const asg = o.asg ?? (o.dn ? `0${o.dn}` : null);
+  return {
+    document_no: o.no,
+    doc_date: o.date ?? '2026-12-01',
+    reference_no: o.ref === undefined ? asg : o.ref,
+    assignment_no: asg,
+    delivery_no: o.dn ?? null,
+    due_date: o.due ?? '2026-12-08',
+    invoice_amount: o.amt,
+    last_seen_reading_id: o.seen ?? 2,
+    last_seen_at: o.at ?? READINGS.find((r) => r.id === (o.seen ?? 2)).read_at,
+  };
+}
+
+// Two readings: the 3rd of December and the 10th (the latest), both with lines.
+const READINGS = [
+  { id: 1, read_at: '2026-12-03T06:00:00.000Z', outcome: 'read', document_count: 4 },
+  { id: 2, read_at: '2026-12-10T06:41:00.000Z', outcome: 'read', document_count: 6 },
+];
+const TODAY = '2026-12-11';
+
+const run = (o) => comparePartnerKonnect({ readings: READINGS, today: TODAY, offsetting: [], documents: [], sivs: [], ...o });
+const only = (out) => {
+  assert.equal(out.sivs.length, 1);
+  return out.sivs[0];
+};
+
+// ── Days ──────────────────────────────────────────────────────────────────────
+
+describe('days', () => {
+  it('three business days after the truck came, across a weekend', () => {
+    assert.equal(addBusinessDays('2026-12-01', 3), '2026-12-04', 'Tuesday → Friday');
+    assert.equal(addBusinessDays('2026-12-04', 3), '2026-12-09', 'Friday → Wednesday, over Saturday and Sunday');
+    assert.equal(addBusinessDays('2026-12-05', 3), '2026-12-09', 'a Saturday truck counts from Monday');
+  });
+
+  it('a reading\'s day is its Manila day', () => {
+    assert.equal(manilaDay('2026-12-08T15:59:00Z'), '2026-12-08');
+    assert.equal(manilaDay('2026-12-08T16:00:00Z'), '2026-12-09', 'midnight in Manila');
+  });
+});
+
+// ── An SIV with lines ─────────────────────────────────────────────────────────
+
+describe('an SIV with lines', () => {
+  it('matches on the amount and the due date', () => {
+    const r = only(run({
+      sivs: [siv({ dn: '819000101', amount: 1456000, due: '2026-12-08' })],
+      documents: [doc({ no: '5900000001', dn: '819000101', amt: '14560.00', due: '2026-12-08' })],
+    }));
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 1456000);
+    assert.equal(r.gap, 0);
+    assert.equal(r.due_gap_days, 0);
+    assert.equal(r.reading_at, READINGS[1].read_at);
+  });
+
+  it('differs on the amount only', () => {
+    const r = only(run({
+      sivs: [siv({ dn: '819000102', amount: 1000000 })],
+      documents: [doc({ no: '5900000002', dn: '819000102', amt: '10250.00' })],
+    }));
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.amount_differs, true);
+    assert.equal(r.due_differs, false);
+    assert.equal(r.gap, 25000, 'PartnerKonnect asks ₱250.00 more');
+  });
+
+  it('differs on the due date only, in days with its direction', () => {
+    const r = only(run({
+      sivs: [siv({ dn: '819000103', due: '2026-12-16' })],
+      documents: [doc({ no: '5900000003', dn: '819000103', amt: '10000.00', due: '2026-12-08' })],
+    }));
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.amount_differs, false);
+    assert.equal(r.due_differs, true);
+    assert.equal(r.due_gap_days, -8, 'due 8 days earlier on PartnerKonnect');
+  });
+
+  it('differs on both', () => {
+    const r = only(run({
+      sivs: [siv({ dn: '819000104', amount: 1000000, due: '2026-12-08' })],
+      documents: [doc({ no: '5900000004', dn: '819000104', amt: '9000.00', due: '2026-12-10' })],
+    }));
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.gap, -100000, 'PartnerKonnect asks less');
+    assert.equal(r.due_gap_days, 2);
+  });
+
+  it('a separate credit line under the same Delivery No. brings the total to a match', () => {
+    const r = only(run({
+      sivs: [siv({ dn: '819000105', amount: 1126021 })],
+      documents: [
+        doc({ no: '5900000005', dn: '819000105', amt: '15153.48' }),
+        doc({ no: '1400000005', dn: '819000105', ref: '', date: '2026-12-04', due: '2026-12-04', amt: '-3893.27' }),
+      ],
+    }));
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 1515348 - 389327);
+    assert.equal(r.pk_due_date, '2026-12-08', 'the due date is the SIV\'s own line\'s, not the credit\'s');
+  });
+
+  it('a credit read later, after the SIV\'s own line left the statement, still joins it', () => {
+    const r = only(run({
+      sivs: [siv({ dn: '819000106', amount: 500000 })],
+      documents: [
+        doc({ no: '5900000006', dn: '819000106', amt: '8000.00', seen: 1 }),
+        doc({ no: '1400000006', dn: '819000106', ref: '', date: '2026-12-09', amt: '-3000.00', seen: 2 }),
+      ],
+    }));
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.on_statement, true, 'its credit is on the statement as last read');
+    assert.equal(r.reading_at, READINGS[1].read_at, 'it rests on the reading that showed the credit');
+  });
+
+  it('a remainder line an offset left is not counted; the original bill stands', () => {
+    const out = run({
+      sivs: [siv({ dn: '819000107', amount: 2000000 })],
+      documents: [
+        doc({ no: '5900000007', dn: '819000107', amt: '20000.00', seen: 1 }),
+        doc({ no: '5900000077', dn: '819000107', date: '2026-12-09', amt: '4500.00', seen: 2 }),
+      ],
+      offsetting: [{ adjustment_no: 'ADJ0001', clearing_document_no: '1900000001', ara_remarks: '5900000077' }],
+    });
+    const r = only(out);
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 2000000);
+    assert.equal(r.lines.find((l) => l.document_no === '5900000077').remainder, true);
+  });
+
+  it('ARA Remarks may name the remainder without its leading zero, among other words', () => {
+    const r = only(run({
+      sivs: [siv({ dn: '819000108', amount: 2000000 })],
+      documents: [
+        doc({ no: '5900000008', dn: '819000108', amt: '20000.00', seen: 1 }),
+        doc({ no: '0590000088', dn: '819000108', date: '2026-12-09', amt: '4500.00' }),
+      ],
+      offsetting: [{ adjustment_no: 'ADJ0002', ara_remarks: 'New doc 590000088' }],
+    }));
+    assert.equal(r.outcome, 'matches');
+  });
+
+  it('a Delivery No. with only a remainder line is "Not checked", with its own words', () => {
+    const r = only(run({
+      sivs: [siv({ dn: '819000109', amount: 2000000 })],
+      documents: [doc({ no: '5900000099', dn: '819000109', amt: '4500.00' })],
+      offsetting: [{ adjustment_no: 'ADJ0003', ara_remarks: '5900000099' }],
+    }));
+    assert.equal(r.outcome, 'not_checked');
+    assert.equal(r.why, 'only_remainder');
+    assert.equal(r.pk_total, undefined, 'no total is offered');
+  });
+
+  describe('naming the reason, only when PartnerKonnect asks more', () => {
+    const parts = { printed: 7306971, empties: 2000000, goods: 26164, deposits: 12400 };
+    const shouldAsk = parts.printed - parts.empties - parts.goods - parts.deposits;
+    const withGap = (gap, o = parts) => only(run({
+      sivs: [siv({ dn: '819000110', ...o, amount: o.printed - (o.empties || 0) - (o.goods || 0) - (o.deposits || 0) })],
+      documents: [doc({ no: '5900000010', dn: '819000110', amt: ((o.printed - (o.empties || 0) - (o.goods || 0) - (o.deposits || 0) + gap) / 100).toFixed(2) })],
+    }));
+
+    it('the gap equals the empties', () => assert.equal(withGap(parts.empties).reason, 'empties'));
+    it('the gap equals the BO and cancelled goods', () => assert.equal(withGap(parts.goods).reason, 'goods'));
+    it('the gap equals their deposits', () => assert.equal(withGap(parts.deposits).reason, 'deposits'));
+    it('the gap equals everything taken off', () => {
+      const r = withGap(parts.empties + parts.goods + parts.deposits);
+      assert.equal(r.reason, 'taken_off');
+      assert.equal(r.pk_total, parts.printed, 'PartnerKonnect asks the printed Total');
+    });
+    it('a gap equal to none of them is not named', () => assert.equal(withGap(12345).reason, null));
+    it('PartnerKonnect asking less is not named', () => {
+      const r = withGap(-parts.empties);
+      assert.equal(r.outcome, 'differs');
+      assert.equal(r.reason, null);
+    });
+    it('everything taken off is not named when only one part is not zero', () => {
+      const r = withGap(2000000, { printed: 7306971, empties: 2000000 });
+      assert.equal(r.reason, 'empties');
+    });
+    it('two parts of the same size: never a guess', () => {
+      const r = withGap(12400, { printed: 7306971, empties: 12400, deposits: 12400 });
+      assert.equal(r.reason, null);
+    });
+    it('the working is always there', () => {
+      const r = withGap(parts.empties);
+      assert.deepEqual(r.working, {
+        printed: parts.printed, empties_total: parts.empties, goods_total: parts.goods,
+        deposits_total: parts.deposits, taken_off: parts.empties + parts.goods + parts.deposits, should_ask: shouldAsk,
+      });
+    });
+  });
+
+  it('a missing figure: "Can\'t compare yet", naming what is missing, with PartnerKonnect\'s total', () => {
+    const r = only(run({
+      sivs: [siv({ dn: '819000111', amount: null, printed: null, missing: ['printed_total'] })],
+      documents: [doc({ no: '5900000011', dn: '819000111', amt: '9840.00' })],
+    }));
+    assert.equal(r.outcome, 'cant_compare');
+    assert.deepEqual(r.missing, ['printed_total']);
+    assert.equal(r.pk_total, 984000);
+  });
+
+  it('no due date on the app\'s side: the due date is not compared and the amount stands', () => {
+    const r = only(run({
+      sivs: [siv({ dn: '819000112', due: null })],
+      documents: [doc({ no: '5900000012', dn: '819000112', amt: '10000.00' })],
+    }));
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.due_compared, false);
+  });
+
+  it('an Assignment No. with a leading zero matches an SIV typed with or without one', () => {
+    const out = run({
+      sivs: [siv({ dn: '0819000113' }), siv({ dn: '819000114' })],
+      documents: [
+        doc({ no: '5900000013', asg: '0819000113', ref: '0819000113', amt: '10000.00' }),
+        doc({ no: '5900000014', dn: '819000114', ref: '819000114', amt: '10000.00' }),
+      ],
+    });
+    assert.deepEqual(out.sivs.map((s) => s.outcome), ['matches', 'matches']);
+  });
+});
+
+// ── An SIV with no lines ──────────────────────────────────────────────────────
+
+describe('an SIV with no lines', () => {
+  it('a reading inside the time it should be there: "Not seen on PartnerKonnect"', () => {
+    // Truck Tuesday 1 Dec → expected from Friday 4 Dec to the due date, 8 Dec.
+    const r = only(run({
+      sivs: [siv({ dn: '819000120', truck: '2026-12-01', due: '2026-12-08' })],
+      readings: [{ id: 5, read_at: '2026-12-07T02:00:00Z', outcome: 'read', document_count: 3 }],
+    }));
+    assert.equal(r.outcome, 'not_seen');
+    assert.equal(r.reading_at, '2026-12-07T02:00:00.000Z');
+    assert.equal(r.expected_from, '2026-12-04');
+  });
+
+  it('readings only before that time, or only after the due date: "Not checked"', () => {
+    const before = only(run({
+      sivs: [siv({ dn: '819000121', truck: '2026-12-01', due: '2026-12-08' })],
+      readings: [{ id: 5, read_at: '2026-12-03T02:00:00Z', outcome: 'read', document_count: 3 }],
+    }));
+    assert.equal(before.outcome, 'not_checked');
+    assert.equal(before.why, 'not_read_while_open');
+    const after = only(run({
+      sivs: [siv({ dn: '819000121', truck: '2026-12-01', due: '2026-12-08' })],
+      readings: [{ id: 5, read_at: '2026-12-09T02:00:00Z', outcome: 'read', document_count: 3 }],
+    }));
+    assert.equal(after.outcome, 'not_checked');
+    assert.equal(after.why, 'not_read_while_open');
+  });
+
+  it('too early: three business days have not passed', () => {
+    const r = only(run({
+      sivs: [siv({ dn: '819000122', truck: '2026-12-09', due: '2026-12-16' })],
+      today: '2026-12-11',
+    }));
+    assert.equal(r.outcome, 'not_checked');
+    assert.equal(r.why, 'too_early');
+  });
+
+  it('no due date: PartnerKonnect wasn\'t read while this bill was open', () => {
+    const r = only(run({ sivs: [siv({ dn: '819000123', truck: '2026-12-01', due: null })] }));
+    assert.equal(r.why, 'not_read_while_open');
+  });
+
+  it('a reading with no lines, and a failed reading, do not count', () => {
+    const r = only(run({
+      sivs: [siv({ dn: '819000124', truck: '2026-12-01', due: '2026-12-08' })],
+      readings: [
+        { id: 5, read_at: '2026-12-05T02:00:00Z', outcome: 'read', document_count: 0 },
+        { id: 6, read_at: '2026-12-07T02:00:00Z', outcome: 'failed', document_count: 0 },
+      ],
+    }));
+    assert.equal(r.outcome, 'not_checked');
+    assert.equal(r.why, 'not_read_while_open');
+  });
+
+  it('three business days counted across a weekend', () => {
+    // Truck Friday 4 Dec → expected from Wednesday 9 Dec.
+    const sivs = [siv({ dn: '819000125', truck: '2026-12-04', due: '2026-12-19' })];
+    const tuesday = only(run({ sivs, readings: [{ id: 5, read_at: '2026-12-08T02:00:00Z', outcome: 'read', document_count: 3 }] }));
+    assert.equal(tuesday.outcome, 'not_checked');
+    const wednesday = only(run({ sivs, readings: [{ id: 5, read_at: '2026-12-09T02:00:00Z', outcome: 'read', document_count: 3 }] }));
+    assert.equal(wednesday.outcome, 'not_seen');
+    const early = only(run({ sivs, today: '2026-12-08', readings: [] }));
+    assert.equal(early.why, 'too_early', 'on the Tuesday it is still too early');
+  });
+
+  it('the wrong Delivery No.: same day, same amount, named on both rows', () => {
+    const out = run({
+      sivs: [siv({ dn: '819000156', truck: '2026-12-01', due: '2026-12-08', amount: 984000 })],
+      documents: [doc({ no: '5900000165', dn: '819000165', date: '2026-12-01', amt: '9840.00' })],
+      readings: [{ id: 2, read_at: '2026-12-07T06:41:00Z', outcome: 'read', document_count: 1 }],
+    });
+    const r = out.sivs[0];
+    assert.equal(r.outcome, 'not_seen');
+    assert.deepEqual(r.maybe, ['819000165']);
+    assert.equal(out.bills.not_entered.length, 1);
+    assert.deepEqual(out.bills.not_entered[0].maybe.map((m) => m.delivery_no), ['819000156']);
+  });
+
+  it('a different day or amount is no suggestion', () => {
+    const out = run({
+      sivs: [siv({ dn: '819000157', truck: '2026-12-01', amount: 984000 })],
+      documents: [doc({ no: '5900000166', dn: '819000166', date: '2026-12-02', amt: '9840.00' })],
+    });
+    assert.deepEqual(out.sivs[0].maybe, []);
+    assert.deepEqual(out.bills.not_entered[0].maybe, []);
+  });
+});
+
+// ── PartnerKonnect lines with no SIV in the app ───────────────────────────────
+
+describe('PartnerKonnect lines with no SIV', () => {
+  it('a voided SIV is ignored, so its bill is "Not entered"', () => {
+    const out = run({
+      sivs: [siv({ dn: '819000130', voided_at: '2026-12-05T00:00:00Z' })],
+      documents: [doc({ no: '5900000030', dn: '819000130', amt: '10000.00' })],
+    });
+    assert.equal(out.sivs.length, 0);
+    assert.deepEqual(out.bills.not_entered.map((b) => b.delivery_no), ['819000130']);
+  });
+
+  it('"Not entered" with two lines under one Delivery No.: one row, with its total', () => {
+    const out = run({
+      documents: [
+        doc({ no: '5900000031', dn: '819000131', date: '2026-12-02', due: '2026-12-09', amt: '12000.00' }),
+        doc({ no: '1400000031', dn: '819000131', ref: '', date: '2026-12-05', due: '2026-12-05', amt: '-2000.00' }),
+      ],
+    });
+    assert.equal(out.bills.not_entered.length, 1);
+    const b = out.bills.not_entered[0];
+    assert.equal(b.total, 1000000);
+    assert.equal(b.doc_date, '2026-12-02');
+    assert.equal(b.due_date, '2026-12-09');
+    assert.equal(b.lines.length, 2);
+    assert.equal(out.counts.not_entered, 1);
+  });
+
+  it('"Not entered" lists only Delivery Nos. on the statement as last read', () => {
+    const out = run({ documents: [doc({ no: '5900000032', dn: '819000132', amt: '1000.00', seen: 1 })] });
+    assert.equal(out.bills.not_entered.length, 0);
+  });
+
+  it('"Others": lines with no Delivery No., with PartnerKonnect\'s own label', () => {
+    const out = run({
+      documents: [
+        doc({ no: '1900000040', asg: 'LPP_26P11_GT', ref: '136001', amt: '1250.00' }),
+        doc({ no: '1900000041', asg: '26P12 VIP', ref: '136002', amt: '-6552.76' }),
+        doc({ no: '1900000042', asg: '26P12 VIP', ref: '136003', amt: '-10.00', seen: 1 }),
+      ],
+    });
+    assert.deepEqual(out.bills.others.map((o) => [o.label, o.amount]), [['LPP_26P11_GT', 125000], ['26P12 VIP', -655276]]);
+    assert.equal(out.counts.others, 2, 'only lines on the statement as last read');
+  });
+
+  it('the store\'s own payments stay out', () => {
+    const out = run({
+      sivs: [siv({ dn: '819000135' })],
+      documents: [
+        // The customer number in Assignment No., the payment's own number in Reference No.
+        doc({ no: '1900000050', asg: '0507000123', dn: '507000123', ref: '134001', amt: '-50000.00' }),
+        doc({ no: '1900000051', asg: '7000123', ref: '134002', amt: '-20000.00' }),
+        doc({ no: '5900000035', dn: '819000135', amt: '10000.00' }),
+      ],
+    });
+    assert.equal(out.bills.not_entered.length, 0);
+    assert.equal(out.bills.others.length, 0);
+    assert.equal(out.counts.bills, 1, 'only the SIV bill is on the statement');
+  });
+
+  it('a bill with some other Reference No. is still a bill, not a payment', () => {
+    const out = run({
+      documents: [
+        doc({ no: '5900000036', asg: '0819000136', dn: '819000136', ref: '9190000136', amt: '10000.00' }),
+        doc({ no: '6900000036', asg: '0819000136', dn: '819000136', ref: '', amt: '-500.00' }),
+      ],
+    });
+    assert.deepEqual(out.bills.not_entered.map((r) => [r.delivery_no, r.total]), [['819000136', 950000]]);
+  });
+});
+
+// ── The bar ───────────────────────────────────────────────────────────────────
+
+describe('the bar', () => {
+  it('counts and pesos cover the checked bills only', () => {
+    const out = run({
+      sivs: [
+        siv({ dn: '819000201', amount: 1000000 }), // matches
+        siv({ dn: '819000202', amount: 500000 }), // differs: asks ₱200.00 more
+        siv({ dn: '819000203', amount: null, missing: ['printed_total'] }), // can't compare
+        siv({ dn: '819000204', amount: 300000 }), // left the statement, still matches
+        siv({ dn: '819000205', truck: '2026-12-03', due: '2026-12-14' }), // not seen
+        siv({ dn: '819000206', truck: '2026-12-10', due: '2026-12-17' }), // too early
+      ],
+      documents: [
+        doc({ no: '5900000201', dn: '819000201', amt: '10000.00' }),
+        doc({ no: '5900000202', dn: '819000202', amt: '5200.00' }),
+        doc({ no: '5900000203', dn: '819000203', amt: '7000.00' }),
+        doc({ no: '5900000204', dn: '819000204', amt: '3000.00', seen: 1 }),
+        doc({ no: '5900000209', dn: '819000209', amt: '9999.00' }), // not entered
+        doc({ no: '1900000210', asg: 'LPP_26P11_GT', ref: '136010', amt: '1250.00' }), // others
+      ],
+    });
+    assert.deepEqual(out.counts, {
+      bills: 4, checked: 2, matches: 1, differs: 1, cant_compare: 1, not_entered: 1, others: 1, not_seen: 1,
+    });
+    assert.deepEqual(out.pesos, { pk_asks: 1520000, should_ask: 1500000, gap: 20000 });
+    assert.deepEqual(out.bills.matches.map((b) => b.delivery_no), ['819000201']);
+    assert.deepEqual(out.bills.differs.map((b) => b.delivery_no), ['819000202']);
+    assert.deepEqual(out.bills.cant_compare.map((b) => b.delivery_no), ['819000203']);
+    assert.deepEqual(out.bills.not_seen.map((b) => b.delivery_no), ['819000205']);
+    const left = out.sivs.find((s) => s.delivery_no === '819000204');
+    assert.equal(left.outcome, 'matches', 'a bill that left the statement keeps its outcome on the SIV');
+    assert.equal(left.reading_at, READINGS[0].read_at);
+    assert.equal(out.sivs.find((s) => s.delivery_no === '819000206').why, 'too_early');
+    assert.equal(out.statement.reading_id, 2);
+  });
+
+  it('the statement is the latest reading that read, whatever came after', () => {
+    const out = run({
+      readings: [...READINGS, { id: 3, read_at: '2026-12-10T08:00:00Z', outcome: 'failed', document_count: 0 }],
+      documents: [doc({ no: '5900000301', dn: '819000301', amt: '1.00' })],
+    });
+    assert.equal(out.statement.reading_id, 2);
+    assert.equal(out.counts.not_entered, 1);
+  });
+
+  it('nothing entered in the app at all', () => {
+    const out = run({
+      documents: [
+        doc({ no: '5900000401', dn: '819000401', amt: '10000.00' }),
+        doc({ no: '5900000402', dn: '819000402', amt: '20000.00' }),
+      ],
+    });
+    assert.deepEqual(out.counts, {
+      bills: 2, checked: 0, matches: 0, differs: 0, cant_compare: 0, not_entered: 2, others: 0, not_seen: 0,
+    });
+    assert.equal(out.pesos, null, 'no peso line with nothing checked');
+    assert.deepEqual(out.sivs, []);
+  });
+
+  it('before any reading: no statement, and every SIV not checked', () => {
+    const out = run({ readings: [], sivs: [siv({ dn: '819000501', truck: '2026-11-02', due: '2026-11-09' })] });
+    assert.equal(out.statement, null);
+    assert.equal(out.sivs[0].why, 'not_read_while_open');
+    assert.equal(out.counts.bills, 0);
+  });
+});
+
+// ── The route, on the database ────────────────────────────────────────────────
+
+describe('GET /partnerkonnect/check and each SIV\'s outcome on GET /incoming/sivs', () => {
+  const express = require('express');
+  const cookieParser = require('cookie-parser');
+  const jwt = require('jsonwebtoken');
+  const http = require('node:http');
+  process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgresql://localhost/leyble_hub';
+  process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret-key-32-chars-minimum!!';
+  const db = require('../src/db');
+  const pkRoutes = require('../src/routes/partnerkonnect');
+  const incomingRoutes = require('../src/routes/incoming');
+  const { errorHandler } = require('../src/middleware/errorHandler');
+  const { before, after } = require('node:test');
+
+  let server;
+  let baseUrl;
+  let token;
+  const productIds = [];
+  const deliveryIds = [];
+  const readingIds = [];
+  const stamp = String(Date.now() % 100000).padStart(5, '0');
+  const dn = (n) => `8${stamp}${String(n).padStart(3, '0')}`; // nine digits, as on the paper
+  const docNo = (n) => `59${stamp}${String(n).padStart(3, '0')}`;
+  let seq = 0;
+
+  before(async () => {
+    const { rows: [u] } = await db.query(
+      `SELECT id, email, full_name, role FROM users WHERE email = 'alvin@leyblestore.com' LIMIT 1`
+    );
+    token = jwt.sign({ id: u.id, email: u.email, role: u.role, full_name: u.full_name }, process.env.JWT_SECRET);
+    for (const name of ['TEST_PKC_GLASS', 'TEST_PKC_PLASTIC']) {
+      const { rows: [p] } = await db.query(
+        `INSERT INTO products (name, category, unit, sku, base_wholesale_price, deposit_fee, current_stock, is_active)
+         VALUES ($1, 'Softdrinks', 'case', $2, 100, 0, 100, TRUE) RETURNING id`, [name, `${name}_${stamp}`]
+      );
+      productIds.push(p.id);
+    }
+    const app = express();
+    app.use(express.json({ limit: '10mb' }));
+    app.use(cookieParser());
+    app.use('/api/v1/partnerkonnect', pkRoutes);
+    app.use('/api/v1/incoming', incomingRoutes);
+    app.use(errorHandler);
+    server = http.createServer(app);
+    await new Promise((resolve) => server.listen(0, resolve));
+    baseUrl = `http://localhost:${server.address().port}/api/v1`;
+  });
+
+  after(async () => {
+    if (server) await new Promise((resolve) => server.close(resolve));
+    await db.query(
+      `DELETE FROM partnerkonnect_documents
+        WHERE first_seen_reading_id = ANY($1::int[]) OR last_seen_reading_id = ANY($1::int[])`, [readingIds]
+    );
+    await db.query('DELETE FROM partnerkonnect_readings WHERE id = ANY($1::int[])', [readingIds]);
+    await db.query('DELETE FROM inventory_audit_logs WHERE product_id = ANY($1::int[])', [productIds]);
+    if (deliveryIds.length) {
+      const { rows } = await db.query('SELECT DISTINCT truckload_id FROM supplier_deliveries WHERE id = ANY($1::int[])', [deliveryIds]);
+      const truckloads = rows.map((r) => r.truckload_id).filter(Boolean);
+      await db.query("DELETE FROM activity_logs WHERE entity_type = 'delivery' AND entity_id = ANY($1::int[])", [deliveryIds]);
+      await db.query('DELETE FROM supplier_deliveries WHERE id = ANY($1::int[])', [deliveryIds]);
+      await db.query("DELETE FROM activity_logs WHERE entity_type = 'truckload' AND entity_id = ANY($1::int[])", [truckloads]);
+      await db.query('DELETE FROM supplier_truckload_keys WHERE truckload_id = ANY($1::int[])', [truckloads]);
+      await db.query('DELETE FROM supplier_truckloads WHERE id = ANY($1::int[])', [truckloads]);
+    }
+    await db.query('DELETE FROM supplier_article_matches WHERE product_id = ANY($1::int[])', [productIds]);
+    await db.query('DELETE FROM products WHERE id = ANY($1::int[])', [productIds]);
+  });
+
+  const call = (p, options = {}) => fetch(`${baseUrl}${p}`, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(options.headers || {}) },
+  });
+  const send = async (method, p, body) => {
+    const res = await call(p, { method, body: JSON.stringify(body) });
+    const json = await res.json();
+    return { status: res.status, body: json };
+  };
+
+  // 22,253.57 printed, 1 BO case: 287.41 of goods and 150.00 of deposit taken off.
+  const enterSiv = async (deliveryNo) => {
+    const { status, body } = await send('POST', '/incoming', {
+      supplier_name: 'Coca-Cola', delivery_no: deliveryNo, load_no: `PKL${stamp}`, received_at: '2026-12-03',
+      payment_terms_days: 7, containers_amount: '6000.00', printed_total: '22253.57',
+      items: [
+        { product_id: productIds[0], article_no: `9${stamp}1`, cases: 40, unit_price: '300.00', discount_per_case: '10.00', bo_cases: 1 },
+        { product_id: productIds[1], article_no: `9${stamp}2`, cases: 10, unit_price: '500.00', discount_per_case: '20.00' },
+      ],
+      empties: [{ code: '901', description: 'GLASS 1L SHELL', delivered: 40, net: 40, deposit_per_case: '150.00', amount: '6000.00' }],
+    });
+    assert.equal(status, 201, JSON.stringify(body));
+    deliveryIds.push(body.id);
+    return body;
+  };
+
+  const line = (n, assignment, amount, o = {}) => ({
+    kind: 'document', doc_date: o.date || '12/03/26', document_no: docNo(n), reference_no: o.ref ?? assignment,
+    assignment_no: assignment, due_date: o.due || '12/10/26', invoice_amount: amount,
+    amount_paid: '.00', offsetting_amount: '.00', open_amount: amount,
+  });
+  const saveReading = async (rows, readAt) => {
+    const { status, body } = await send('POST', '/partnerkonnect/readings', {
+      request_key: `pkc-${stamp}-${++seq}`, read_at: readAt, outcome: 'read', statement_as_of: '01/01/98', rows,
+    });
+    assert.equal(status, 201, JSON.stringify(body));
+    readingIds.push(body.reading.id);
+    return body.reading;
+  };
+
+  it('needs a sign-in, like every route', async () => {
+    const res = await fetch(`${baseUrl}/partnerkonnect/check`);
+    assert.equal(res.status, 401);
+  });
+
+  it('serves the bar, the list and each SIV\'s outcome, and keeps it on the list by SIV', async () => {
+    const same = await enterSiv(dn(1));
+    const more = await enterSiv(dn(2));
+    const reading = await saveReading([
+      line(1, `0${dn(1)}`, '21,816.16'),
+      line(2, `0${dn(2)}`, '22,253.57'),
+      line(3, `0${dn(9)}`, '5,000.00'),
+      line(4, `LPP_${stamp}_GT`, '1,250.00', { ref: `13${stamp}` }),
+    ], '2098-01-01T06:41:00.000Z');
+
+    const res = await call('/partnerkonnect/check');
+    assert.equal(res.status, 200);
+    const check = await res.json();
+    assert.equal(check.statement.reading_id, reading.id, 'the latest reading is the statement as last read');
+    assert.deepEqual(check.counts, {
+      bills: 3, checked: 2, matches: 1, differs: 1, cant_compare: 0, not_entered: 1, others: 1,
+      not_seen: check.counts.not_seen,
+    });
+    assert.deepEqual(check.pesos, { pk_asks: 2181616 + 2225357, should_ask: 2181616 * 2, gap: 43741 });
+    assert.deepEqual(check.bills.matches.map((b) => b.siv_id), [same.id]);
+    const differs = check.bills.differs[0];
+    assert.equal(differs.siv_id, more.id);
+    assert.equal(differs.reason, 'taken_off', 'the gap is everything written on the SIV: its BO goods and deposit');
+    assert.deepEqual(check.bills.not_entered.map((b) => b.delivery_no), [dn(9)]);
+    assert.deepEqual(check.bills.others.map((o) => o.label), [`LPP_${stamp}_GT`]);
+
+    const sivs = await (await call('/incoming/sivs')).json();
+    const row = sivs.find((s) => s.id === more.id);
+    assert.equal(row.pk_check.outcome, 'differs');
+    assert.equal(row.pk_check.gap, 43741);
+    assert.equal(row.pk_check.reading_at, '2098-01-01T06:41:00.000Z');
+    assert.equal(row.pk_check.lines, undefined, 'List by SIV carries the outcome, not the lines');
+    assert.equal(sivs.find((s) => s.id === same.id).pk_check.outcome, 'matches');
+  });
+
+  it('a few queries whatever the number of SIVs', async () => {
+    const realQuery = db.query.bind(db);
+    let n = 0;
+    db.query = (...args) => { n += 1; return realQuery(...args); };
+    try {
+      await call('/partnerkonnect/check');
+      const first = n;
+      await enterSiv(dn(3));
+      await enterSiv(dn(4));
+      n = 0;
+      await call('/partnerkonnect/check');
+      assert.equal(n, first);
+      assert.ok(n <= 8, `${n} queries (the sign-in check, the SIVs and their parts, the kept documents, records and readings)`);
+    } finally {
+      db.query = realQuery;
+    }
+  });
+});

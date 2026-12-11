@@ -340,18 +340,27 @@ export default function IncomingPage() {
         />
       )}
 
-      {partnerKonnect && <PartnerKonnectScreen onClose={() => setPartnerKonnect(false)} />}
-
-      {opened && (
-        <TruckloadPanel
-          target={opened}
-          truckloads={all}
-          queued={queued}
-          findDuplicate={findDuplicate}
-          onClose={() => { setOpened(null); reloadAll(); }}
-          onChanged={reloadAll}
-          onPhotos={(target) => setPhotoFill({ target })}
+      {partnerKonnect && (
+        <PartnerKonnectScreen
+          onClose={() => setPartnerKonnect(false)}
+          onOpenSiv={(bill) => setOpened(all.find((t) => String(t.id) === String(bill.truckload_id)) || { id: bill.truckload_id })}
+          covered={Boolean(opened)}
         />
+      )}
+
+      {/* Over the PartnerKonnect screen when an SIV is opened from its check. */}
+      {opened && (
+        <div className={partnerKonnect ? 'relative z-[60]' : undefined}>
+          <TruckloadPanel
+            target={opened}
+            truckloads={all}
+            queued={queued}
+            findDuplicate={findDuplicate}
+            onClose={() => { setOpened(null); reloadAll(); }}
+            onChanged={reloadAll}
+            onPhotos={(target) => setPhotoFill({ target })}
+          />
+        </div>
       )}
     </Page>
   );

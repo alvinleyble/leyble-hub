@@ -16,7 +16,8 @@ const {
   normalizeClientKey, normalizeTruckloadId, placeInTruckload, logTruckload, lockTruckload,
   createTruckload, afterPapersChanged, truckloadLabels, allQueries,
 } = require('../lib/truckloads');
-const { sivSummary } = require('../lib/sivReturns');
+const { loadPartnerKonnectCheck } = require('../lib/sivList');
+const { compactCheck } = require('../lib/partnerKonnectCheck');
 
 // Matches the partial unique index created by migration 036.
 const DELIVERY_REF_INDEX = 'supplier_deliveries_receipt_number_uniq';
@@ -646,60 +647,15 @@ router.put('/empty-sizes/:name', async (req, res, next) => {
 // row per live SIV with its Delivery No, the day the truck came, the due date, the
 // printed Total, what went back, and what PartnerKonnect should ask (lib/sivReturns.js,
 // the same rule the screens use). Voided SIVs are left out. Newest truck first.
+//
+// Each row also carries `pk_check`: what the PartnerKonnect check found for that SIV
+// (lib/partnerKonnectCheck.js) and the time of the reading it rests on. Worked out on
+// every read, never stored. An app version from before the check ignores it.
 router.get('/sivs', async (req, res, next) => {
   try {
-    const { rows: sivs } = await db.query(
-      `SELECT sd.id, sd.delivery_no, sd.delivery_no_key, sd.load_no, sd.order_no, sd.delivery_ref,
-              sd.supplier_name, sd.truckload_id, sd.payment_terms_days, sd.printed_total,
-              sd.containers_amount, sd.total_rule, sd.invoice_date::text AS invoice_date,
-              COALESCE(t.received_at, sd.received_at) AS received_at,
-              to_char(COALESCE(t.received_at, sd.received_at) AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') AS truck_day
-         FROM supplier_deliveries sd
-         LEFT JOIN supplier_truckloads t ON t.id = sd.truckload_id
-        WHERE sd.voided_at IS NULL AND sd.delivery_no IS NOT NULL
-        ORDER BY COALESCE(t.received_at, sd.received_at) DESC, sd.id DESC`
-    );
-    const ids = sivs.map((d) => d.id);
-    const [{ rows: items }, { rows: empties }, { rows: returned }] = await Promise.all([
-      db.query(
-        `SELECT delivery_id, article_no, description, cases, unit_cost, discount_per_case,
-                bo_cases, cancelled_cases, return_deposit_per_case
-           FROM supplier_delivery_items WHERE delivery_id = ANY($1::int[]) ORDER BY id`,
-        [ids]
-      ),
-      db.query(
-        `SELECT delivery_id, code, description, delivered, deposit_per_case
-           FROM supplier_delivery_empties WHERE delivery_id = ANY($1::int[]) ORDER BY id`,
-        [ids]
-      ),
-      db.query(
-        `SELECT delivery_id, size_name, cases, deposit_per_case
-           FROM supplier_delivery_returned_empties WHERE delivery_id = ANY($1::int[]) ORDER BY position, id`,
-        [ids]
-      ),
-    ]);
-    const by = (rows) => {
-      const out = new Map();
-      for (const r of rows) {
-        if (!out.has(r.delivery_id)) out.set(r.delivery_id, []);
-        out.get(r.delivery_id).push(r);
-      }
-      return out;
-    };
-    const itemsBy = by(items);
-    const emptiesBy = by(empties);
-    const returnedBy = by(returned);
-    res.json(sivs.map((d) => ({
-      ...d,
-      ...sivSummary({
-        printed_total: d.printed_total,
-        containers_amount: d.containers_amount,
-        payment_terms_days: d.payment_terms_days,
-        lines: (itemsBy.get(d.id) || []).map((it) => ({ ...it, unit_price: it.unit_cost })),
-        empties: emptiesBy.get(d.id) || [],
-        returned_empties: returnedBy.get(d.id) || [],
-      }, d.truck_day),
-    })));
+    const { check, sivs } = await loadPartnerKonnectCheck(db);
+    const byId = new Map(check.sivs.map((c) => [c.siv_id, c]));
+    res.json(sivs.map((d) => ({ ...d, pk_check: compactCheck(byId.get(d.id)) })));
   } catch (err) {
     next(err);
   }

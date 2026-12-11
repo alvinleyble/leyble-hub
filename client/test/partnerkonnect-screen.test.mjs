@@ -4,7 +4,8 @@
 // read by itself and saved (once, then again only when a document changed), the
 // Offsetting Summary read once a visit, the reading line, "Couldn't read the statement",
 // a reading kept on the phone and sent the next time (as the account that read it), a
-// tap that could not reach PartnerKonnect, and Settings' Forget line.
+// tap that could not reach PartnerKonnect, Settings' Forget line, and the PartnerKonnect
+// check's bar in the reading line's place once a reading is saved.
 // Every value on the made-up pages is invented.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,6 +17,8 @@ import { AuthProvider, __setIsNativeForTest } from '../src/context/AuthContext.j
 import { __resetMemoryBackend } from '../src/offline/nativeStore.js';
 import { __setPortal } from '../src/pages/incoming/partnerkonnect/portal.js';
 import { pendingReadingCount } from '../src/offline/partnerKonnectReadings.js';
+import { writeBackOfficeCache, PK_CHECK_CACHE } from '../src/offline/backOfficeCache.js';
+import { CHECK } from './fixtures/partnerKonnectCheck.mjs';
 import {
   paymentPage, offsettingPage, SAMPLE_ROWS, SAMPLE_TOTALS, SAMPLE_OFFSETS,
 } from './fixtures/partnerKonnectPages.mjs';
@@ -383,5 +386,89 @@ test('Settings: "Forget the saved PartnerKonnect login" only when one is saved, 
   await settle();
   assert.equal(forgot, 2);
   assert.equal(q(view, 'settings-pk-forget'), null);
+  view.unmount();
+});
+
+// ── The PartnerKonnect check's bar ────────────────────────────────────────────
+
+function serveCheck(answer = CHECK) {
+  const base = api.get;
+  api.get = async (path) => {
+    if (path === '/partnerkonnect/check') {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    }
+    return base(path);
+  };
+}
+
+test('once a reading is saved, the check\'s bar takes the reading line\'s place and opens the full list', async () => {
+  serveCheck();
+  const portal = fakePortal();
+  const view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.equal(posted.length, 1);
+  assert.equal(q(view, 'pk-check-counts').textContent, 'Checked 5 of 8 bills: 2 match, 3 differ');
+  assert.match(q(view, 'pk-check-pesos').textContent, /PartnerKonnect asks ₱87,336\.37/);
+  assert.match(q(view, 'pk-reading-line').textContent, /^Read \d{1,2}:\d{2} [AP]M · 8 lines · 3 offsetting records$/,
+    'the time of the reading');
+
+  view.click(q(view, 'pk-check-bar'));
+  await settle();
+  assert.ok(q(view, 'pk-check-list'));
+  assert.deepEqual(portal.calls.filter((c) => c[0] === 'setVisible').at(-1), ['setVisible', false], 'the site is hidden meanwhile');
+  // Round 1's view of the lines as read, from the list by a plain link, and back.
+  view.click(q(view, 'pk-check-show-lines'));
+  await settle();
+  assert.ok(q(view, 'pk-read-view'));
+  assert.equal(q(view, 'pk-check-list'), null);
+  view.click(q(view, 'pk-read-back'));
+  await settle();
+  assert.ok(q(view, 'pk-check-list'), 'back to the list it was opened from');
+  view.click(q(view, 'pk-check-back'));
+  await settle();
+  assert.equal(q(view, 'pk-check-list'), null);
+  assert.deepEqual(portal.calls.filter((c) => c[0] === 'setVisible').at(-1), ['setVisible', true]);
+  view.unmount();
+});
+
+test('a statement that does not read: "Couldn\'t read the statement" and no counts from that reading', async () => {
+  serveCheck();
+  await writeBackOfficeCache(PK_CHECK_CACHE, CHECK);
+  const portal = fakePortal();
+  portal.statementHtml = paymentPage({ asOf: '12/01/26', rows: SAMPLE_ROWS, totals: SAMPLE_TOTALS })
+    .replace(/<input id="[^"]*_cbx_check" type="checkbox"[^>]*>/g, '');
+  const view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.match(q(view, 'pk-reading-line').textContent, /Couldn't read the statement/);
+  assert.equal(q(view, 'pk-check-bar'), null);
+  assert.equal(q(view, 'pk-check-counts'), null);
+  view.unmount();
+});
+
+test('a reading waiting to reach the server: the bar says so and shows the last outcomes held, with their time', async () => {
+  await writeBackOfficeCache(PK_CHECK_CACHE, CHECK);
+  serveCheck(Object.assign(new Error('Failed to fetch'), { timedOut: true }));
+  postAnswer = () => { throw Object.assign(new Error('Failed to fetch'), { timedOut: true }); };
+  const portal = fakePortal();
+  const view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.equal(await pendingReadingCount(), 1);
+  assert.match(q(view, 'pk-check-waiting').textContent,
+    /This reading is waiting to be sent to Leyble Hub\. Showing the last check held, from the reading of Dec 11, \d{1,2}:41 [AP]M\./);
+  assert.equal(q(view, 'pk-check-counts').textContent, 'Checked 5 of 8 bills: 2 match, 3 differ');
+  view.click(q(view, 'pk-check-bar'));
+  await settle();
+  assert.match(q(view, 'pk-check-list').textContent, /This reading is waiting to be sent to Leyble Hub/);
+  view.unmount();
+});
+
+test('with no check to show (never held, no answer), the bar stays the plain reading line', async () => {
+  serveCheck(Object.assign(new Error('Failed to fetch'), { timedOut: true }));
+  const portal = fakePortal();
+  const view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.equal(q(view, 'pk-check-bar'), null);
+  assert.match(q(view, 'pk-reading-line').textContent, /^Read .* · 8 lines · 3 offsetting records$/);
   view.unmount();
 });

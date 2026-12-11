@@ -9,20 +9,20 @@ import { filterSivRows, loadSivList } from '../../offline/sivList.js';
 import { formatPeso } from '../../utils/money';
 import { fmtDay } from './TruckloadDialogs.jsx';
 import { plural } from './truckloadStatus.js';
+import { NEEDS, outcomeDetails, peso as pkPeso, readWhen } from './partnerkonnect/checkWords.js';
+import { OutcomePill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
 
 // The list by SIV, for holding beside PartnerKonnect: one row per live SIV — its
 // Delivery No, the day the truck came, the due date, the printed Total, what went back,
 // and what PartnerKonnect should ask. Voided SIVs are left out. Reads without a
 // connection from the copy held last, with this device's waiting SIVs merged in.
+//
+// Each SIV also shows what the PartnerKonnect check found for it, in words, and the date
+// and time of the reading that rests on (`pk_check`, GET /incoming/sivs). An SIV whose
+// bill has left the statement keeps the outcome its kept lines give; one still waiting
+// to sync has no outcome yet.
 
 const peso = (cents) => formatPeso(cents / 100);
-
-const NEEDS = {
-  printed_total: 'Needs the printed Total',
-  deposit: 'Needs a deposit for what went back',
-  rule: 'The Total does not match the items',
-  empties: 'An Empties row is not finished',
-};
 
 export function wentBackWords(r) {
   const parts = [];
@@ -45,6 +45,27 @@ function Amount({ r, big = false }) {
           data-testid="siv-list-amount">
       {peso(r.amount)}
     </span>
+  );
+}
+
+/** What the PartnerKonnect check found for this SIV, and the reading it rests on. */
+export function PkOutcome({ c, framed = false }) {
+  if (!c?.outcome) return null;
+  const details = outcomeDetails(c);
+  if (c.outcome === 'cant_compare' && c.pk_total !== undefined && c.pk_total !== null) {
+    details.unshift(`PartnerKonnect asks ${pkPeso(c.pk_total)}.`);
+  }
+  return (
+    <div className={framed ? 'mt-2 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2' : ''} data-testid="siv-list-pk">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {framed && <span className="text-base text-slate-700">PartnerKonnect</span>}
+        <OutcomePill outcome={c.outcome} data-testid="siv-list-pk-outcome" />
+      </div>
+      {details.map((d) => <p key={d} className="mt-1 text-base text-slate-800">{d}</p>)}
+      {c.reading_at && (
+        <p className="mt-1 text-sm text-slate-700" data-testid="siv-list-pk-when">Reading of {readWhen(c.reading_at)}</p>
+      )}
+    </div>
   );
 }
 
@@ -168,6 +189,7 @@ export default function SivListScreen({ truckloads = [], onClose, onOpenTruckloa
                           {r.taken_off && r.amount !== null ? <span className="block text-slate-700 tabular-nums">{peso(-r.taken_off)}</span> : null}
                         </dd>
                       </dl>
+                      <PkOutcome c={r.pk_check} framed />
                       {r._unsynced && <div className="mt-2"><TagBadge kind="unsynced" /></div>}
                     </button>
                   </li>
@@ -183,6 +205,7 @@ export default function SivListScreen({ truckloads = [], onClose, onOpenTruckloa
                     <th className="text-right px-4 py-3 font-semibold">Total as printed</th>
                     <th className="text-left px-4 py-3 font-semibold">What went back</th>
                     <th className="text-right px-4 py-3 font-semibold">PartnerKonnect should ask</th>
+                    <th className="text-left px-4 py-3 font-semibold">PartnerKonnect</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -202,6 +225,7 @@ export default function SivListScreen({ truckloads = [], onClose, onOpenTruckloa
                         {r.taken_off && r.amount !== null ? <span className="block text-slate-700 tabular-nums whitespace-nowrap">{peso(-r.taken_off)}</span> : null}
                       </td>
                       <td className="px-4 py-3 text-right"><Amount r={r} /></td>
+                      <td className="px-4 py-3 min-w-[14rem]"><PkOutcome c={r.pk_check} /></td>
                     </tr>
                   ))}
                 </tbody>
