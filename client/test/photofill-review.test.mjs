@@ -126,34 +126,48 @@ async function pick(view, photos) {
 }
 const readingDone = (view) => () => view.$$('photofill-page').every((p) => !['waiting', 'reading'].includes(p.dataset.state));
 
-test('photos are taken or chosen, read with progress, and a page too small or not a paper is refused plainly', async () => {
+test('photos are taken or chosen and every one is read, whatever its size; a page that is not a paper is refused plainly', async () => {
   const view = mount({ target: { id: 41, received_at: '2026-12-03' } });
   await settle();
   assert.match(view.text(), /Photograph every page of this truck's papers/);
   assert.ok(view.$('photofill-take'), 'take a photo with the camera');
   assert.equal(view.$('photofill-confirm'), null, 'nothing to confirm yet');
 
+  const [a1, a2] = sivDocs(TRUCK.sivA);
   await pick(view, [
-    photo('small', sivDocs(TRUCK.sivB)[0], { w: 1200, h: 1600 }),
+    // The size a chat app shrinks a photo to: read like any other.
+    photo('chat', sivDocs(TRUCK.sivB)[0], { w: 1080, h: 1388 }),
     photo('note', paperRead(notAPaper())),
-    photo('b1', sivDocs(TRUCK.sivB)[0]),
+    // Under the small-photo line: read too, and its paper says to check the figures.
+    photo('tiny', a1, { w: 760, h: 1000 }),
+    photo('a2', a2, { w: 1080, h: 1350 }),
   ]);
   assert.ok(view.$('photofill-progress'), 'progress while reading');
-  assert.match(view.$('photofill-progress').textContent, /Reading photo \d of 2/);
+  assert.match(view.$('photofill-progress').textContent, /Reading photo \d of 4/);
   await until(readingDone(view));
+  await settle();
   const states = view.$$('photofill-page').map((p) => [p.dataset.state, p.dataset.refusal]);
-  assert.deepEqual(states, [['refused', 'small'], ['refused', 'not-paper'], ['read', '']]);
+  assert.deepEqual(states, [['read', ''], ['refused', 'not-paper'], ['read', ''], ['read', '']]);
+  assert.ok(['chat', 'tiny', 'a2'].every((n) => reads[`/data/files/photos/${n}.jpg`] !== undefined));
   const captions = view.$$('photofill-page-caption').map((c) => c.textContent);
-  assert.match(captions[0], /Too small to read\. Take it again, closer/);
+  assert.match(captions[0], /SIV 800000102/);
   assert.match(captions[1], /This is not an SIV or a load manifest\. Take it again/);
-  assert.match(captions[2], /SIV 800000102/);
-  assert.equal(reads['/data/files/photos/small.jpg'] !== undefined, true);
+  assert.match(captions[2], /SIV 800000101/);
+  assert.doesNotMatch(view.text(), /Too small/, 'no photo is refused for its size');
+
+  // The check-the-figures line: on the SIV with the small photo, and only there.
+  const card = (no) => view.$$('review-siv').find((c) => c.dataset.deliveryNo === no);
+  const note = card('800000101').querySelector('[data-testid="review-small-photo"]');
+  assert.ok(note, 'the small photo’s SIV says to check its figures');
+  assert.equal(note.textContent, 'The photo is small. Check the figures against the paper.');
+  assert.equal(card('800000102').querySelector('[data-testid="review-small-photo"]'), null, 'a 1,080-wide photo carries no note');
+  assert.equal(view.$$('review-small-photo').length, 1);
   // The camera path returns one photo the same way.
   picked = [photo('cam', paperRead(manifestPage(TRUCK.manifest)))];
   view.click(view.$('photofill-take'));
-  await until(() => view.$$('photofill-page').length === 4);
+  await until(() => view.$$('photofill-page').length === 5);
   await until(readingDone(view));
-  assert.equal(view.$$('photofill-page').length, 4);
+  assert.equal(view.$$('photofill-page').length, 5);
   assert.match(view.text(), /Load manifest/);
   view.unmount();
 });
