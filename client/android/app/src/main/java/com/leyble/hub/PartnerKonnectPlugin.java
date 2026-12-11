@@ -443,11 +443,50 @@ public class PartnerKonnectPlugin extends Plugin {
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, false);
     }
 
-    private final class PortalClient extends WebViewClient {
+    /**
+     * A WebView's client that knows which address its page was loaded from, and whether
+     * that load failed. A certificate error on an image or script in the page is not the
+     * page failing, and the error page Android draws for a failed load is not a page of
+     * the site.
+     */
+    private abstract static class PageClient extends WebViewClient {
+        private volatile String pageUrl;
+        private volatile boolean failed;
+
+        /** A request; when it is for the page itself, a new page is on its way. */
+        void notePage(WebResourceRequest request) {
+            if (!request.isForMainFrame()) return;
+            pageUrl = withoutRef(request.getUrl().toString());
+            failed = false;
+        }
+
+        void markFailed() { failed = true; }
+
+        boolean isFailed() { return failed; }
+
+        boolean isForPage(SslError error) {
+            String url = error.getUrl();
+            return url != null && withoutRef(url).equals(pageUrl);
+        }
+
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            notePage(request);
+            return null;
+        }
+
+        private static String withoutRef(String url) {
+            int hash = url.indexOf('#');
+            return hash < 0 ? url : url.substring(0, hash);
+        }
+    }
+
+    private final class PortalClient extends PageClient {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             String url = request.getUrl().toString();
             if (site.isAllowed(url)) {
+                notePage(request);
                 if (request.isForMainFrame()) flow.onNavigationStarted();
                 return false;
             }
@@ -457,6 +496,7 @@ public class PartnerKonnectPlugin extends Plugin {
 
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            notePage(request);
             // The sign-in page being submitted: read what the person typed before it goes.
             if (request.isForMainFrame() && "POST".equalsIgnoreCase(request.getMethod())
                     && site.isExactLoginPage(request.getUrl().toString())) {
@@ -474,7 +514,7 @@ public class PartnerKonnectPlugin extends Plugin {
 
         @Override
         public void onPageFinished(WebView view, String url) {
-            if (view != portal || url == null || !site.isAllowed(url)) return;
+            if (view != portal || url == null || !site.isAllowed(url) || isFailed()) return;
             PortalSite.Kind kind = site.kindOf(url);
             if (kind != PortalSite.Kind.LOGIN) { seenUser = null; seenPass = null; }
             JSObject page = new JSObject();
@@ -487,17 +527,25 @@ public class PartnerKonnectPlugin extends Plugin {
         public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
             // Never bypassed.
             handler.cancel();
-            pageFailed("tls");
+            if (isForPage(error)) loadFailed("tls");
         }
 
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-            if (request.isForMainFrame()) pageFailed("network");
+            if (request.isForMainFrame()) loadFailed("network");
         }
 
         @Override
         public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
-            if (request.isForMainFrame() && response.getStatusCode() >= 500) pageFailed("http");
+            if (request.isForMainFrame() && response.getStatusCode() >= 500) loadFailed("http");
+        }
+
+        /** The page did not load: during a tap, the tap ends; otherwise, say so. */
+        private void loadFailed(String kind) {
+            markFailed();
+            SignInFlow.Action action = flow.onLoadError();
+            if (action == SignInFlow.Action.NONE) loadError(kind);
+            else act(action, null);
         }
 
         @Override
@@ -513,10 +561,12 @@ public class PartnerKonnectPlugin extends Plugin {
         }
     }
 
-    private final class ReaderClient extends WebViewClient {
+    private final class ReaderClient extends PageClient {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            return !site.isAllowed(request.getUrl().toString());
+            if (!site.isAllowed(request.getUrl().toString())) return true;
+            notePage(request);
+            return false;
         }
 
         @Override
@@ -541,7 +591,7 @@ public class PartnerKonnectPlugin extends Plugin {
         @Override
         public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
             handler.cancel();
-            finishReader(null, "tls");
+            if (isForPage(error)) finishReader(null, "tls");
         }
 
         @Override
@@ -647,13 +697,6 @@ public class PartnerKonnectPlugin extends Plugin {
                 signInEvent("not-used", null);
             }
         });
-    }
-
-    /** The screen's page did not load: during a tap, the tap ends; otherwise, say so. */
-    private void pageFailed(String kind) {
-        SignInFlow.Action action = flow.onLoadError();
-        if (action == SignInFlow.Action.NONE) loadError(kind);
-        else act(action, null);
     }
 
     /** The sign-in page was submitted: what the person typed is kept until it is judged. */

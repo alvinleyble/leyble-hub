@@ -198,7 +198,6 @@ test('a tap that could not reach PartnerKonnect: the saved login is kept and the
   view.click(q(view, 'pk-sign-in'));
   await settle();
   await portal.emit('signIn', { result: 'saved-unreached' });
-  await portal.emit('page', { kind: 'login' });
   assert.equal(q(view, 'pk-saved-unreached').textContent.trim(),
     "Couldn't reach PartnerKonnect. Your saved login is kept; tap Sign in to try again.");
   assert.equal(q(view, 'pk-saved-failed'), null, 'not told it was forgotten');
