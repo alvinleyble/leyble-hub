@@ -11,30 +11,11 @@ import { formatReadTime } from './visit.js';
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** A reading from this visit, or the latest one the server holds, in one shape. */
+/** A reading from this visit, in the shape the view shows. */
 export function viewModel(reading) {
   if (!reading) return null;
-  if ('read_by' in reading || 'offsetting_rows' in reading) {
-    const ymd = reading.statement_as_of;
-    return {
-      readAt: reading.read_at,
-      by: reading.read_by_name || null,
-      outcome: reading.outcome,
-      reason: reading.failure_reason,
-      asOf: ymd ? `${ymd.slice(5, 7)}/${ymd.slice(8, 10)}/${ymd.slice(2, 4)}` : null,
-      rows: reading.rows || [],
-      offsetting: {
-        outcome: reading.offsetting_outcome,
-        records: reading.offsetting_rows || [],
-        total: reading.offsetting_total_records,
-        reason: reading.offsetting_failure_reason,
-      },
-      saved: true,
-    };
-  }
   return {
     readAt: reading.readAt,
-    by: null,
     outcome: reading.status === 'read' ? 'read' : 'failed',
     reason: reading.reason,
     asOf: reading.statement?.asOf || null,
@@ -48,7 +29,6 @@ export function viewModel(reading) {
       }
       : { outcome: 'not_read', records: [], total: null },
     sync: reading.sync,
-    saved: reading.sync === 'sent',
   };
 }
 
@@ -173,7 +153,7 @@ export default function PartnerKonnectReadingView({ reading, onBack }) {
         <div>
           <h2 className="text-xl font-bold text-slate-900">What was read</h2>
           <p className="text-base text-slate-700" data-testid="pk-read-when">
-            Read {readWhen(v.readAt)}{v.by ? ` by ${v.by}` : ''}
+            Read {readWhen(v.readAt)}
             {v.asOf ? ` · Statement of Account as of ${v.asOf}` : ''}
           </p>
           {v.sync === 'kept' && (

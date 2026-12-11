@@ -127,6 +127,14 @@ test('a page with no statement, no as-of line, or a figure that does not read is
   assert.equal(parseStatement(null).ok, false);
 });
 
+test('a statement that runs to a second page is refused whole, never saved as complete', () => {
+  const s = parseStatement(statement({ pages: 2 }));
+  assert.equal(s.ok, false);
+  assert.equal(s.rows, undefined);
+  assert.match(s.reason, /more than one page/);
+  assert.equal(parseStatement(statement({ pages: 1 })).ok, true, 'a statement on one page reads');
+});
+
 test('the Offsetting Summary with one record', () => {
   const o = parseOffsetting(readIn(load(offsettingPage({ records: SAMPLE_OFFSETS.slice(0, 1) }), OFFSET_URL)));
   assert.equal(o.outcome, 'all');

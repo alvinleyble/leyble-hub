@@ -21,6 +21,7 @@ import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.util.Arrays;
 
+import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -39,6 +40,10 @@ import javax.crypto.spec.GCMParameterSpec;
  *
  * If the fingerprints or the screen lock change, Android makes the key unusable; that
  * counts as no saved login, and the leftovers are deleted.
+ *
+ * Each user has two key slots. A new login is sealed with the slot the saved one does not
+ * use, and the file names its slot, so the saved login and its key stay as they are until
+ * the new file has replaced it.
  */
 final class LoginVault {
 
@@ -50,6 +55,7 @@ final class LoginVault {
     private static final String TRANSFORMATION = "AES/GCM/NoPadding";
     private static final int TAG_BITS = 128;
     private static final int LEGACY_VALIDITY_SECONDS = 15;
+    private static final int SLOTS = 2;
 
     private final Context context;
 
@@ -69,35 +75,38 @@ final class LoginVault {
     }
 
     boolean has(String userId) {
-        return file(userId).isFile() && hasKey(userId);
+        int slot = savedSlot(userId);
+        return slot >= 0 && hasKey(alias(userId, slot));
     }
 
     void forget(String userId) {
         //noinspection ResultOfMethodCallIgnored
         file(userId).delete();
-        try {
-            KeyStore ks = keyStore();
-            if (ks.containsAlias(alias(userId))) ks.deleteEntry(alias(userId));
-        } catch (GeneralSecurityException | IOException ignored) {
-            // Nothing more can be removed.
-        }
+        for (int s = 0; s < SLOTS; s++) deleteKey(alias(userId, s));
     }
 
     // ── Encrypting (Save) ────────────────────────────────────────────────────
 
-    /** A cipher ready to encrypt with a fresh key; needs the prompt before doFinal. */
+    /**
+     * A cipher ready to encrypt with a fresh key in the slot the saved login does not use;
+     * needs the prompt before doFinal. The saved login is untouched until store().
+     */
     Cipher encryptCipher(String userId) throws GeneralSecurityException, IOException {
-        KeyStore ks = keyStore();
-        if (ks.containsAlias(alias(userId))) ks.deleteEntry(alias(userId));
-        SecretKey key = newKey(userId);
+        String alias = alias(userId, freeSlot(userId));
+        deleteKey(alias);
+        SecretKey key = newKey(alias);
         Cipher c = Cipher.getInstance(TRANSFORMATION);
         c.init(Cipher.ENCRYPT_MODE, key);
         return c;
     }
 
-    /** Encrypt and keep. The cipher has been unlocked by the prompt. */
+    /**
+     * Encrypt and keep, replacing the saved login. The cipher has been unlocked by the
+     * prompt. If this throws, the saved login is still the one kept.
+     */
     void store(String userId, Cipher unlocked, String user, String password)
             throws GeneralSecurityException, IOException {
+        int slot = freeSlot(userId);
         byte[] plain;
         try {
             plain = new JSONObject().put("u", user).put("p", password).toString().getBytes(StandardCharsets.UTF_8);
@@ -112,11 +121,13 @@ final class LoginVault {
             f.getParentFile().mkdirs();
             File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
             try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(slot);
                 out.write(iv.length);
                 out.write(iv);
                 out.write(sealed);
             }
             if (!tmp.renameTo(f)) throw new IOException("could not keep the saved login");
+            deleteKey(alias(userId, 1 - slot));
         } finally {
             Arrays.fill(plain, (byte) 0);
         }
@@ -126,17 +137,14 @@ final class LoginVault {
 
     /** A cipher ready to decrypt the saved login; needs the prompt before doFinal. */
     Cipher decryptCipher(String userId) throws Unusable, GeneralSecurityException, IOException {
-        byte[] all = readAll(file(userId));
-        if (all.length < 2) throw new Unusable(null);
-        int ivLen = all[0];
-        if (ivLen <= 0 || ivLen > 32 || all.length < 1 + ivLen + 16) throw new Unusable(null);
-        byte[] iv = Arrays.copyOfRange(all, 1, 1 + ivLen);
+        Sealed saved = read(userId);
+        String alias = alias(userId, saved.slot);
         KeyStore ks = keyStore();
-        if (!ks.containsAlias(alias(userId))) throw new Unusable(null);
-        SecretKey key = (SecretKey) ks.getKey(alias(userId), null);
+        if (!ks.containsAlias(alias)) throw new Unusable(null);
+        SecretKey key = (SecretKey) ks.getKey(alias, null);
         Cipher c = Cipher.getInstance(TRANSFORMATION);
         try {
-            c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
+            c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, saved.iv));
         } catch (KeyPermanentlyInvalidatedException e) {
             throw new Unusable(e);
         }
@@ -145,15 +153,13 @@ final class LoginVault {
 
     /** USER ID and PASSWORD, from a cipher the prompt unlocked. */
     String[] open(String userId, Cipher unlocked) throws Unusable, GeneralSecurityException, IOException {
-        byte[] all = readAll(file(userId));
-        int ivLen = all[0];
-        byte[] sealed = Arrays.copyOfRange(all, 1 + ivLen, all.length);
+        Sealed saved = read(userId);
         byte[] plain = null;
         try {
-            plain = unlocked.doFinal(sealed);
+            plain = unlocked.doFinal(saved.sealed);
             JSONObject o = new JSONObject(new String(plain, StandardCharsets.UTF_8));
             return new String[] { o.getString("u"), o.getString("p") };
-        } catch (JSONException e) {
+        } catch (AEADBadTagException | JSONException e) {
             throw new Unusable(e);
         } finally {
             if (plain != null) Arrays.fill(plain, (byte) 0);
@@ -166,8 +172,8 @@ final class LoginVault {
         return userId == null ? "none" : userId.replaceAll("[^A-Za-z0-9_-]", "_");
     }
 
-    private static String alias(String userId) {
-        return "leyblehub.partnerkonnect.login." + safe(userId);
+    private static String alias(String userId, int slot) {
+        return "leyblehub.partnerkonnect.login." + safe(userId) + (slot == 0 ? "" : "." + slot);
     }
 
     private File file(String userId) {
@@ -180,16 +186,65 @@ final class LoginVault {
         return ks;
     }
 
-    private boolean hasKey(String userId) {
+    private static boolean hasKey(String alias) {
         try {
-            return keyStore().containsAlias(alias(userId));
+            return keyStore().containsAlias(alias);
         } catch (GeneralSecurityException | IOException e) {
             return false;
         }
     }
 
-    private static SecretKey newKey(String userId) throws GeneralSecurityException {
-        KeyGenParameterSpec.Builder b = new KeyGenParameterSpec.Builder(alias(userId),
+    private static void deleteKey(String alias) {
+        try {
+            KeyStore ks = keyStore();
+            if (ks.containsAlias(alias)) ks.deleteEntry(alias);
+        } catch (GeneralSecurityException | IOException ignored) {
+            // Nothing more can be removed.
+        }
+    }
+
+    /** The slot the saved login's file names, or -1 when there is none to read. */
+    private int savedSlot(String userId) {
+        File f = file(userId);
+        if (!f.isFile()) return -1;
+        try (InputStream in = new FileInputStream(f)) {
+            int slot = in.read();
+            return slot >= 0 && slot < SLOTS ? slot : -1;
+        } catch (IOException e) {
+            return -1;
+        }
+    }
+
+    private int freeSlot(String userId) {
+        return savedSlot(userId) == 0 ? 1 : 0;
+    }
+
+    private static final class Sealed {
+        final int slot;
+        final byte[] iv;
+        final byte[] sealed;
+
+        Sealed(int slot, byte[] iv, byte[] sealed) {
+            this.slot = slot;
+            this.iv = iv;
+            this.sealed = sealed;
+        }
+    }
+
+    /** The saved login's file: its slot, the IV, and the sealed bytes. */
+    private Sealed read(String userId) throws Unusable, IOException {
+        byte[] all = readAll(file(userId));
+        if (all.length < 2) throw new Unusable(null);
+        int slot = all[0];
+        int ivLen = all[1];
+        if (slot < 0 || slot >= SLOTS || ivLen <= 0 || ivLen > 32 || all.length < 2 + ivLen + 16) {
+            throw new Unusable(null);
+        }
+        return new Sealed(slot, Arrays.copyOfRange(all, 2, 2 + ivLen), Arrays.copyOfRange(all, 2 + ivLen, all.length));
+    }
+
+    private static SecretKey newKey(String alias) throws GeneralSecurityException {
+        KeyGenParameterSpec.Builder b = new KeyGenParameterSpec.Builder(alias,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)

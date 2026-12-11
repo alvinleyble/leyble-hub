@@ -100,6 +100,10 @@ function columnIndex(table, columns) {
 
 const fail = (reason) => ({ ok: false, reason });
 
+// A list's pager row: links to its other pages, and no line of its own.
+const PAGER_LINK_RE = /^(\d+|\.\.\.|>|>>|next|last)$/i;
+const isPagerRow = (raw) => (raw?.links || []).some((l) => PAGER_LINK_RE.test(clean(l)));
+
 const AS_OF_RE = /Statement\s+of\s+Account\s+as\s+of\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i;
 
 /**
@@ -124,6 +128,7 @@ export function parseStatement(page) {
   for (const raw of table.rows) {
     const cells = Array.isArray(raw?.cells) ? raw.cells : [];
     const row = { kind: raw?.checkbox ? 'document' : 'other' };
+    if (row.kind === 'other' && isPagerRow(raw)) return fail('The statement has more than one page');
     for (const [field] of STATEMENT_COLUMNS) row[field] = cellValue(cells[index[field]]);
     const empty = STATEMENT_COLUMNS.every(([f]) => row[f] === '');
     if (empty) continue;
@@ -187,7 +192,7 @@ export function parseOffsetting(page) {
       rec.ara_remarks = rec.ara_remarks.slice(0, 300);
       for (const f of ['status', 'clearing_document_no']) rec[f] = rec[f].slice(0, 100);
       records.push(rec);
-    } else if ((raw?.links || []).some((l) => /^(\d+|\.\.\.|>|>>|next|last)$/i.test(clean(l)))) {
+    } else if (isPagerRow(raw)) {
       pager = true;
     }
   }

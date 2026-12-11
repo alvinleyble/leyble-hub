@@ -270,7 +270,6 @@ public class PartnerKonnectPlugin extends Plugin {
                         wipeTyped();
                         resolveFlag(call, "saved");
                     } catch (Exception e) {
-                        vault.forget(user);
                         resolveFlag(call, "failed");
                     }
                 }
@@ -448,7 +447,10 @@ public class PartnerKonnectPlugin extends Plugin {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             String url = request.getUrl().toString();
-            if (site.isAllowed(url)) return false;
+            if (site.isAllowed(url)) {
+                if (request.isForMainFrame()) flow.onNavigationStarted();
+                return false;
+            }
             if (request.isForMainFrame()) openInBrowser(request.getUrl());
             return true;
         }
@@ -485,17 +487,17 @@ public class PartnerKonnectPlugin extends Plugin {
         public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
             // Never bypassed.
             handler.cancel();
-            loadError("tls");
+            pageFailed("tls");
         }
 
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-            if (request.isForMainFrame()) loadError("network");
+            if (request.isForMainFrame()) pageFailed("network");
         }
 
         @Override
         public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
-            if (request.isForMainFrame() && response.getStatusCode() >= 500) loadError("http");
+            if (request.isForMainFrame() && response.getStatusCode() >= 500) pageFailed("http");
         }
 
         @Override
@@ -589,6 +591,11 @@ public class PartnerKonnectPlugin extends Plugin {
                 signInEvent("saved-failed", null);
                 if (kind != PortalSite.Kind.LOGIN && portal != null) portal.loadUrl(site.loginUrl());
                 break;
+            case SAVED_LOGIN_UNREACHED:
+                cancelJudge();
+                wipeFill();
+                signInEvent("saved-unreached", null);
+                break;
             case DISARMED:
                 wipeFill();
                 signInEvent("not-used", null);
@@ -640,6 +647,13 @@ public class PartnerKonnectPlugin extends Plugin {
                 signInEvent("not-used", null);
             }
         });
+    }
+
+    /** The screen's page did not load: during a tap, the tap ends; otherwise, say so. */
+    private void pageFailed(String kind) {
+        SignInFlow.Action action = flow.onLoadError();
+        if (action == SignInFlow.Action.NONE) loadError(kind);
+        else act(action, null);
     }
 
     /** The sign-in page was submitted: what the person typed is kept until it is judged. */

@@ -84,6 +84,67 @@ public class SignInFlowTest {
     }
 
     @Test
+    public void aConnectionThatFailedAfterSubmitIsNotANo() {
+        flow.arm();
+        assertEquals(SignInFlow.Action.FILL_AND_SUBMIT, flow.onPageFinished(LOGIN, true));
+        assertEquals(SignInFlow.Action.SAVED_LOGIN_UNREACHED, flow.onLoadError());
+        assertEquals(SignInFlow.State.TYPING, flow.state());
+        // The error page is drawn at the sign-in page's address: neither judged nor filled.
+        assertEquals(SignInFlow.Action.NONE, flow.onPageFinished(LOGIN, true));
+        assertEquals(SignInFlow.Action.NONE, flow.judgeLoginPageStayed());
+        assertEquals(1, flow.submits());
+
+        // The same once the sign-in page had come back and a redirect was on its way.
+        SignInFlow f = new SignInFlow(PortalSite.real());
+        f.arm();
+        f.onPageFinished(LOGIN, true);
+        assertEquals(SignInFlow.Action.WAIT_THEN_JUDGE, f.onPageFinished(LOGIN, true));
+        f.onNavigationStarted();
+        assertEquals(SignInFlow.Action.SAVED_LOGIN_UNREACHED, f.onLoadError());
+        assertEquals(SignInFlow.Action.NONE, f.judgeLoginPageStayed());
+        assertEquals(1, f.submits());
+    }
+
+    @Test
+    public void aSignInPageThatDidNotLoadIsNeverFilled() {
+        flow.arm();
+        assertEquals(SignInFlow.Action.SAVED_LOGIN_UNREACHED, flow.onLoadError());
+        assertEquals(SignInFlow.Action.NONE, flow.onPageFinished(LOGIN, true));
+        assertEquals(0, flow.submits());
+        // With no tap under way, a page that did not load is not a sign-in matter.
+        assertEquals(SignInFlow.Action.NONE, flow.onLoadError());
+    }
+
+    @Test
+    public void aRedirectStillLoadingWhenTheWaitIsOverIsNotJudged() {
+        flow.arm();
+        flow.onPageFinished(LOGIN, true);
+        assertEquals(SignInFlow.Action.WAIT_THEN_JUDGE, flow.onPageFinished(LOGIN, true));
+        flow.onNavigationStarted(); // the page's script sends it on, on a slow connection
+        assertEquals(SignInFlow.Action.NONE, flow.judgeLoginPageStayed());
+        assertEquals(SignInFlow.State.SUBMITTED, flow.state());
+        assertEquals(SignInFlow.Action.SAVED_LOGIN_WORKED, flow.onPageFinished(HOME, true));
+        assertEquals(1, flow.submits());
+
+        // A redirect that lands on the sign-in page again is still a no once it stays.
+        SignInFlow f = new SignInFlow(PortalSite.real());
+        f.arm();
+        f.onPageFinished(LOGIN, true);
+        f.onPageFinished(LOGIN, true);
+        f.onNavigationStarted();
+        assertEquals(SignInFlow.Action.WAIT_THEN_JUDGE, f.onPageFinished(LOGIN, true));
+        assertEquals(SignInFlow.Action.SAVED_LOGIN_FAILED, f.judgeLoginPageStayed());
+
+        // A typed login sent on by a slow redirect is still offered for saving.
+        SignInFlow t = new SignInFlow(PortalSite.real());
+        t.onLoginPosted();
+        assertEquals(SignInFlow.Action.WAIT_THEN_JUDGE, t.onPageFinished(LOGIN, true));
+        t.onNavigationStarted();
+        assertEquals(SignInFlow.Action.NONE, t.judgeLoginPageStayed());
+        assertEquals(SignInFlow.Action.OFFER_SAVE, t.onPageFinished(HOME, true));
+    }
+
+    @Test
     public void aTypedLoginIsOfferedForSavingOnlyOnceItWorked() {
         assertEquals(SignInFlow.Action.NONE, flow.onPageFinished(LOGIN, true));
         flow.onLoginPosted();

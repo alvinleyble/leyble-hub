@@ -5,6 +5,11 @@
 // lost is never saved twice. One that cannot reach the server stays here and is sent the
 // next time the PartnerKonnect screen opens (`sendPendingReadings`). One the server
 // refuses (it did not read as PartnerKonnect's shape) can never succeed and is dropped.
+//
+// The server files a reading under the account that sends it, so a kept reading records
+// the account signed in when it was read and is only ever sent as that account: under
+// its remembered token when someone else is signed in now, or not yet when this phone no
+// longer holds one.
 
 import { api } from '../api/client.js';
 import { nativeStore } from './nativeStore.js';
@@ -57,9 +62,21 @@ export async function deviceKey() {
   }
 }
 
-async function send(reading) {
+// The request options that send as `author`, or null when this phone cannot.
+async function sendAs(author) {
   try {
-    const out = await api.post('/partnerkonnect/readings', reading);
+    if (!author || author === await api.getActiveProfile()) return {};
+    return (await api.getAccountToken(author)) ? { accountKey: author } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function send({ author, reading }) {
+  const as = await sendAs(author);
+  if (!as) return { kept: true };
+  try {
+    const out = await api.post('/partnerkonnect/readings', reading, as);
     await nativeStore.remove(pendingKey(reading.request_key));
     return { sent: true, reading: out?.reading || null };
   } catch (err) {
@@ -74,22 +91,23 @@ async function send(reading) {
 
 /** Keep a reading on the phone, then send it. → { sent } | { kept } | { refused, message } */
 export async function saveReading(reading) {
-  await nativeStore.setJson(pendingKey(reading.request_key), reading);
-  return send(reading);
+  const pending = { author: await api.getActiveProfile().catch(() => null), reading };
+  await nativeStore.setJson(pendingKey(reading.request_key), pending);
+  return send(pending);
 }
 
 /** Send every reading still on the phone, oldest first. → how many are still waiting. */
 export async function sendPendingReadings() {
   const keys = await nativeStore.keysWithPrefix(PK_PENDING_PREFIX);
-  const readings = [];
+  const pending = [];
   for (const k of keys) {
-    const r = await nativeStore.getJson(k);
-    if (r?.request_key) readings.push(r);
+    const p = await nativeStore.getJson(k);
+    if (p?.reading?.request_key) pending.push(p);
   }
-  readings.sort((a, b) => String(a.read_at).localeCompare(String(b.read_at)));
+  pending.sort((a, b) => String(a.reading.read_at).localeCompare(String(b.reading.read_at)));
   let waiting = 0;
-  for (const r of readings) {
-    const out = await send(r);
+  for (const p of pending) {
+    const out = await send(p);
     if (out.kept) waiting += 1;
   }
   return waiting;
@@ -97,10 +115,4 @@ export async function sendPendingReadings() {
 
 export async function pendingReadingCount() {
   return (await nativeStore.keysWithPrefix(PK_PENDING_PREFIX)).length;
-}
-
-/** The latest reading the server holds, with its rows and offsetting records. */
-export async function fetchLatestReading() {
-  const out = await api.get('/partnerkonnect/readings/latest');
-  return out?.reading || null;
 }

@@ -5,7 +5,7 @@ import { useToast } from '../../../components/ui/Toast';
 import { useAuth } from '../../../context/AuthContext';
 import { READER_SPECS, parseOffsetting, parseStatement } from '../../../utils/partnerKonnect.js';
 import {
-  buildReading, deviceKey, fetchLatestReading, saveReading, sendPendingReadings,
+  buildReading, deviceKey, saveReading, sendPendingReadings,
 } from '../../../offline/partnerKonnectReadings.js';
 import { readerScript } from './pageReader.js';
 import {
@@ -100,7 +100,7 @@ export default function PartnerKonnectScreen({ onClose }) {
   const [prompt, setPrompt] = useState(null); // 'save' | 'no-lock'
   const [replacing, setReplacing] = useState(false);
   const [savingLogin, setSavingLogin] = useState(false);
-  const [notice, setNotice] = useState(null); // 'saved-failed' | 'unusable'
+  const [notice, setNotice] = useState(null); // 'saved-failed' | 'saved-unreached' | 'unusable'
   const [loadError, setLoadError] = useState(null);
   const [reading, setReading] = useState(null);
   const [view, setView] = useState(null);
@@ -197,6 +197,10 @@ export default function PartnerKonnectScreen({ onClose }) {
             setTypingOther(false);
             setNotice('saved-failed');
             break;
+          case 'saved-unreached':
+            setSigningIn(false);
+            setNotice('saved-unreached');
+            break;
           case 'not-used':
             setSigningIn(false);
             break;
@@ -288,16 +292,6 @@ export default function PartnerKonnectScreen({ onClose }) {
     typeDifferentLogin().catch(() => {});
   };
 
-  const openLatest = async () => {
-    try {
-      const latest = await fetchLatestReading();
-      if (latest) setView({ reading: latest });
-      else addToast('No reading has been saved yet.', 'error');
-    } catch {
-      addToast("Leyble Hub's server could not be reached.", 'error');
-    }
-  };
-
   // ── The bottom of the screen ───────────────────────────────────────────────
 
   let bottom;
@@ -375,6 +369,11 @@ export default function PartnerKonnectScreen({ onClose }) {
             The saved login did not work and was forgotten. Type the login on the PartnerKonnect page above.
           </p>
         )}
+        {notice === 'saved-unreached' && (
+          <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-base text-amber-950" data-testid="pk-saved-unreached">
+            Couldn't reach PartnerKonnect. Your saved login is kept; tap Sign in to try again.
+          </p>
+        )}
         {notice === 'unusable' && (
           <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-base text-amber-950" data-testid="pk-saved-unusable">
             The saved login can no longer be unlocked on this phone. Type the login on the PartnerKonnect page above.
@@ -405,17 +404,14 @@ export default function PartnerKonnectScreen({ onClose }) {
          aria-labelledby="pk-title" data-testid="pk-screen">
       <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-2 border-b border-slate-400 bg-white shrink-0">
         <h2 id="pk-title" className="text-xl font-bold text-slate-900 min-w-0">PartnerKonnect</h2>
-        <div className="flex items-center gap-1 shrink-0">
-          <Button variant="ghost" size="sm" onClick={openLatest} data-testid="pk-latest">Last reading</Button>
-          <button
-            onClick={onClose} aria-label="Close PartnerKonnect"
-            className="w-12 h-12 shrink-0 flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-800
-                       hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-            data-testid="pk-close"
-          >
-            <NavIcon name="close" className="w-6 h-6" />
-          </button>
-        </div>
+        <button
+          onClick={onClose} aria-label="Close PartnerKonnect"
+          className="w-12 h-12 shrink-0 flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-800
+                     hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+          data-testid="pk-close"
+        >
+          <NavIcon name="close" className="w-6 h-6" />
+        </button>
       </div>
 
       <div className="relative flex-1 min-h-0">

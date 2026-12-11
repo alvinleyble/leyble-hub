@@ -6,8 +6,10 @@ package com.leyble.hub;
  *
  *   - a saved login is filled only on exactly the sign-in page, on the allowed address;
  *   - one tap is one Submit, never more;
- *   - after that Submit, anything but a signed-in page means the saved login did not
- *     work: it is deleted and never submitted again by itself;
+ *   - after that Submit, any page PartnerKonnect serves that is not signed in means the
+ *     saved login did not work: it is deleted and never submitted again by itself;
+ *   - a connection that failed is not PartnerKonnect turning the login down: the saved
+ *     login is kept, and nothing is submitted again until the next tap;
  *   - a login typed by the person is offered for saving only once it worked, and only
  *     on a phone with a secure screen lock.
  *
@@ -35,6 +37,8 @@ public final class SignInFlow {
         WAIT_THEN_JUDGE,
         /** The saved login did not work: delete it, show the sign-in page for typing. */
         SAVED_LOGIN_FAILED,
+        /** PartnerKonnect could not be reached during a tap: keep the saved login, say so. */
+        SAVED_LOGIN_UNREACHED,
         /** A tap's page was not the sign-in page: the saved login is not used this time. */
         DISARMED,
         /** A typed login worked: ask to save it. */
@@ -48,6 +52,7 @@ public final class SignInFlow {
     private final PortalSite site;
     private State state = State.TYPING;
     private boolean typedSubmitted;
+    private boolean judging;
     private int submits;
 
     public SignInFlow(PortalSite site) {
@@ -63,12 +68,14 @@ public final class SignInFlow {
     public void arm() {
         state = State.ARMED;
         typedSubmitted = false;
+        judging = false;
     }
 
     /** "Type a different login", closing the screen, or anything that cancels a tap. */
     public void disarm() {
         state = State.TYPING;
         typedSubmitted = false;
+        judging = false;
     }
 
     /**
@@ -84,6 +91,7 @@ public final class SignInFlow {
     /** A page finished loading in the screen. */
     public Action onPageFinished(String url, boolean deviceSecure) {
         PortalSite.Kind kind = site.kindOf(url);
+        judging = false;
         switch (state) {
             case ARMED:
                 if (site.isExactLoginPage(url)) {
@@ -99,7 +107,7 @@ public final class SignInFlow {
                     state = State.TYPING;
                     return Action.SAVED_LOGIN_WORKED;
                 }
-                if (kind == PortalSite.Kind.LOGIN) return Action.WAIT_THEN_JUDGE;
+                if (kind == PortalSite.Kind.LOGIN) return waitThenJudge();
                 state = State.TYPING;
                 return Action.SAVED_LOGIN_FAILED;
             case TYPING:
@@ -109,10 +117,36 @@ public final class SignInFlow {
                     typedSubmitted = false;
                     return deviceSecure ? Action.OFFER_SAVE : Action.NEED_SCREEN_LOCK;
                 }
-                if (kind == PortalSite.Kind.LOGIN) return Action.WAIT_THEN_JUDGE;
+                if (kind == PortalSite.Kind.LOGIN) return waitThenJudge();
                 typedSubmitted = false;
                 return Action.TYPED_FAILED;
         }
+    }
+
+    private Action waitThenJudge() {
+        judging = true;
+        return Action.WAIT_THEN_JUDGE;
+    }
+
+    /**
+     * A navigation to an allowed address started in the screen (a redirect after the
+     * sign-in page came back): the sign-in page did not stay, so there is nothing to judge
+     * until the next page finishes.
+     */
+    public void onNavigationStarted() {
+        judging = false;
+    }
+
+    /**
+     * The screen's page failed to load (no connection, a certificate error, a server
+     * error with no page). During a tap that is no answer at all: the tap is spent and the
+     * saved login is kept.
+     */
+    public Action onLoadError() {
+        if (state == State.TYPING) return Action.NONE;
+        state = State.TYPING;
+        judging = false;
+        return Action.SAVED_LOGIN_UNREACHED;
     }
 
     /**
@@ -120,6 +154,8 @@ public final class SignInFlow {
      * no. Called once the wait after {@link Action#WAIT_THEN_JUDGE} is over.
      */
     public Action judgeLoginPageStayed() {
+        if (!judging) return Action.NONE;
+        judging = false;
         if (state == State.SUBMITTED) {
             state = State.TYPING;
             return Action.SAVED_LOGIN_FAILED;

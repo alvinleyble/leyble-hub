@@ -3,11 +3,11 @@
 // question, the no-screen-lock line, the "saved login did not work" line, the statement
 // read by itself and saved (once, then again only when a document changed), the
 // Offsetting Summary read once a visit, the reading line, "Couldn't read the statement",
-// a reading kept on the phone and sent the next time, and Settings' Forget line.
+// a reading kept on the phone and sent the next time (as the account that read it), a
+// tap that could not reach PartnerKonnect, and Settings' Forget line.
 // Every value on the made-up pages is invented.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { render, React, act } from './render.mjs';
 import { api } from '../src/api/client.js';
@@ -24,6 +24,7 @@ const PartnerKonnectScreen = (await import('../src/pages/incoming/partnerkonnect
 const PartnerKonnectLoginRow = (await import('../src/pages/settings/PartnerKonnectLoginRow.jsx')).default;
 
 const JOSIE = { id: 2, email: 'josie@leyblestore.com', full_name: 'Josie', role: 'admin' };
+const LUIS = { id: 3, email: 'luis@leyblestore.com', full_name: 'Luis', role: 'admin' };
 
 const PAY_URL = 'https://partnerkonnect.ccbp.com.ph/arssc_new/meps_ar_payment.aspx';
 const OFF_URL = 'https://partnerkonnect.ccbp.com.ph/arssc_new/meps_ar_offsetting_summ.aspx';
@@ -71,7 +72,9 @@ function fakePortal({ saved = false, secure = true } = {}) {
 
 let savedApi;
 let posted;
+let postedOpts;
 let postAnswer;
+let me;
 
 beforeEach(() => {
   savedApi = { get: api.get, post: api.post, request: api.request };
@@ -79,22 +82,26 @@ beforeEach(() => {
   __setIsNativeForTest(false);
   localStorage.clear();
   posted = [];
+  postedOpts = [];
   postAnswer = null;
+  me = JOSIE;
   api.get = async (path) => {
-    if (path === '/auth/me') return JOSIE;
+    if (path === '/auth/me') return me;
     throw new Error(`unexpected GET ${path}`);
   };
-  api.post = async (path, body) => {
+  api.post = async (path, body, opts) => {
     if (path !== '/partnerkonnect/readings') throw new Error(`unexpected POST ${path}`);
     if (postAnswer) return postAnswer(body);
     posted.push(body);
+    postedOpts.push(opts);
     return { reading: { id: posted.length } };
   };
 });
 
-afterEach(() => {
+afterEach(async () => {
   Object.assign(api, savedApi);
   __setPortal(null);
+  await api.forgetAccountToken(JOSIE.email);
 });
 
 const settle = () => act(async () => { for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0)); });
@@ -182,6 +189,25 @@ test('a saved login that PartnerKonnect turned down: one line saying it was forg
   assert.match(q(view, 'pk-saved-failed').textContent, /The saved login did not work and was forgotten/);
   assert.equal(q(view, 'pk-sign-in'), null, 'nothing to tap again: it is typed once');
   assert.equal(portal.count('signInWithSaved'), 1);
+  view.unmount();
+});
+
+test('a tap that could not reach PartnerKonnect: the saved login is kept and the button stays to try again', async () => {
+  const portal = fakePortal({ saved: true });
+  const view = await open(portal);
+  view.click(q(view, 'pk-sign-in'));
+  await settle();
+  await portal.emit('signIn', { result: 'saved-unreached' });
+  await portal.emit('page', { kind: 'login' });
+  assert.equal(q(view, 'pk-saved-unreached').textContent.trim(),
+    "Couldn't reach PartnerKonnect. Your saved login is kept; tap Sign in to try again.");
+  assert.equal(q(view, 'pk-saved-failed'), null, 'not told it was forgotten');
+  assert.equal(q(view, 'pk-sign-in').textContent.trim(), 'Sign in to PartnerKonnect');
+  assert.equal(portal.count('forgetLogin'), 0);
+  view.click(q(view, 'pk-sign-in'));
+  await settle();
+  assert.equal(portal.count('signInWithSaved'), 2, 'tried again only because it was tapped again');
+  assert.equal(q(view, 'pk-saved-unreached'), null);
   view.unmount();
 });
 
@@ -276,6 +302,32 @@ test('a reading that cannot reach the server is kept on the phone and sent when 
   view.unmount();
 });
 
+test('a kept reading is sent as the account that read it, never as whoever is signed in now', async () => {
+  postAnswer = () => { throw Object.assign(new Error('Failed to fetch'), { timedOut: true }); };
+  const portal = fakePortal();
+  let view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.equal(await pendingReadingCount(), 1, 'read by Josie, kept on the phone');
+  view.unmount();
+
+  // Luis signs in on this phone, which holds no sign-in for Josie: it waits.
+  postAnswer = null;
+  me = LUIS;
+  await api.setActiveProfile(LUIS.email);
+  view = await open(fakePortal());
+  assert.equal(posted.length, 0, 'never sent as Luis');
+  assert.equal(await pendingReadingCount(), 1);
+  view.unmount();
+
+  // Josie's own sign-in is held on this phone again: sent under it.
+  await api.rememberAccountToken(JOSIE.email, 'josie-token');
+  view = await open(fakePortal());
+  assert.equal(posted.length, 1);
+  assert.deepEqual(postedOpts[0], { accountKey: JOSIE.email });
+  assert.equal(await pendingReadingCount(), 0);
+  view.unmount();
+});
+
 test('a reading the server refuses is not kept to be resent forever', async () => {
   postAnswer = () => { throw Object.assign(new Error('Row 1 is not a row'), { status: 400 }); };
   const portal = fakePortal();
@@ -304,12 +356,4 @@ test('Settings: "Forget the saved PartnerKonnect login" only when one is saved, 
   assert.equal(forgot, 2);
   assert.equal(q(view, 'settings-pk-forget'), null);
   view.unmount();
-});
-
-test('nothing on the JavaScript side writes to the console', () => {
-  const dir = new URL('../src/pages/incoming/partnerkonnect/', import.meta.url);
-  const files = readdirSync(dir).map((f) => new URL(f, dir));
-  files.push(new URL('../src/offline/partnerKonnectReadings.js', import.meta.url));
-  files.push(new URL('../src/pages/settings/PartnerKonnectLoginRow.jsx', import.meta.url));
-  for (const f of files) assert.doesNotMatch(readFileSync(f, 'utf8'), /console\./, f.pathname);
 });

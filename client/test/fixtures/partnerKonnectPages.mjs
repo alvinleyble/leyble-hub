@@ -78,8 +78,9 @@ function amountCell(v, boxes, name) {
  * @param {string[]} [o.headers]
  * @param {boolean} [o.boxes]   amount cells as read-only input boxes (default true)
  * @param {object} [o.totals]   the totals row's figures
+ * @param {number} [o.pages]    pager pages drawn (1 draws none)
  */
-export function paymentPage({ asOf, rows, headers = DEFAULT_HEADERS, boxes = true, totals = null, checked = [] }) {
+export function paymentPage({ asOf, rows, headers = DEFAULT_HEADERS, boxes = true, totals = null, checked = [], pages = 1 }) {
   const body = rows.map((r, i) => {
     const n = `ctl00$cph_body$gvSOA$ctl${String(i + 2).padStart(2, '0')}`;
     const check = r.kind === 'net'
@@ -94,6 +95,10 @@ ${amountCell(r.offsetting_amount ?? '', boxes, `${n}$txtOff`)}${amountCell(r.ope
   const total = totals ? `<tr><td colspan="6" align="right"><b>TOTAL</b></td>
 ${amountCell(totals.invoice_amount, false)}${amountCell(totals.amount_paid, false)}${amountCell(totals.offsetting_amount, false)}
 ${amountCell(totals.open_amount, false)}${amountCell(totals.payment_amount || '.00', false)}</tr>` : '';
+  const pager = pages > 1
+    ? `<tr><td colspan="${headers.length + 1}"><table><tr><td><span>1</span></td>${Array.from({ length: pages - 1 }, (_, i) =>
+      `<td><a href="javascript:__doPostBack('ctl00$cph_body$gvSOA','Page$${i + 2}')">${i + 2}</a></td>`).join('')}</tr></table></td></tr>`
+    : '';
   return frame('Partner KOnnect - Payment', `
 <table id="ctl00_cph_body_tblPayment"><tr><td>Payment Mode</td><td><select name="ctl00$cph_body$ddlMode"><option>Bank</option></select></td></tr>
 <tr><td>Bank</td><td><input name="ctl00$cph_body$txtBank" type="text" /></td></tr>
@@ -104,6 +109,7 @@ ${amountCell(totals.open_amount, false)}${amountCell(totals.payment_amount || '.
 <tr><th><input id="ctl00_cph_body_gvSOA_chkAll" type="checkbox" /></th>${headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>
 ${body}
 ${total}
+${pager}
 </table>`);
 }
 
