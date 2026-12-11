@@ -14,10 +14,15 @@ import {
 } from './portal.js';
 import { afterReading, createVisit, planReading, readingLine } from './visit.js';
 import PartnerKonnectReadingView from './PartnerKonnectReadingView.jsx';
+import PartnerKonnectCheckBar from './PartnerKonnectCheckBar.jsx';
+import PartnerKonnectCheckList from './PartnerKonnectCheckList.jsx';
+import { loadPartnerKonnectCheck } from '../../../offline/partnerKonnectCheck.js';
 
 // The PartnerKonnect screen, from Incoming Supplies: Coca-Cola's live PartnerKonnect site
 // in the middle (the native PartnerKonnectPlugin lays it over the space left here), and
-// at the bottom the one-tap sign-in button, or the line saying what was read.
+// at the bottom the one-tap sign-in button, or — once the statement is read and saved —
+// the PartnerKonnect check's bar: what PartnerKonnect asks against what the app works
+// out it should ask, opening into the full list (GET /partnerkonnect/check).
 //
 // The app reads the statement by itself whenever it shows, and the Offsetting Summary
 // once a visit; it saves each reading to Leyble Hub's server (or keeps it on the phone
@@ -86,7 +91,14 @@ function SmallLink({ children, ...props }) {
   );
 }
 
-export default function PartnerKonnectScreen({ onClose }) {
+/**
+ * @param {Function} onClose
+ * @param {Function} [onOpenSiv]  (bill) open that SIV, from the check's full list
+ * @param {boolean}  [covered]    something of the app's is open over this screen (an SIV
+ *                                opened from the check), so the site stays hidden; when
+ *                                it closes, the check is worked out again
+ */
+export default function PartnerKonnectScreen({ onClose, onOpenSiv, covered = false }) {
   const { user } = useAuth();
   const { addToast } = useToast();
   const available = portalAvailable();
@@ -103,8 +115,11 @@ export default function PartnerKonnectScreen({ onClose }) {
   const [notice, setNotice] = useState(null); // 'saved-failed' | 'saved-unreached' | 'unusable'
   const [loadError, setLoadError] = useState(null);
   const [reading, setReading] = useState(null);
-  const [view, setView] = useState(null);
+  const [view, setView] = useState(null); // { kind: 'lines', reading } | { kind: 'check' }
+  // The PartnerKonnect check: { data, fromCache, cachedAt }, or null before any is held.
+  const [check, setCheck] = useState(null);
 
+  const wasCoveredRef = useRef(covered);
   const visitRef = useRef(createVisit());
   const busyRef = useRef(false);
   const againRef = useRef(false);
@@ -113,12 +128,28 @@ export default function PartnerKonnectScreen({ onClose }) {
 
   const signedIn = SIGNED_IN_KINDS.has(pageKind);
 
+  // The check, fresh from the server or else the copy this phone held last.
+  const refreshCheck = useCallback(async () => {
+    try {
+      setCheck(await loadPartnerKonnectCheck());
+    } catch {
+      // No connection and nothing held: the bar stays the plain reading line.
+    }
+  }, []);
+
   useSlotBounds(slotRef, available && opened);
 
-  // Hide the site while the reading view covers it.
+  // Hide the site while the reading view, the check's list or an SIV covers it.
   useEffect(() => {
-    if (available && opened) setPortalVisible(!view).catch(() => {});
-  }, [available, opened, view]);
+    if (available && opened) setPortalVisible(!view && !covered).catch(() => {});
+  }, [available, opened, view, covered]);
+
+  // An SIV opened from the check may have been corrected: once it closes, the check is
+  // worked out again from the server. PartnerKonnect itself is not read again.
+  useEffect(() => {
+    if (wasCoveredRef.current && !covered) refreshCheck();
+    wasCoveredRef.current = covered;
+  }, [covered, refreshCheck]);
 
   const readNow = useCallback(async () => {
     if (busyRef.current) { againRef.current = true; return; }
@@ -163,13 +194,14 @@ export default function PartnerKonnectScreen({ onClose }) {
         setReading(shown);
         const out = await saveReading(body);
         const sync = out.sent ? 'sent' : out.kept ? 'kept' : 'refused';
+        if (statement.ok && sync !== 'refused') await refreshCheck();
         if (statement.ok) lastOkRef.current = { ...shown, sync };
         setReading((r) => (r && r.readAt === readAt ? { ...r, sync } : r));
       } while (againRef.current);
     } finally {
       busyRef.current = false;
     }
-  }, []);
+  }, [refreshCheck]);
 
   // Open the site on the sign-in page; close it (signing out) when the screen goes.
   // The saved login is per Leyble Hub user, so nothing opens until the user is known.
@@ -324,6 +356,17 @@ export default function PartnerKonnectScreen({ onClose }) {
         <Button variant="secondary" onClick={() => setPrompt(null)} data-testid="pk-no-lock-ok">OK</Button>
       </div>
     );
+  } else if (signedIn && reading?.status === 'read' && check && (reading.sync === 'sent' || reading.sync === 'kept')) {
+    bottom = (
+      <PartnerKonnectCheckBar
+        check={check.data}
+        fromCache={check.fromCache}
+        cachedAt={check.cachedAt}
+        waiting={reading.sync === 'kept'}
+        readingLine={readingLine(reading)}
+        onOpen={() => setView({ kind: 'check' })}
+      />
+    );
   } else if (signedIn && reading) {
     const label = reading.status === 'reading'
       ? 'Reading the statement…'
@@ -334,7 +377,7 @@ export default function PartnerKonnectScreen({ onClose }) {
       <div>
         <button
           type="button"
-          onClick={() => reading.status !== 'reading' && setView({ reading })}
+          onClick={() => reading.status !== 'reading' && setView({ kind: 'lines', reading })}
           className={`w-full min-h-[48px] rounded-lg px-4 py-2 text-left text-base font-semibold flex items-center justify-between gap-3
                       focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600
                       ${reading.status === 'failed'
@@ -421,10 +464,27 @@ export default function PartnerKonnectScreen({ onClose }) {
             {available ? 'Opening PartnerKonnect…' : 'PartnerKonnect opens here only in the Leyble Hub Android app.'}
           </p>
         </div>
-        {view && <PartnerKonnectReadingView reading={view.reading} onBack={() => setView(null)} />}
+        {view?.kind === 'check' && check && (
+          <PartnerKonnectCheckList
+            check={check.data}
+            fromCache={check.fromCache}
+            cachedAt={check.cachedAt}
+            waiting={reading?.sync === 'kept'}
+            onBack={() => setView(null)}
+            onShowLines={reading ? () => setView({ kind: 'lines', reading, from: 'check' }) : undefined}
+            onOpenSiv={onOpenSiv}
+          />
+        )}
+        {view?.kind === 'lines' && (
+          <PartnerKonnectReadingView
+            reading={view.reading}
+            onBack={() => setView(view.from === 'check' ? { kind: 'check' } : null)}
+          />
+        )}
       </div>
 
-      {bottom && (
+      {/* The check's list repeats the bar at its head, so the bar steps aside for it. */}
+      {bottom && view?.kind !== 'check' && (
         <div className="shrink-0 border-t border-slate-300 bg-white px-4 sm:px-6 py-3" data-testid="pk-bottom">
           {bottom}
         </div>

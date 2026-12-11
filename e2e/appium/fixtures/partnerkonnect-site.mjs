@@ -8,6 +8,10 @@
 // answers with SessionExpired.aspx. Every login, customer, document number and amount
 // here is invented.
 //
+// Its statement is the sample one and one more ordinary bill, 0819000104, with the same
+// day and amount as the line an offset left under 0819000099: the on-device test enters
+// an SIV for it under another Delivery No.
+//
 // The debug APK reaches it at http://10.0.2.2:<port> when built with
 //   PK_TEST_LOGIN_ORIGIN=http://10.0.2.2:18007 PK_TEST_APP_ORIGIN=http://10.0.2.2:18443
 // (a release build never knows any address but the real one — PortalSite.java).
@@ -28,6 +32,13 @@ import { TEST_USER, TEST_PASSWORD } from './partnerkonnect-login.mjs';
 const LOGIN_PORT = Number(process.env.PK_LOGIN_PORT || 18007);
 const APP_PORT = Number(process.env.PK_APP_PORT || 18443);
 const HOST = process.env.PK_PUBLIC_HOST || '10.0.2.2';
+
+const STATEMENT_ROWS = [
+  ...SAMPLE_ROWS,
+  { doc_date: '10/28/26', document_no: '5190000104', reference_no: '9190000104', assignment_no: '0819000104',
+    due_date: '11/27/26', invoice_amount: '7,315.00', amount_paid: '.00', offsetting_amount: '.00', open_amount: '7,315.00' },
+];
+const STATEMENT_TOTALS = { ...SAMPLE_TOTALS, invoice_amount: '98,040.35', open_amount: '88,040.35' };
 
 const state = {
   password: TEST_PASSWORD,
@@ -119,7 +130,7 @@ const appServer = http.createServer(async (req, res) => {
       ? ['Doc. Date', 'Document No.', 'Reference No.', 'Assignment No.', 'Due Date',
         'Invoice Amount', 'Amount Paid', 'Offsetting Amount', 'Balance', 'Payment Amount']
       : undefined;
-    return send(res, 200, paymentPage({ asOf: '12/01/26', rows: SAMPLE_ROWS, totals: SAMPLE_TOTALS, headers }));
+    return send(res, 200, paymentPage({ asOf: '12/01/26', rows: STATEMENT_ROWS, totals: STATEMENT_TOTALS, headers }));
   }
   if (p === '/arssc_new/meps_ar_offsetting_summ.aspx') return send(res, 200, offsettingPage({ records: SAMPLE_OFFSETS }));
   return send(res, 404, 'Not found');

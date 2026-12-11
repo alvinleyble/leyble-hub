@@ -4,7 +4,9 @@
 // read by itself and saved (once, then again only when a document changed), the
 // Offsetting Summary read once a visit, the reading line, "Couldn't read the statement",
 // a reading kept on the phone and sent the next time (as the account that read it), a
-// tap that could not reach PartnerKonnect, and Settings' Forget line.
+// tap that could not reach PartnerKonnect, Settings' Forget line, the PartnerKonnect
+// check's bar in the reading line's place once a reading is saved, and an SIV opened
+// from the check's list on the Incoming page.
 // Every value on the made-up pages is invented.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,12 +18,15 @@ import { AuthProvider, __setIsNativeForTest } from '../src/context/AuthContext.j
 import { __resetMemoryBackend } from '../src/offline/nativeStore.js';
 import { __setPortal } from '../src/pages/incoming/partnerkonnect/portal.js';
 import { pendingReadingCount } from '../src/offline/partnerKonnectReadings.js';
+import { writeBackOfficeCache, PK_CHECK_CACHE } from '../src/offline/backOfficeCache.js';
+import { CHECK, SIVS, checkOf } from './fixtures/partnerKonnectCheck.mjs';
 import {
   paymentPage, offsettingPage, SAMPLE_ROWS, SAMPLE_TOTALS, SAMPLE_OFFSETS,
 } from './fixtures/partnerKonnectPages.mjs';
 
 const PartnerKonnectScreen = (await import('../src/pages/incoming/partnerkonnect/PartnerKonnectScreen.jsx')).default;
 const PartnerKonnectLoginRow = (await import('../src/pages/settings/PartnerKonnectLoginRow.jsx')).default;
+const IncomingPage = (await import('../src/pages/incoming/IncomingPage.jsx')).default;
 
 const JOSIE = { id: 2, email: 'josie@leyblestore.com', full_name: 'Josie', role: 'admin' };
 const LUIS = { id: 3, email: 'luis@leyblestore.com', full_name: 'Luis', role: 'admin' };
@@ -383,5 +388,155 @@ test('Settings: "Forget the saved PartnerKonnect login" only when one is saved, 
   await settle();
   assert.equal(forgot, 2);
   assert.equal(q(view, 'settings-pk-forget'), null);
+  view.unmount();
+});
+
+// ── The PartnerKonnect check's bar ────────────────────────────────────────────
+
+function serveCheck(answer = CHECK) {
+  const base = api.get;
+  api.get = async (path) => {
+    if (path === '/partnerkonnect/check') {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    }
+    return base(path);
+  };
+}
+
+test('once a reading is saved, the check\'s bar takes the reading line\'s place and opens the full list', async () => {
+  serveCheck();
+  const portal = fakePortal();
+  const view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.equal(posted.length, 1);
+  assert.equal(q(view, 'pk-check-counts').textContent, 'Checked 5 of 8 bills: 2 match, 3 differ');
+  assert.match(q(view, 'pk-check-pesos').textContent, /PartnerKonnect asks ₱87,336\.37/);
+  assert.match(q(view, 'pk-reading-line').textContent, /^Read \d{1,2}:\d{2} [AP]M · 8 lines · 3 offsetting records$/,
+    'the time of the reading');
+
+  view.click(q(view, 'pk-check-bar'));
+  await settle();
+  assert.ok(q(view, 'pk-check-list'));
+  assert.deepEqual(portal.calls.filter((c) => c[0] === 'setVisible').at(-1), ['setVisible', false], 'the site is hidden meanwhile');
+  // Round 1's view of the lines as read, from the list by a plain link, and back.
+  view.click(q(view, 'pk-check-show-lines'));
+  await settle();
+  assert.ok(q(view, 'pk-read-view'));
+  assert.equal(q(view, 'pk-check-list'), null);
+  view.click(q(view, 'pk-read-back'));
+  await settle();
+  assert.ok(q(view, 'pk-check-list'), 'back to the list it was opened from');
+  view.click(q(view, 'pk-check-back'));
+  await settle();
+  assert.equal(q(view, 'pk-check-list'), null);
+  assert.deepEqual(portal.calls.filter((c) => c[0] === 'setVisible').at(-1), ['setVisible', true]);
+  view.unmount();
+});
+
+test('a statement that does not read: "Couldn\'t read the statement" and no counts from that reading', async () => {
+  serveCheck();
+  await writeBackOfficeCache(PK_CHECK_CACHE, CHECK);
+  const portal = fakePortal();
+  portal.statementHtml = paymentPage({ asOf: '12/01/26', rows: SAMPLE_ROWS, totals: SAMPLE_TOTALS })
+    .replace(/<input id="[^"]*_cbx_check" type="checkbox"[^>]*>/g, '');
+  const view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.match(q(view, 'pk-reading-line').textContent, /Couldn't read the statement/);
+  assert.equal(q(view, 'pk-check-bar'), null);
+  assert.equal(q(view, 'pk-check-counts'), null);
+  view.unmount();
+});
+
+test('a reading waiting to reach the server: the bar says so and shows the last outcomes held, with their time', async () => {
+  await writeBackOfficeCache(PK_CHECK_CACHE, CHECK);
+  serveCheck(Object.assign(new Error('Failed to fetch'), { timedOut: true }));
+  postAnswer = () => { throw Object.assign(new Error('Failed to fetch'), { timedOut: true }); };
+  const portal = fakePortal();
+  const view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.equal(await pendingReadingCount(), 1);
+  assert.match(q(view, 'pk-check-waiting').textContent,
+    /This reading is waiting to be sent to Leyble Hub\. Showing the last check held, from the reading of Dec 11, \d{1,2}:41 [AP]M\./);
+  assert.equal(q(view, 'pk-check-counts').textContent, 'Checked 5 of 8 bills: 2 match, 3 differ');
+  view.click(q(view, 'pk-check-bar'));
+  await settle();
+  assert.match(q(view, 'pk-check-list').textContent, /This reading is waiting to be sent to Leyble Hub/);
+  view.unmount();
+});
+
+test('with no check to show (never held, no answer), the bar stays the plain reading line', async () => {
+  serveCheck(Object.assign(new Error('Failed to fetch'), { timedOut: true }));
+  const portal = fakePortal();
+  const view = await open(portal);
+  await portal.emit('page', { kind: 'statement' });
+  assert.equal(q(view, 'pk-check-bar'), null);
+  assert.match(q(view, 'pk-reading-line').textContent, /^Read .* · 8 lines · 3 offsetting records$/);
+  view.unmount();
+});
+
+// ── An SIV opened from the check's list ───────────────────────────────────────
+
+test('an SIV opened from the check: no papers by photo there, and once corrected its row changes with PartnerKonnect still open', async () => {
+  // SIV 819000188 (truckload 906) has no printed Total, so its bill can't be compared yet.
+  const truckload = {
+    id: 906, received_at: '2026-12-10T00:00:00Z', status: 'incomplete', shipment_no: null,
+    siv_count: 1, cases_total: 10, client_keys: [], sivs: [{ id: 6, delivery_no: '819000188' }],
+  };
+  const detail = {
+    ...truckload, manifest: null, voided_sivs: [], history: [],
+    sivs: [{ id: 6, delivery_no: '819000188', supplier_name: 'Coca-Cola', printed_total: null, total_rule: null, items: [], history: [] }],
+  };
+  let check = CHECK;
+  let checksAsked = 0;
+  api.get = async (path) => {
+    if (path === '/auth/me') return me;
+    if (path === '/partnerkonnect/check') { checksAsked += 1; return check; }
+    if (path === '/incoming/truckloads') return [truckload];
+    if (path === '/incoming/truckloads/906') return detail;
+    return [];
+  };
+  const portal = fakePortal();
+  __setPortal(portal);
+  const view = render(React.createElement(ToastProvider, null,
+    React.createElement(AuthProvider, null, React.createElement(IncomingPage))));
+  await settle();
+
+  // Opened from the Incoming list, the truckload offers papers by photo.
+  view.click(q(view, 'truckload-row'));
+  await settle();
+  assert.ok(q(view, 'truckload-add-photo'));
+  view.click(view.byLabel('Close truckload'));
+  await settle();
+
+  view.click(q(view, 'partnerkonnect-open'));
+  await settle();
+  await portal.emit('page', { kind: 'statement' });
+  view.click(q(view, 'pk-check-bar'));
+  await settle();
+  const bill = () => view.all('[data-testid="pk-check-bill"]').find((b) => b.dataset.deliveryNo === '819000188');
+  const outcome = () => bill().querySelector('[data-testid="pk-check-outcome"]').textContent;
+  assert.equal(outcome(), "Can't compare yet");
+  view.click(bill().querySelector('[data-testid="pk-check-bill-toggle"]'));
+  view.click(bill().querySelector('[data-testid="pk-check-open-siv"]'));
+  await settle();
+  assert.ok(view.byLabel('Close truckload'), "the SIV's truckload opens over PartnerKonnect");
+  assert.deepEqual(portal.calls.filter((c) => c[0] === 'setVisible').at(-1), ['setVisible', false]);
+  assert.equal(q(view, 'truckload-add-photo'), null, 'no papers by photo while it is open over PartnerKonnect');
+
+  // Its printed Total is typed in there; the server then works the bill out as a match.
+  check = checkOf({ sivs: SIVS.map((s) => (s.id === 6 ? { ...s, printed: 1248000, amount: 1248000, missing: [] } : s)) });
+  const askedBefore = checksAsked;
+  view.click(view.byLabel('Close truckload'));
+  await settle();
+  assert.equal(checksAsked, askedBefore + 1, 'the check is worked out again when the SIV closes');
+  assert.ok(q(view, 'pk-screen'), 'PartnerKonnect is still open');
+  assert.equal(portal.count('close'), 0, 'and still signed in');
+  assert.equal(portal.count('readStatement'), 1, 'PartnerKonnect is not read again');
+  assert.equal(posted.length, 1, 'and no new reading is saved');
+  assert.equal(outcome(), 'Matches', 'the row shows the new outcome');
+  view.click(q(view, 'pk-check-back'));
+  await settle();
+  assert.equal(q(view, 'pk-check-counts').textContent, 'Checked 6 of 8 bills: 3 match, 3 differ', 'and so does the bar');
   view.unmount();
 });

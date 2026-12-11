@@ -1,0 +1,310 @@
+import React, { useState } from 'react';
+import NavIcon from '../../../components/layout/NavIcon';
+import OfflineBanner from '../../../components/ui/OfflineBanner';
+import { fmtDay } from '../TruckloadDialogs.jsx';
+import {
+  NOT_ENTERED_MAYBE_REMAINDER, NOT_ENTERED_ONLY_REMAINDER, checkedWords, gapWords, outcomeDetails, outcomeLabel,
+  outcomeTone, peso, plural, readWhen, reasonWords,
+} from './checkWords.js';
+
+// The full list behind the bar on the PartnerKonnect screen: every bill on the statement
+// as last read, in this order — Differs, Not seen on PartnerKonnect (SIVs not yet past
+// their due date), Can't compare yet, Matches, then Not entered and Others folded
+// closed. Tapping a bill that differs or can't be compared yet opens the app's working,
+// the reason where one fits exactly, and a way to open that SIV. Round 1's view of the
+// lines as read stays one link away.
+
+const PILL = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-sm font-semibold border whitespace-nowrap';
+
+export function OutcomePill({ outcome, className = '', ...props }) {
+  return <span className={`${PILL} ${outcomeTone(outcome)} ${className}`} {...props}>{outcomeLabel(outcome)}</span>;
+}
+
+const money = (cents) => (cents === null || cents === undefined ? '—' : peso(cents));
+
+function Row({ label, value, strong = false, testId }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3">
+      <dt className="text-base text-slate-700">{label}</dt>
+      <dd className={`text-base tabular-nums whitespace-nowrap ${strong ? 'font-bold text-slate-900' : 'text-slate-900'}`} data-testid={testId}>
+        {value}
+      </dd>
+    </div>
+  );
+}
+
+function Working({ bill, onOpenSiv }) {
+  const w = bill.working || {};
+  const reason = reasonWords(bill.reason, w);
+  return (
+    <div className="mt-3 rounded-lg border border-slate-300 bg-slate-50 p-3 space-y-3" data-testid="pk-check-working">
+      <dl className="space-y-1">
+        <Row label="Total as printed" value={w.printed === null || w.printed === undefined ? 'Not entered' : peso(w.printed)} />
+        <Row label="Empties that went back" value={peso(-(w.empties_total || 0))} />
+        <Row label="BO and cancelled goods" value={peso(-(w.goods_total || 0))} />
+        <Row label="Their deposits" value={peso(-(w.deposits_total || 0))} />
+        <div className="border-t border-slate-300 pt-1" />
+        <Row label="PartnerKonnect should ask" value={money(bill.should_ask)} strong testId="pk-check-working-should" />
+        <Row label="PartnerKonnect asks" value={money(bill.pk_total)} strong testId="pk-check-working-asks" />
+        {bill.outcome === 'differs' && bill.amount_differs && (
+          <Row label="The gap" value={gapWords(bill.gap)} strong testId="pk-check-working-gap" />
+        )}
+      </dl>
+      {reason && <p className="text-base font-semibold text-amber-950" data-testid="pk-check-reason">{reason}</p>}
+      {(bill.lines || []).length > 0 && (
+        <div>
+          <p className="text-sm font-semibold text-slate-700">PartnerKonnect's lines under this Delivery No.</p>
+          <ul className="mt-1 space-y-1" data-testid="pk-check-lines">
+            {bill.lines.map((l) => (
+              <li key={l.document_no} className="flex flex-wrap items-baseline justify-between gap-x-3 text-base text-slate-800">
+                <span className="break-all">
+                  {l.document_no} · {fmtDay(l.doc_date)}
+                  {l.remainder ? ' · left after an offset, not added in' : ''}
+                </span>
+                <span className="tabular-nums whitespace-nowrap">{money(l.amount)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {onOpenSiv && (
+        <button
+          type="button"
+          onClick={() => onOpenSiv(bill)}
+          className="min-h-[48px] w-full sm:w-auto rounded-lg border border-blue-300 bg-white px-4 text-base font-semibold text-blue-800
+                     hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+          data-testid="pk-check-open-siv"
+        >
+          Open SIV {bill.delivery_no}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function BillRow({ bill, onOpenSiv }) {
+  const [open, setOpen] = useState(false);
+  const opens = bill.outcome === 'differs' || bill.outcome === 'cant_compare';
+  const details = outcomeDetails(bill);
+  const body = (
+    <>
+      <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-slate-600 uppercase tracking-widest">Delivery No.</p>
+          <p className="text-lg font-bold text-slate-900 tabular-nums">{bill.delivery_no}</p>
+        </div>
+        <OutcomePill outcome={bill.outcome} data-testid="pk-check-outcome" />
+      </div>
+      <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-base">
+        <dt className="text-slate-700">Truck came</dt>
+        <dd className="text-right text-slate-900 whitespace-nowrap">{fmtDay(bill.truck_day)}</dd>
+        <dt className="text-slate-700">PartnerKonnect should ask</dt>
+        <dd className="text-right text-slate-900 tabular-nums whitespace-nowrap">{money(bill.should_ask)}</dd>
+        <dt className="text-slate-700">PartnerKonnect asks</dt>
+        <dd className="text-right text-slate-900 tabular-nums whitespace-nowrap">
+          {bill.outcome === 'not_seen' ? 'Not on it' : money(bill.pk_total)}
+        </dd>
+      </dl>
+      {details.map((d) => <p key={d} className="mt-1 text-base text-slate-800" data-testid="pk-check-detail">{d}</p>)}
+    </>
+  );
+  return (
+    <li className="rounded-lg border border-slate-300 bg-white" data-testid="pk-check-bill" data-delivery-no={bill.delivery_no}>
+      {opens ? (
+        <>
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            className="w-full min-h-[48px] p-3 text-left rounded-lg hover:bg-slate-50 focus-visible:outline-none
+                       focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600"
+            data-testid="pk-check-bill-toggle"
+          >
+            {body}
+            <span className="mt-2 inline-flex items-center gap-1 text-base font-semibold text-blue-800">
+              {open ? 'Hide the working' : 'See the working'}
+              <NavIcon name="chevronRight" className={`h-4 w-4 transition-transform ${open ? '-rotate-90' : 'rotate-90'}`} />
+            </span>
+          </button>
+          {open && <div className="px-3 pb-3"><Working bill={bill} onOpenSiv={onOpenSiv} /></div>}
+        </>
+      ) : (
+        <div className="p-3">{body}</div>
+      )}
+    </li>
+  );
+}
+
+function NotEnteredRow({ bill }) {
+  return (
+    <li className="rounded-lg border border-slate-300 bg-white p-3" data-testid="pk-check-not-entered-row">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <span className="text-lg font-bold text-slate-900 tabular-nums">{bill.delivery_no}</span>
+        <span className="text-base font-bold text-slate-900 tabular-nums whitespace-nowrap">{money(bill.total)}</span>
+      </div>
+      <p className="text-base text-slate-700">
+        Doc. Date {fmtDay(bill.doc_date)} · Due {fmtDay(bill.due_date)}
+        {bill.lines?.length > 1 ? ` · ${plural(bill.lines.length, 'line')}` : ''}
+      </p>
+      {bill.only_remainder && (
+        <p className="mt-1 text-base text-slate-800" data-testid="pk-check-only-remainder">{NOT_ENTERED_ONLY_REMAINDER}</p>
+      )}
+      {bill.maybe_remainder && (
+        <p className="mt-1 text-base text-slate-800" data-testid="pk-check-maybe-remainder">{NOT_ENTERED_MAYBE_REMAINDER}</p>
+      )}
+      {(bill.maybe || []).map((m) => (
+        <p key={m.siv_id} className="mt-1 text-base text-slate-800" data-testid="pk-check-maybe">
+          May be SIV {m.delivery_no}, typed with another Delivery No.: same day, same amount.
+        </p>
+      ))}
+    </li>
+  );
+}
+
+function OtherRow({ line }) {
+  return (
+    <li className="rounded-lg border border-slate-300 bg-white p-3 flex flex-wrap items-baseline justify-between gap-x-3"
+        data-testid="pk-check-other-row">
+      <span className="min-w-0">
+        <span className="block text-base font-semibold text-slate-900 break-all">{line.label}</span>
+        <span className="block text-sm text-slate-700">Doc. Date {fmtDay(line.doc_date)}</span>
+      </span>
+      <span className="text-base font-bold text-slate-900 tabular-nums whitespace-nowrap">{money(line.amount)}</span>
+    </li>
+  );
+}
+
+function Group({ title, count, outcome, children, testId }) {
+  if (!count) return null;
+  return (
+    <section data-testid={testId}>
+      <h3 className="mb-2 flex items-center gap-2 text-lg font-semibold text-slate-900">
+        <OutcomePill outcome={outcome} />
+        <span aria-label={`${count} ${title}`}>{count}</span>
+      </h3>
+      <ul className="space-y-2">{children}</ul>
+    </section>
+  );
+}
+
+// A group that is plain information, not a problem: folded closed, opening on a tap.
+function Folded({ title, count, note, children, testId }) {
+  const [open, setOpen] = useState(false);
+  if (!count) return null;
+  return (
+    <section data-testid={testId}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="w-full min-h-[48px] flex items-center justify-between gap-3 rounded-lg border border-slate-300 bg-white
+                   px-3 text-left text-lg font-semibold text-slate-800 hover:bg-slate-50
+                   focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+        data-testid={`${testId}-toggle`}
+      >
+        <span>{title} · {count}</span>
+        <NavIcon name="chevronRight" className={`h-5 w-5 shrink-0 text-slate-600 transition-transform ${open ? '-rotate-90' : 'rotate-90'}`} />
+      </button>
+      {open && (
+        <div className="mt-2" data-testid={`${testId}-rows`}>
+          {note && <p className="mb-2 text-base text-slate-700">{note}</p>}
+          <ul className="space-y-2">{children}</ul>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/**
+ * @param {object}  check        GET /partnerkonnect/check's answer
+ * @param {boolean} [fromCache]
+ * @param {string}  [cachedAt]
+ * @param {boolean} [waiting]    this visit's reading has not reached the server yet
+ * @param {Function} onBack
+ * @param {Function} [onShowLines]  open the lines as read
+ * @param {Function} [onOpenSiv]    (bill) open that SIV
+ */
+export default function PartnerKonnectCheckList({
+  check, fromCache = false, cachedAt = null, waiting = false, onBack, onShowLines, onOpenSiv,
+}) {
+  const bills = check?.bills || {};
+  const counts = check?.counts || {};
+  const st = check?.statement;
+  return (
+    <div className="absolute inset-0 z-10 flex flex-col bg-slate-100" data-testid="pk-check-list">
+      <div className="flex items-center gap-2 border-b border-slate-300 bg-white px-2 sm:px-4 py-2 shrink-0">
+        <button
+          onClick={onBack}
+          className="inline-flex min-h-[48px] items-center gap-1 rounded-lg px-2 text-base font-semibold text-blue-700
+                     hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+          data-testid="pk-check-back"
+        >
+          <NavIcon name="chevronLeft" className="h-5 w-5" />
+          PartnerKonnect
+        </button>
+      </div>
+      <div className="flex-1 overflow-y-auto">
+        <div className="max-w-3xl mx-auto px-4 sm:px-6 py-4 space-y-5">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900">PartnerKonnect check</h2>
+            {st && (
+              <p className="text-base text-slate-700" data-testid="pk-check-when">
+                Reading of {readWhen(st.read_at)}
+                {st.statement_as_of ? ` · Statement of Account as of ${fmtDay(st.statement_as_of)}` : ''}
+              </p>
+            )}
+            <p className="mt-1 text-base font-semibold text-slate-900">{checkedWords(counts)}</p>
+            {check?.pesos && (
+              <p className="flex flex-wrap gap-x-3 text-base text-slate-800">
+                <span className="whitespace-nowrap">PartnerKonnect asks <b className="tabular-nums">{peso(check.pesos.pk_asks)}</b></span>
+                <span className="whitespace-nowrap">PartnerKonnect should ask <b className="tabular-nums">{peso(check.pesos.should_ask)}</b></span>
+                <b className={`whitespace-nowrap ${check.pesos.gap ? 'text-amber-900' : 'text-green-800'}`}>{gapWords(check.pesos.gap)}</b>
+              </p>
+            )}
+            {onShowLines && (
+              <button
+                type="button"
+                onClick={onShowLines}
+                className="mt-1 min-h-[48px] px-1 text-base font-semibold text-blue-700 underline underline-offset-2 rounded-lg
+                           hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                data-testid="pk-check-show-lines"
+              >
+                See the lines as read
+              </button>
+            )}
+          </div>
+
+          {waiting && (
+            <OfflineBanner className="mb-0" message="This reading is waiting to be sent to Leyble Hub. Showing the last check held."
+                           cachedAt={cachedAt} />
+          )}
+          {!waiting && fromCache && <OfflineBanner className="mb-0" cachedAt={cachedAt} />}
+
+          <Group title="Differs" count={bills.differs?.length} outcome="differs" testId="pk-check-differs">
+            {bills.differs.map((b) => <BillRow key={b.siv_id} bill={b} onOpenSiv={onOpenSiv} />)}
+          </Group>
+          <Group title="Not seen on PartnerKonnect" count={bills.not_seen?.length} outcome="not_seen" testId="pk-check-not-seen">
+            {bills.not_seen.map((b) => <BillRow key={b.siv_id} bill={b} onOpenSiv={onOpenSiv} />)}
+          </Group>
+          <Group title="Can't compare yet" count={bills.cant_compare?.length} outcome="cant_compare" testId="pk-check-cant-compare">
+            {bills.cant_compare.map((b) => <BillRow key={b.siv_id} bill={b} onOpenSiv={onOpenSiv} />)}
+          </Group>
+          <Group title="Matches" count={bills.matches?.length} outcome="matches" testId="pk-check-matches">
+            {bills.matches.map((b) => <BillRow key={b.siv_id} bill={b} onOpenSiv={onOpenSiv} />)}
+          </Group>
+          <Folded title="Not entered" count={bills.not_entered?.length} testId="pk-check-not-entered"
+                  note="On PartnerKonnect, with no SIV for its Delivery No. in the app. Counted, not checked.">
+            {(bills.not_entered || []).map((b) => <NotEnteredRow key={b.delivery_no} bill={b} />)}
+          </Folded>
+          <Folded title="Others" count={bills.others?.length} testId="pk-check-others-group"
+                  note="Not from an SIV, as PartnerKonnect labels them. Nothing is compared.">
+            {(bills.others || []).map((o) => <OtherRow key={o.document_no} line={o} />)}
+          </Folded>
+          {!counts.bills && !bills.not_seen?.length && (
+            <p className="text-base text-slate-700" data-testid="pk-check-empty">No bills on the statement as last read.</p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

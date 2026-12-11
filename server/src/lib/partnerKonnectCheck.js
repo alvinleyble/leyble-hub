@@ -1,0 +1,425 @@
+// The PartnerKonnect check: what PartnerKonnect asks for each SIV, against what the app
+// works out it should ask (lib/sivReturns.js), from every reading ever kept
+// (migration 056). Worked out on every read and never stored, like the amount to pay.
+//
+// A pure function: the SIVs, the kept documents, the offsetting records, the readings'
+// times and how much of the Offsetting Summary each read, and today's date go in;
+// everything the bar, the full list and List by SIV show comes out. No database and no
+// clock in here.
+//
+// ── Words ──────────────────────────────────────────────────────────────────────
+// An SIV's lines     every kept document whose Delivery No. is the SIV's, whenever it
+//                    was last seen (leading zeros dropped on both sides). A credit that
+//                    came weeks later, after the SIV's own line left the statement, still
+//                    joins it.
+// A remainder line   a document an Offsetting Summary record's ARA Remarks names: the
+//                    new document an offset left the rest of a bill under. It is not a
+//                    new bill, so it is never added in; the original bill stands.
+// A bill line        a line with a positive Invoice Amount that is not a remainder line.
+// An offset-unknown line
+//                    a bill line no kept record names, where no reading that saw it
+//                    read the Offsetting Summary whole (outcome `all`). The readings
+//                    that saw a line are those made from when it was first seen to when
+//                    it was last seen, by the readings' own times. It may be a remainder
+//                    line the app could not learn of. Where one of those readings did
+//                    read the summary whole and no record names the line, it is not one.
+// The SIV's own line its earliest bill line by Doc. Date. Its Due Date is PartnerKonnect's.
+// The statement as last read
+//                    the documents last seen in the latest reading whose outcome is
+//                    `read`.
+// A reading that counts (for "Not seen")
+//                    outcome `read` and at least one statement line. A reading saved as
+//                    read with no lines (an earlier build did that) never makes a bill
+//                    look missing.
+//
+// ── Outcomes for an SIV ────────────────────────────────────────────────────────
+// matches       PartnerKonnect's total equals the app's to the centavo, and its due
+//               date the app's (by calendar day) where the app has one.
+// differs       one or both differ.
+// cant_compare  the app's amount is missing a figure (PartnerKonnect's total still
+//               shows), or PartnerKonnect's lines give no honest total, and `why` says
+//               which way:
+//                 only_remainder             only what an offset left of the bill was seen
+//                 no_own_line                no bill line (only a credit under it)
+//                 extra_line_maybe_remainder more than one bill line, one of them
+//                                            offset-unknown: one may be what an offset left
+//                 maybe_only_remainder       one bill line, offset-unknown, and its
+//                                            own amount is less than the app's: it
+//                                            may be only what an offset left
+//               A single offset-unknown bill line of the app's amount or more is judged
+//               like any other, its credits included.
+// not_seen      no line ever seen, and a reading that counts was made while the bill
+//               should have been on PartnerKonnect: from three business days after the
+//               truck came (Monday to Friday, Manila days, no holidays) to the due date.
+//               A bill already paid has left the statement, so the app cannot tell it
+//               from one that is missing: the SIV keeps this outcome, but it is in the
+//               bar's count and the list's group only until its due date has passed.
+// not_checked   no line ever seen and no honest answer, and `why` says what is in the way:
+//                 too_early            three business days have not passed since the truck
+//                 needs_terms          no payment terms, so no due date: the app cannot
+//                                      tell until when the bill should be there
+//                 due_before_reach     due before the third business day after the
+//                                      truck: there was no time it should have been there
+//                 not_read_while_open  it had such a time, and no reading that counts
+//                                      was made in it
+//
+// Every Delivery No. counted in the bar's bills is in exactly one group of the list:
+// an SIV with lines is always matches, differs or cant_compare.
+//
+// ── PartnerKonnect lines with no SIV ───────────────────────────────────────────
+// not_entered   a Delivery No. on the statement as last read that no live SIV has. With
+//               only remainder lines it is marked `only_remainder`: what an offset left
+//               of a bill, not a bill to enter, and its `total` is that amount. With
+//               more than one bill line, one of them offset-unknown, it is marked
+//               `maybe_remainder`. Neither is ever offered as a Delivery No. typed wrong.
+// others        a line on the statement as last read with no Delivery No. (penalties,
+//               incentive credits), with PartnerKonnect's own label. Nothing compared.
+// The store's own payments stay out of both. On the statement a payment carries the
+// customer number in Assignment No. — all digits, and in the kept lines shaped like a
+// Delivery No. — with the payment's own number in Reference No., and it takes money
+// off. An SIV's credit line has the Delivery No. in Reference No. too, or nothing; its
+// bill may carry some other reference, but a bill adds money. So a line that takes money
+// off, with an all-digit Assignment No. and a different Reference No., is a payment —
+// told only for numbers no live SIV has, so an SIV's own lines are never dropped by it.
+
+const { toCentavos, paperNumberKey } = require('./sivTotals');
+const { deliveryNoFrom } = require('./partnerKonnect');
+
+const BUSINESS_DAYS_TO_REACH = 3;
+const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000; // Asia/Manila: UTC+8, no daylight saving
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const dayOf = (v) => {
+  if (v === null || v === undefined) return null;
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString().slice(0, 10);
+  const s = String(v).slice(0, 10);
+  return DAY_RE.test(s) ? s : null;
+};
+
+/** The Manila calendar day a moment fell on, 'YYYY-MM-DD'. */
+function manilaDay(at) {
+  const t = at instanceof Date ? at.getTime() : Date.parse(at);
+  if (Number.isNaN(t)) return null;
+  return new Date(t + MANILA_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+const dayMs = (day) => Date.parse(`${day}T00:00:00Z`);
+const addDays = (day, n) => new Date(dayMs(day) + n * DAY_MS).toISOString().slice(0, 10);
+const daysBetween = (from, to) => Math.round((dayMs(to) - dayMs(from)) / DAY_MS);
+
+/** `n` business days (Monday to Friday) after `day`. */
+function addBusinessDays(day, n) {
+  let d = day;
+  let left = n;
+  while (left > 0) {
+    d = addDays(d, 1);
+    const w = new Date(dayMs(d)).getUTCDay();
+    if (w !== 0 && w !== 6) left -= 1;
+  }
+  return d;
+}
+
+const cents = (v) => {
+  try {
+    return toCentavos(v);
+  } catch {
+    return null;
+  }
+};
+
+const timeOf = (v) => {
+  if (!v) return null;
+  const t = v instanceof Date ? v.getTime() : Date.parse(v);
+  return Number.isNaN(t) ? null : new Date(t).toISOString();
+};
+
+const latestTime = (times) => times.filter(Boolean).sort().pop() || null;
+
+// The Document Nos the Offsetting Summary names as what an offset left of a bill.
+function remainderDocumentKeys(offsetting, documentKeys) {
+  const out = new Set();
+  for (const r of offsetting || []) {
+    const remarks = String(r?.ara_remarks || '');
+    if (!remarks.trim()) continue;
+    const clearing = paperNumberKey(r.clearing_document_no);
+    for (const token of remarks.match(/[A-Za-z0-9]+/g) || []) {
+      const key = paperNumberKey(token);
+      if (key && key !== clearing && documentKeys.has(key)) out.add(key);
+    }
+  }
+  return out;
+}
+
+function lineFrom(doc, remainders) {
+  const key = paperNumberKey(doc.document_no);
+  return {
+    document_no: doc.document_no,
+    doc_date: dayOf(doc.doc_date),
+    due_date: dayOf(doc.due_date),
+    reference_no: doc.reference_no || null,
+    assignment_no: doc.assignment_no || null,
+    amount: cents(doc.invoice_amount),
+    remainder: remainders.has(key),
+    first_seen_at: timeOf(doc.first_seen_at),
+    last_seen_reading_id: doc.last_seen_reading_id ?? null,
+    last_seen_at: timeOf(doc.last_seen_at),
+  };
+}
+
+const byDocDate = (a, b) => String(a.doc_date || '9999').localeCompare(String(b.doc_date || '9999'))
+  || String(a.document_no).localeCompare(String(b.document_no));
+
+/** The lines with a positive Invoice Amount that are not remainder lines, earliest first. */
+function billLines(lines) {
+  return lines.filter((l) => !l.remainder && l.amount !== null && l.amount > 0).sort(byDocDate);
+}
+
+const sum = (lines) => lines.reduce((s, l) => s + (l.amount || 0), 0);
+
+const isOwnPayment = (line) => {
+  const assignment = String(line.assignment_no || '').trim();
+  const reference = paperNumberKey(line.reference_no);
+  return line.amount !== null && line.amount < 0
+    && /^\d+$/.test(assignment) && reference !== null && reference !== paperNumberKey(assignment);
+};
+
+// What the gap equals, when it equals exactly one part of the app's working.
+function reasonFor(gap, w) {
+  if (!(gap > 0)) return null;
+  const parts = [['empties', w.empties_total], ['goods', w.goods_total], ['deposits', w.deposits_total]]
+    .filter(([, v]) => Number.isInteger(v) && v !== 0);
+  const fits = parts.filter(([, v]) => v === gap).map(([k]) => k);
+  if (parts.length > 1 && w.taken_off === gap) fits.push('taken_off');
+  return fits.length === 1 ? fits[0] : null;
+}
+
+const intOrNull = (v) => (Number.isInteger(v) ? v : null);
+
+/**
+ * @param {object}   o
+ * @param {object[]} o.sivs        live SIVs as GET /incoming/sivs lists them: id,
+ *                                 delivery_no, truck_day, truckload_id, and sivSummary's
+ *                                 amount, due_date, printed, taken_off, empties_total,
+ *                                 goods_total, deposits_total, missing (money in centavos)
+ * @param {object[]} o.documents   partnerkonnect_documents rows
+ * @param {object[]} o.offsetting  partnerkonnect_offsetting_records rows
+ * @param {object[]} o.readings    { id, read_at, outcome, document_count, offsetting_outcome,
+ *                                 statement_as_of }
+ * @param {string}   o.today       'YYYY-MM-DD', a Manila day
+ * @returns {object} { today, statement, counts, pesos, bills, sivs }
+ */
+function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], readings = [], today } = {}) {
+  const todayDay = dayOf(today);
+
+  // ── Readings ─────────────────────────────────────────────────────────────────
+  const read = (readings || [])
+    .filter((r) => r && r.outcome === 'read' && timeOf(r.read_at))
+    .sort((a, b) => timeOf(a.read_at).localeCompare(timeOf(b.read_at)) || (a.id - b.id));
+  const latest = read[read.length - 1] || null;
+  const counting = read
+    .filter((r) => Number(r.document_count) > 0)
+    .map((r) => ({ id: r.id, at: timeOf(r.read_at), day: manilaDay(r.read_at) }));
+  const wholeSummaryTimes = read.filter((r) => r.offsetting_outcome === 'all').map((r) => timeOf(r.read_at));
+  const offsetUnknown = (line) => !wholeSummaryTimes
+    .some((at) => at >= line.first_seen_at && at <= line.last_seen_at);
+
+  // ── Documents, by Delivery No. ───────────────────────────────────────────────
+  const docKeys = new Set((documents || []).map((d) => paperNumberKey(d?.document_no)).filter(Boolean));
+  const remainders = remainderDocumentKeys(offsetting, docKeys);
+  const linesByKey = new Map();
+  const others = [];
+  for (const doc of documents || []) {
+    if (!doc?.document_no) continue;
+    const line = lineFrom(doc, remainders);
+    const key = paperNumberKey(doc.delivery_no || deliveryNoFrom(doc.assignment_no));
+    if (key) {
+      if (!linesByKey.has(key)) linesByKey.set(key, []);
+      linesByKey.get(key).push(line);
+    } else if (latest && line.last_seen_reading_id === latest.id && !isOwnPayment(line)) {
+      others.push({
+        document_no: line.document_no,
+        label: line.assignment_no || line.reference_no || line.document_no,
+        doc_date: line.doc_date,
+        due_date: line.due_date,
+        amount: line.amount,
+      });
+    }
+  }
+  const onStatement = (lines) => Boolean(latest) && lines.some((l) => l.last_seen_reading_id === latest.id);
+
+  // ── Each live SIV ────────────────────────────────────────────────────────────
+  const liveSivs = (sivs || []).filter((s) => s && !s.voided_at && paperNumberKey(s.delivery_no));
+  const sivKeys = new Set();
+  const results = liveSivs.map((s) => {
+    const key = paperNumberKey(s.delivery_no);
+    sivKeys.add(key);
+    const truckDay = dayOf(s.truck_day);
+    const dueDate = dayOf(s.due_date);
+    const shouldAsk = intOrNull(s.amount);
+    const working = {
+      printed: intOrNull(s.printed),
+      empties_total: intOrNull(s.empties_total) ?? 0,
+      goods_total: intOrNull(s.goods_total) ?? 0,
+      deposits_total: intOrNull(s.deposits_total) ?? 0,
+      taken_off: intOrNull(s.taken_off) ?? 0,
+      should_ask: shouldAsk,
+    };
+    const lines = (linesByKey.get(key) || []).slice().sort(byDocDate);
+    const base = {
+      siv_id: s.id,
+      delivery_no: s.delivery_no,
+      truck_day: truckDay,
+      truckload_id: s.truckload_id ?? null,
+      due_date: dueDate,
+      should_ask: shouldAsk,
+      missing: Array.isArray(s.missing) ? s.missing : [],
+      working,
+      lines,
+      on_statement: onStatement(lines),
+      maybe: [],
+    };
+
+    if (lines.length) {
+      const readingAt = latestTime(lines.map((l) => l.last_seen_at));
+      const counted = lines.filter((l) => !l.remainder);
+      if (!counted.length) return { ...base, outcome: 'cant_compare', why: 'only_remainder', reading_at: readingAt };
+      const bills = billLines(lines);
+      if (!bills.length) return { ...base, outcome: 'cant_compare', why: 'no_own_line', reading_at: readingAt };
+      const pkTotal = sum(counted);
+      if (bills.some(offsetUnknown)) {
+        if (bills.length > 1) {
+          return { ...base, outcome: 'cant_compare', why: 'extra_line_maybe_remainder', reading_at: readingAt };
+        }
+        if (shouldAsk !== null && bills[0].amount < shouldAsk) {
+          return { ...base, outcome: 'cant_compare', why: 'maybe_only_remainder', reading_at: readingAt };
+        }
+      }
+      const pkDue = bills[0].due_date;
+      const out = { ...base, pk_total: pkTotal, pk_due_date: pkDue, reading_at: readingAt };
+      if (shouldAsk === null) return { ...out, outcome: 'cant_compare' };
+      const gap = pkTotal - shouldAsk;
+      const dueCompared = Boolean(dueDate && pkDue);
+      const dueGap = dueCompared ? daysBetween(dueDate, pkDue) : null;
+      const amountDiffers = gap !== 0;
+      const dueDiffers = dueCompared && dueGap !== 0;
+      return {
+        ...out,
+        outcome: amountDiffers || dueDiffers ? 'differs' : 'matches',
+        gap,
+        amount_differs: amountDiffers,
+        due_compared: dueCompared,
+        due_gap_days: dueGap,
+        due_differs: dueDiffers,
+        reason: amountDiffers ? reasonFor(gap, working) : null,
+      };
+    }
+
+    // No line ever seen under this Delivery No.
+    if (!truckDay || !todayDay) return { ...base, outcome: 'not_checked', why: 'not_read_while_open', reading_at: null };
+    const from = addBusinessDays(truckDay, BUSINESS_DAYS_TO_REACH);
+    const window = { expected_from: from, expected_to: dueDate };
+    if (todayDay < from) return { ...base, ...window, outcome: 'not_checked', why: 'too_early', reading_at: null };
+    if (!dueDate) return { ...base, ...window, outcome: 'not_checked', why: 'needs_terms', reading_at: null };
+    if (dueDate < from) return { ...base, ...window, outcome: 'not_checked', why: 'due_before_reach', reading_at: null };
+    const inside = counting.filter((r) => r.day && r.day >= from && r.day <= dueDate);
+    if (!inside.length) return { ...base, ...window, outcome: 'not_checked', why: 'not_read_while_open', reading_at: null };
+    return { ...base, ...window, outcome: 'not_seen', reading_at: inside[inside.length - 1].at };
+  });
+
+  // ── Delivery Nos. on the statement that no live SIV has ──────────────────────
+  const notEntered = [];
+  let billsOnStatement = 0;
+  for (const [key, all] of linesByKey) {
+    if (!onStatement(all)) continue;
+    if (sivKeys.has(key)) { billsOnStatement += 1; continue; }
+    const lines = all.filter((l) => !isOwnPayment(l)).sort(byDocDate);
+    if (!lines.length) continue; // the store's own payment
+    billsOnStatement += 1;
+    const counted = lines.filter((l) => !l.remainder);
+    const bills = billLines(lines);
+    const own = bills[0] || lines[0];
+    notEntered.push({
+      delivery_no: key, // as the paper prints it: no leading zero
+      doc_date: own.doc_date,
+      due_date: own.due_date,
+      total: sum(counted.length ? counted : lines),
+      only_remainder: !counted.length,
+      maybe_remainder: bills.length > 1 && bills.some(offsetUnknown),
+      lines,
+      reading_at: latestTime(lines.map((l) => l.last_seen_at)),
+      maybe: [],
+    });
+  }
+  notEntered.sort((a, b) => byDocDate(a, b) || String(a.delivery_no).localeCompare(String(b.delivery_no)));
+
+  // ── A Delivery No. that may have been typed wrong ────────────────────────────
+  for (const r of results) {
+    if (r.lines.length || r.should_ask === null || !r.truck_day) continue;
+    for (const b of notEntered) {
+      if (b.only_remainder || b.maybe_remainder) continue;
+      if (b.doc_date === r.truck_day && b.total === r.should_ask) {
+        r.maybe.push(b.delivery_no);
+        b.maybe.push({ siv_id: r.siv_id, delivery_no: r.delivery_no, truckload_id: r.truckload_id });
+      }
+    }
+  }
+
+  // ── The bar ──────────────────────────────────────────────────────────────────
+  const onIt = results.filter((r) => r.on_statement);
+  const of = (list, outcome) => list.filter((r) => r.outcome === outcome);
+  const checkedRows = onIt.filter((r) => r.outcome === 'matches' || r.outcome === 'differs');
+  const notSeenNotYetDue = results.filter((r) => r.outcome === 'not_seen' && todayDay <= r.due_date);
+  const counts = {
+    bills: billsOnStatement,
+    checked: checkedRows.length,
+    matches: of(onIt, 'matches').length,
+    differs: of(onIt, 'differs').length,
+    cant_compare: of(onIt, 'cant_compare').length,
+    not_entered: notEntered.length,
+    others: others.length,
+    not_seen: notSeenNotYetDue.length,
+  };
+  const pkAsks = checkedRows.reduce((s, r) => s + r.pk_total, 0);
+  const shouldAskTotal = checkedRows.reduce((s, r) => s + r.should_ask, 0);
+  const newestFirst = (a, b) => String(b.truck_day || '').localeCompare(String(a.truck_day || ''))
+    || String(a.delivery_no).localeCompare(String(b.delivery_no));
+
+  return {
+    today: todayDay,
+    statement: latest ? {
+      reading_id: latest.id,
+      read_at: timeOf(latest.read_at),
+      statement_as_of: dayOf(latest.statement_as_of),
+      document_count: Number(latest.document_count) || 0,
+    } : null,
+    counts,
+    pesos: checkedRows.length
+      ? { pk_asks: pkAsks, should_ask: shouldAskTotal, gap: pkAsks - shouldAskTotal }
+      : null,
+    bills: {
+      differs: of(onIt, 'differs').sort(newestFirst),
+      not_seen: notSeenNotYetDue.sort(newestFirst),
+      cant_compare: of(onIt, 'cant_compare').sort(newestFirst),
+      matches: of(onIt, 'matches').sort(newestFirst),
+      not_entered: notEntered,
+      others: others.sort(byDocDate),
+    },
+    sivs: results,
+  };
+}
+
+const COMPACT_FIELDS = ['outcome', 'why', 'reading_at', 'pk_total', 'pk_due_date', 'should_ask', 'gap',
+  'amount_differs', 'due_compared', 'due_gap_days', 'due_differs', 'reason', 'missing', 'maybe', 'on_statement'];
+
+/** One SIV's outcome without its lines and working: what List by SIV shows. */
+function compactCheck(result) {
+  if (!result) return null;
+  const out = {};
+  for (const f of COMPACT_FIELDS) if (result[f] !== undefined) out[f] = result[f];
+  return out;
+}
+
+module.exports = {
+  BUSINESS_DAYS_TO_REACH, manilaDay, addBusinessDays, comparePartnerKonnect, compactCheck,
+};
