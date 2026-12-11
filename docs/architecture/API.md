@@ -109,15 +109,18 @@ Device registration and receipt identity allocation under [ADR 0017](../adr/0017
 
 ---
 
-## PartnerKonnect readings — `partnerkonnect.js`
+## PartnerKonnect — `partnerkonnect.js`
 
-What the phone read off Coca-Cola's PartnerKonnect portal (migration 056). Validation lives in
-`server/src/lib/partnerKonnect.js`; comparing the lines with the app's own SIVs is not done here.
+What the phone read off Coca-Cola's PartnerKonnect portal (migration 056), and the check of it
+against the app's own SIVs. Validation of a reading lives in `server/src/lib/partnerKonnect.js`.
+The check's rules and every outcome it can give are written at the top of
+`server/src/lib/partnerKonnectCheck.js`.
 
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/partnerkonnect/readings` | Save one reading. Body: `read_at`, `device_key`, `outcome` (`read` with `statement_as_of` (`mm/dd/yy`) + `rows[]` + optional `total_records` (the statement's own "Total Records" count), or `failed` with `failure_reason` and no rows), optional `offsetting` (`outcome` ∈ `all`/`first_page`/`not_read`/`failed`, `records[]`, `total_records`, `failure_reason`; omitted = `not_read`), optional `request_key`. `read_by` is the signed-in account. Upserts one row per Document No. and per Adjustment No., keeping first/last seen. `201` new; `200` with the stored reading when `request_key` is already held. A `read` reading with no document row is kept as `failed` ("No document lines were found on the statement") with no rows and no documents, unless it has no rows at all and `total_records` is `0` (a statement the page counts empty). Offsetting `status_date`/`date_adjusted` take `mm/dd/yy` or the list's own `Oct 14 2026 3:47PM` (stored as the date) |
 | GET | `/partnerkonnect/readings/latest` | The latest reading by `read_at`, with its `rows` and `offsetting_rows` as read, or `{ reading: null }` |
+| GET | `/partnerkonnect/check` | Every live SIV against every reading kept. Read-only: worked out on every read, nothing stored. Returns `{ today, statement, counts, pesos, bills }`. `statement` is the latest `read` reading, or `null`. `counts` holds `bills`, `checked`, `matches`, `differs`, `cant_compare`, `not_entered`, `others`, `not_seen`. `pesos` is `{ pk_asks, should_ask, gap }` for the checked bills, or `null` when none is checked. `bills` is the full list, grouped as `differs`, `not_seen`, `cant_compare`, `matches`, `not_entered`, `others`. Amounts are whole centavos (numbers), not `NUMERIC` strings. Each SIV's own outcome is not in this answer: it is `pk_check` on each row of `GET /incoming/sivs` |
 
 ---
 

@@ -282,6 +282,10 @@ function sivSummary(siv = {}, truckDay = null) {
     due_date: dueDate(truckDay, siv.payment_terms_days),
     printed: r.printed,
     taken_off: r.takenOff,
+    // The parts of what was taken off, for the PartnerKonnect check's working.
+    empties_total: r.emptiesTotal,
+    goods_total: r.goodsTotal,
+    deposits_total: r.depositsTotal,
     amount: r.amount,
     missing: [...new Set(r.missing.map((m) => m.type))],
     bo_cases: bo,
