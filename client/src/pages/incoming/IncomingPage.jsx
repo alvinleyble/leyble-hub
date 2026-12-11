@@ -85,6 +85,9 @@ export default function IncomingPage() {
   // photo sessions on this device, which wait here until they are confirmed.
   const [photoFill, setPhotoFill] = useState(null);
   const [sessions, setSessions]   = useState([]);
+  // Counts the times the photo screen closed, so a truckload open under it reads its
+  // papers again and shows the ones just added.
+  const [photosClosed, setPhotosClosed] = useState(0);
   // The list by SIV, for holding beside PartnerKonnect.
   const [sivList, setSivList]     = useState(false);
   // PartnerKonnect itself, inside the app: sign in, and its statement is read and kept.
@@ -319,19 +322,6 @@ export default function IncomingPage() {
         />
       )}
 
-      {photoFill && (
-        <PhotoFillScreen
-          key={photoFill.sessionId || 'new'}
-          sessionId={photoFill.sessionId || null}
-          target={photoFill.target || null}
-          truckloads={all}
-          queued={queued}
-          findDuplicate={findDuplicate}
-          onClose={() => { setPhotoFill(null); reloadAll(); }}
-          onChanged={reloadAll}
-        />
-      )}
-
       {sivList && (
         <SivListScreen
           truckloads={all}
@@ -360,8 +350,24 @@ export default function IncomingPage() {
             onClose={() => { setOpened(null); reloadAll(); }}
             onChanged={reloadAll}
             onPhotos={partnerKonnect ? undefined : (target) => setPhotoFill({ target })}
+            reloadKey={photosClosed}
           />
         </div>
+      )}
+
+      {/* After the truckload: opened from inside one, papers by photo lies on top of it
+          (both are z-50, so the later one is the one a tap reaches). */}
+      {photoFill && (
+        <PhotoFillScreen
+          key={photoFill.sessionId || 'new'}
+          sessionId={photoFill.sessionId || null}
+          target={photoFill.target || null}
+          truckloads={all}
+          queued={queued}
+          findDuplicate={findDuplicate}
+          onClose={() => { setPhotoFill(null); setPhotosClosed((n) => n + 1); reloadAll(); }}
+          onChanged={reloadAll}
+        />
       )}
     </Page>
   );

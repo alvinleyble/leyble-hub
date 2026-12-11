@@ -47,8 +47,10 @@ const sivCases = (d) => (d.items
  * @param {Function} findDuplicate (exceptId) → (deliveryNoKey) → SIV already holding it
  * @param {Function} onChanged     something was saved; reload the list
  * @param {Function} [onPhotos]    (truckload) add papers to it by photo
+ * @param {number}   [reloadKey]   changes when papers were added from outside (by photo):
+ *                                 read the truckload again
  */
-export default function TruckloadPanel({ target, truckloads, queued, findDuplicate, onClose, onChanged, onPhotos }) {
+export default function TruckloadPanel({ target, truckloads, queued, findDuplicate, onClose, onChanged, onPhotos, reloadKey = 0 }) {
   const { addToast } = useToast();
 
   // A truckload started here has no server id until its first paper syncs; then the
@@ -102,6 +104,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
   }, [serverId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (reloadKey) load({ quiet: true }); }, [reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { loadArticleMatches().then(setMatches).catch(() => {}); }, []);
 
   const base = detail || localRow || {};
