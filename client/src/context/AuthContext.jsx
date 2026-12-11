@@ -7,6 +7,7 @@ import { rememberAccount, markAccountUsed, findRememberedAccount } from '../offl
 // Imported from the module itself rather than the `offline` barrel: the barrel pulls in
 // the whole engine (outbox, sync, catalogue), and this file is on the login path.
 import { getStation, ensureStationRegistered } from '../offline/station';
+import { signOutOfPortal } from '../pages/incoming/partnerkonnect/portal.js';
 
 const AuthContext = createContext(null);
 
@@ -180,6 +181,8 @@ export function AuthProvider({ children }) {
   // state, and ADR 0017 #8 makes that a hard requirement.
   const logout = async () => {
     const signedOut = user?.email;
+    // Signing out of Leyble Hub signs out of PartnerKonnect in the app too.
+    await signOutOfPortal();
     try { await api.post('/auth/logout'); } catch { /* ignore */ }
     if (signedOut) await api.forgetAccountToken(signedOut);
     setUser(null);

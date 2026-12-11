@@ -14,6 +14,12 @@ android {
         manifestPlaceholders = [
             appName: System.getenv("ANDROID_APP_NAME") ?: "Leyble Hub"
         ]
+        // PartnerKonnect's made-up test site (PortalSite.forTest): empty, so the app knows
+        // only the real address. A debug build may be given one for on-device tests with
+        // PK_TEST_LOGIN_ORIGIN / PK_TEST_APP_ORIGIN (e2e/appium/README.md); a release
+        // build never can (see buildTypes.release below).
+        buildConfigField "String", "PK_TEST_LOGIN_ORIGIN", "\"\""
+        buildConfigField "String", "PK_TEST_APP_ORIGIN", "\"\""
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
@@ -35,8 +41,17 @@ android {
             }
         }
     }
+    buildFeatures {
+        buildConfig = true
+    }
     buildTypes {
+        debug {
+            buildConfigField "String", "PK_TEST_LOGIN_ORIGIN", "\"${System.getenv('PK_TEST_LOGIN_ORIGIN') ?: ''}\""
+            buildConfigField "String", "PK_TEST_APP_ORIGIN", "\"${System.getenv('PK_TEST_APP_ORIGIN') ?: ''}\""
+        }
         release {
+            buildConfigField "String", "PK_TEST_LOGIN_ORIGIN", "\"\""
+            buildConfigField "String", "PK_TEST_APP_ORIGIN", "\"\""
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             def ksPath = System.getenv("PLAY_KEYSTORE_PATH") ?: "release.jks"
@@ -65,6 +80,9 @@ dependencies {
     // with the Latin model built in, so it reads offline from the first launch
     // (TextReaderPlugin.java). Free; ML Kit sends Google usage statistics, never images.
     implementation 'com.google.mlkit:text-recognition:16.0.1'
+    // One-tap PartnerKonnect sign-in: the fingerprint or screen lock that unlocks the
+    // saved login's Keystore key (PartnerKonnectPlugin.java, LoginVault.java).
+    implementation 'androidx.biometric:biometric:1.1.0'
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

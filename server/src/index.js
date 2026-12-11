@@ -16,6 +16,7 @@ const auditRoutes = require('./routes/audit');
 const dashboardRoutes = require('./routes/dashboard');
 const versionRoutes = require('./routes/version');
 const healthRoutes = require('./routes/health');
+const partnerKonnectRoutes = require('./routes/partnerkonnect');
 
 const app = express();
 
@@ -86,6 +87,7 @@ app.use('/api/v1/tickets', ticketRoutes);
 app.use('/api/v1/audit', auditRoutes);
 app.use('/api/v1/dashboard', dashboardRoutes);
 app.use('/api/v1/version', versionRoutes);
+app.use('/api/v1/partnerkonnect', partnerKonnectRoutes);
 
 // API-only service — the product ships as an Android APK. No web client is served.
 app.use((req, res) => res.status(404).json({ error: 'Not found — Leyble Hub is an Android app.' }));
