@@ -203,8 +203,9 @@ export function parseStatement(page) {
 
 /**
  * The Offsetting Summary's list as shown by default (its first page). The app never
- * presses its pager: when PartnerKonnect lists more than the page shows, the reading
- * notes that the rest were not read.
+ * presses its pager: when the list goes on to another page, the reading notes that the
+ * rest were not read. On a single page, fewer read than its "Total Records" is a failed
+ * reading.
  *
  * @returns {{ outcome: 'all'|'first_page'|'failed', records: object[],
  *             total_records: number|null, failure_reason?: string }}
