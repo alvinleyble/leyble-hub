@@ -201,3 +201,16 @@ test('a statement is saved again in a visit only when a document is added, remov
   const fewer = SAMPLE_ROWS.slice(1);
   assert.notEqual(statementSignature(parseStatement(statement({ rows: fewer })).rows), statementSignature(s.rows));
 });
+
+test('the reader still runs in the page after the release build minifies it', async () => {
+  const { transformSync } = await import('esbuild');
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/pages/incoming/partnerkonnect/pageReader.js', import.meta.url), 'utf8');
+  const { code } = transformSync(src, { loader: 'js', format: 'esm', minify: true, target: 'es2020' });
+  const minified = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+  const page = JSON.parse(load(paymentPage({ asOf: '12/01/26', rows: SAMPLE_ROWS, totals: SAMPLE_TOTALS }))
+    .window.eval(minified.readerScript(READER_SPECS)));
+  const s = parseStatement(page);
+  assert.equal(s.ok, true, s.reason);
+  assert.equal(s.documentCount, 8);
+});

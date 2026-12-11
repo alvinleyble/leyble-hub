@@ -19,6 +19,7 @@ import { paperNumberKey } from '../../utils/sivTotals.js';
 import TruckloadPanel, { Pill } from './TruckloadPanel.jsx';
 import PhotoFillScreen from './photo/PhotoFillScreen.jsx';
 import SivListScreen from './SivListScreen.jsx';
+import PartnerKonnectScreen from './partnerkonnect/PartnerKonnectScreen.jsx';
 import { listSessions, subscribePhotoSessions } from '../../offline/paperPhotos.js';
 import { TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
 import {
@@ -86,6 +87,8 @@ export default function IncomingPage() {
   const [sessions, setSessions]   = useState([]);
   // The list by SIV, for holding beside PartnerKonnect.
   const [sivList, setSivList]     = useState(false);
+  // PartnerKonnect itself, inside the app: sign in, and its statement is read and kept.
+  const [partnerKonnect, setPartnerKonnect] = useState(false);
 
   const hasFilters = Boolean(query.trim() || status || fromDate || toDate);
 
@@ -217,9 +220,12 @@ export default function IncomingPage() {
         </div>
       )}
 
-      <div className={SECTION_GAP}>
+      <div className={`${SECTION_GAP} flex flex-col gap-3 sm:flex-row sm:flex-wrap`}>
         <Button variant="secondary" className="w-full sm:w-auto" onClick={() => setSivList(true)} data-testid="siv-list-open">
           List by SIV, for PartnerKonnect
+        </Button>
+        <Button variant="secondary" className="w-full sm:w-auto" onClick={() => setPartnerKonnect(true)} data-testid="partnerkonnect-open">
+          PartnerKonnect
         </Button>
       </div>
 
@@ -333,6 +339,8 @@ export default function IncomingPage() {
           onOpenTruckload={(t) => { setSivList(false); setOpened(t); }}
         />
       )}
+
+      {partnerKonnect && <PartnerKonnectScreen onClose={() => setPartnerKonnect(false)} />}
 
       {opened && (
         <TruckloadPanel
