@@ -401,8 +401,13 @@ public class PartnerKonnectPlugin extends Plugin {
         ViewGroup.LayoutParams lp = container.getLayoutParams();
         if (!(lp instanceof ViewGroup.MarginLayoutParams)) return;
         ViewGroup.MarginLayoutParams m = (ViewGroup.MarginLayoutParams) lp;
-        m.leftMargin = host.getLeft() + (int) Math.round(bounds[0] * d);
-        m.topMargin = host.getTop() + (int) Math.round(bounds[1] * d);
+        // A margin counts from inside the parent's padding (the system-bar inset on an
+        // edge-to-edge layout), while getLeft/getTop count from its edge.
+        ViewGroup parent = (ViewGroup) container.getParent();
+        int padLeft = parent == null ? 0 : parent.getPaddingLeft();
+        int padTop = parent == null ? 0 : parent.getPaddingTop();
+        m.leftMargin = host.getLeft() - padLeft + (int) Math.round(bounds[0] * d);
+        m.topMargin = host.getTop() - padTop + (int) Math.round(bounds[1] * d);
         m.width = Math.max(1, (int) Math.round(bounds[2] * d));
         m.height = Math.max(1, (int) Math.round(bounds[3] * d));
         container.setLayoutParams(m);

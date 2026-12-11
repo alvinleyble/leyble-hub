@@ -33,7 +33,7 @@ if (!apiBase || !['localhost', '127.0.0.1'].includes(new URL(apiBase).hostname))
 if (!['localhost', '127.0.0.1'].includes(new URL(site).hostname)) throw new Error('PK_SITE must be the made-up site on localhost.');
 if (!output) throw new Error('TEST_OUTPUT_DIR is required.');
 
-const adb = (...args) => execFileSync('adb', ['-s', serial, ...args], { encoding: 'utf8' });
+const adb = (...args) => execFileSync('adb', ['-s', serial, ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function shot(name) {
