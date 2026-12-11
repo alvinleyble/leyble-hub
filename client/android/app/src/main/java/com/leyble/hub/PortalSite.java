@@ -9,8 +9,10 @@ import java.util.Locale;
  * may show. Plain Java (no Android), so its rules are unit-tested on the JVM
  * (PortalSiteTest).
  *
- * The real site signs in on https://partnerkonnect.ccbp.com.ph:1007/login.aspx and keeps
- * its signed-in pages on https://partnerkonnect.ccbp.com.ph/arssc_new/ (port 443). Only
+ * The real site signs in on https://partnerkonnect.ccbp.com.ph:1007/login.aspx (which
+ * redirects to /login), lands a sign-in on its portal home there (/Default), and keeps
+ * the statement's pages on https://partnerkonnect.ccbp.com.ph/arssc_new/ (port 443),
+ * entered through the portal home's link to /arssc_new/Default.aspx. Only
  * https, that host, and ports 1007 and 443 are allowed; anything else opens in the
  * phone's browser, never in the screen.
  *
@@ -20,16 +22,28 @@ import java.util.Locale;
  */
 public final class PortalSite {
 
-    public enum Kind { LOGIN, SESSION_EXPIRED, STATEMENT, OFFSETTING, SIGNED_IN, OTHER, NOT_ALLOWED }
+    public enum Kind { LOGIN, SESSION_EXPIRED, PORTAL_HOME, STATEMENT, OFFSETTING, SIGNED_IN, OTHER, NOT_ALLOWED }
 
     public static final String REAL_LOGIN_ORIGIN = "https://partnerkonnect.ccbp.com.ph:1007";
     public static final String REAL_APP_ORIGIN = "https://partnerkonnect.ccbp.com.ph";
 
     private static final String LOGIN_PATH = "/login.aspx";
+    // The real site answers /login.aspx with a redirect to /login (its friendly address),
+    // and that is where the sign-in page is shown and posted back to.
+    private static final String LOGIN_PATH_FRIENDLY = "/login";
     private static final String APP_PATH = "/arssc_new/";
     private static final String STATEMENT_PAGE = "meps_ar_payment.aspx";
     private static final String OFFSETTING_PAGE = "meps_ar_offsetting_summ.aspx";
     private static final String SESSION_EXPIRED_PAGE = "sessionexpired.aspx";
+    private static final String SESSION_EXPIRED_FRIENDLY = "sessionexpired";
+    // A sign-in that works lands on the portal's home on the sign-in origin (/Default).
+    // The statement's part of the site (/arssc_new/) opens only through that home's
+    // "View Invoices & Make Payments" link, to /arssc_new/Default.aspx with the session's
+    // own query: loading the statement's address straight from the home is answered
+    // with SessionExpired.aspx.
+    private static final String PORTAL_HOME_PATH = "/default";
+    private static final String PORTAL_HOME_PATH_ASPX = "/default.aspx";
+    private static final String APP_ENTRY_PAGE = "default.aspx";
 
     private final Origin login;
     private final Origin app;
@@ -83,17 +97,30 @@ public final class PortalSite {
     /** Exactly the sign-in page, on the sign-in origin: the only page a login is filled on. */
     public boolean isExactLoginPage(String url) {
         Parsed p = Parsed.of(url);
-        return p != null && p.origin.equals(login) && LOGIN_PATH.equals(p.path);
+        return p != null && p.origin.equals(login) && isLoginPath(p.path);
+    }
+
+    private static boolean isLoginPath(String path) {
+        return LOGIN_PATH.equals(path) || LOGIN_PATH_FRIENDLY.equals(path);
+    }
+
+    /** The portal home's way into the statement's part of the site: /arssc_new/Default.aspx. */
+    public boolean isAppEntry(String url) {
+        Parsed p = Parsed.of(url);
+        return p != null && p.origin.equals(app) && (APP_PATH + APP_ENTRY_PAGE).equals(p.path);
     }
 
     public Kind kindOf(String url) {
         Parsed p = Parsed.of(url);
         if (p == null || !(p.origin.equals(login) || p.origin.equals(app))) return Kind.NOT_ALLOWED;
-        if (p.origin.equals(login) && LOGIN_PATH.equals(p.path)) return Kind.LOGIN;
+        if (p.origin.equals(login) && isLoginPath(p.path)) return Kind.LOGIN;
         String last = p.path.substring(p.path.lastIndexOf('/') + 1);
-        if (SESSION_EXPIRED_PAGE.equals(last)) return Kind.SESSION_EXPIRED;
+        if (SESSION_EXPIRED_PAGE.equals(last) || SESSION_EXPIRED_FRIENDLY.equals(last)) return Kind.SESSION_EXPIRED;
+        if (p.origin.equals(login) && (PORTAL_HOME_PATH.equals(p.path) || PORTAL_HOME_PATH_ASPX.equals(p.path))) {
+            return Kind.PORTAL_HOME;
+        }
         if (!p.origin.equals(app) || !p.path.startsWith(APP_PATH)) return Kind.OTHER;
-        if (LOGIN_PATH.equals("/" + last)) return Kind.LOGIN;
+        if (isLoginPath("/" + last)) return Kind.LOGIN;
         if (STATEMENT_PAGE.equals(last)) return Kind.STATEMENT;
         if (OFFSETTING_PAGE.equals(last)) return Kind.OFFSETTING;
         // A page asking for a new password is not a signed-in page: a saved login that
@@ -102,9 +129,9 @@ public final class PortalSite {
         return Kind.SIGNED_IN;
     }
 
-    /** A signed-in page of the site: the statement, the Offsetting Summary or another. */
+    /** A signed-in page of the site: the portal home, the statement, the Offsetting Summary or another. */
     public static boolean isSignedIn(Kind k) {
-        return k == Kind.STATEMENT || k == Kind.OFFSETTING || k == Kind.SIGNED_IN;
+        return k == Kind.PORTAL_HOME || k == Kind.STATEMENT || k == Kind.OFFSETTING || k == Kind.SIGNED_IN;
     }
 
     // ── Address parsing ──────────────────────────────────────────────────────

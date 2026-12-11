@@ -61,6 +61,23 @@ export function parsePkDate(text) {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const LONG_DATE_RE = /^([A-Za-z]{3})\s+(\d{1,2})\s+(\d{4})(?:\s+(\d{1,2}):(\d{2})\s*([AaPp][Mm]))?$/;
+
+/**
+ * A date on the Offsetting Summary: mm/dd/yy, or the form its list shows,
+ * "Oct 14 2026 3:47PM" (the time is not kept) → 'YYYY-MM-DD', or null.
+ */
+export function parsePkListDate(text) {
+  const t = String(text ?? '').trim();
+  const m = LONG_DATE_RE.exec(t);
+  if (!m) return parsePkDate(t);
+  const month = MONTHS.indexOf(m[1].toLowerCase()) + 1;
+  if (month < 1) return null;
+  if (m[4] !== undefined && (Number(m[4]) < 1 || Number(m[4]) > 12)) return null;
+  return parsePkDate(`${month}/${m[2]}/${m[3]}`);
+}
+
 /** "12,345.67" · "-1,234.56" · ".00" → an exact decimal string ("12345.67"), or null. */
 export function parsePkAmount(text) {
   const t = String(text ?? '').trim();
@@ -104,6 +121,19 @@ const fail = (reason) => ({ ok: false, reason });
 const PAGER_LINK_RE = /^(\d+|\.\.\.|>|>>|next|last)$/i;
 const isPagerRow = (raw) => (raw?.links || []).some((l) => PAGER_LINK_RE.test(clean(l)));
 
+const TOTAL_RE = /Total\s+Records\s*:?\s*(\d+)/i;
+const PAGES_RE = /\bPage\s+(?:\d+\s+)?of\s+(\d+)/i;
+
+// "Page 1 of 3" (its page box holds the 1, so the page's text says "Page of 3").
+const pageCount = (page) => {
+  const m = PAGES_RE.exec(String(page.text || ''));
+  return m ? Number(m[1]) : null;
+};
+const totalRecords = (page) => {
+  const m = TOTAL_RE.exec(String(page.text || ''));
+  return m ? Number(m[1]) : null;
+};
+
 const AS_OF_RE = /Statement\s+of\s+Account\s+as\s+of\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i;
 
 /**
@@ -122,7 +152,10 @@ export function parseStatement(page) {
   const asOfMatch = AS_OF_RE.exec(String(page.text || ''));
   if (!asOfMatch || !parsePkDate(asOfMatch[1])) return fail('The "Statement of Account as of" date was not found');
   if (!Array.isArray(table.rows)) return fail('The statement table has no rows');
-  if (table.rows.length > MAX_ROWS) return fail(`The statement has more than ${MAX_ROWS} rows`);
+  if (table.rows.length > MAX_ROWS || table.more) return fail(`The statement has more than ${MAX_ROWS} rows`);
+  // The app never turns a page: a statement on more than one page is not read whole.
+  const pages = pageCount(page);
+  if (page.next === true || (pages !== null && pages > 1)) return fail('The statement has more than one page');
 
   const rows = [];
   for (const raw of table.rows) {
@@ -147,15 +180,22 @@ export function parseStatement(page) {
     for (const f of Object.keys(row)) if (row[f].length > 100) row[f] = row[f].slice(0, 100);
     rows.push(row);
   }
+  const documentCount = rows.filter((r) => r.kind === 'document').length;
+  // A statement with no document lines did not read: it is never saved as a reading.
+  if (documentCount === 0) return fail('No document lines were found on the statement');
+  // PartnerKonnect counts the statement's rows under it ("Total Records: 53"). Fewer
+  // read than it counts is a partial reading, never shown as complete.
+  const total = totalRecords(page);
+  if (total !== null && total !== rows.length) {
+    return fail(`The statement lists ${total} rows but ${rows.length} were read`);
+  }
   return {
     ok: true,
     asOf: asOfMatch[1],
     rows,
-    documentCount: rows.filter((r) => r.kind === 'document').length,
+    documentCount,
   };
 }
-
-const TOTAL_RE = /Total\s+Records\s*:?\s*(\d+)/i;
 
 /**
  * The Offsetting Summary's list as shown by default (its first page). The app never
@@ -169,8 +209,7 @@ export function parseOffsetting(page) {
   const failed = (reason) => ({ outcome: 'failed', records: [], total_records: null, failure_reason: reason });
   if (!page || typeof page !== 'object') return failed('The Offsetting Summary could not be read');
   if (page.error) return failed('The Offsetting Summary could not be read');
-  const totalMatch = TOTAL_RE.exec(String(page.text || ''));
-  const total = totalMatch ? Number(totalMatch[1]) : null;
+  const total = totalRecords(page);
   const table = page.tables?.offsetting;
   if (!table) {
     // An empty list may be drawn with no table at all.
@@ -185,8 +224,8 @@ export function parseOffsetting(page) {
     const cells = Array.isArray(raw?.cells) ? raw.cells : [];
     const rec = {};
     for (const [field] of OFFSETTING_COLUMNS) rec[field] = cellValue(cells[index[field]]);
-    if (NUMBER_RE.test(rec.adjustment_no) && parsePkDate(rec.status_date)) {
-      if (rec.date_adjusted !== '' && !parsePkDate(rec.date_adjusted)) {
+    if (NUMBER_RE.test(rec.adjustment_no) && parsePkListDate(rec.status_date)) {
+      if (rec.date_adjusted !== '' && !parsePkListDate(rec.date_adjusted)) {
         return failed(`Record ${rec.adjustment_no} has a date that does not read`);
       }
       rec.ara_remarks = rec.ara_remarks.slice(0, 300);
@@ -196,8 +235,19 @@ export function parseOffsetting(page) {
       pager = true;
     }
   }
-  const more = (total !== null && total > records.length) || pager;
-  return { outcome: more ? 'first_page' : 'all', records, total_records: total };
+  const pages = pageCount(page);
+  const morePages = pager || page.next === true || (pages !== null && pages > 1);
+  if (morePages) {
+    // The first page only: the app never turns the page. It still has to have read
+    // what that page shows.
+    if (!records.length && total !== 0) return failed('No records were read off the Offsetting Summary');
+    return { outcome: 'first_page', records, total_records: total };
+  }
+  // One page: everything PartnerKonnect counts is on it. Fewer read is a failed reading.
+  if (total !== null && records.length !== total) {
+    return failed(`The Offsetting Summary lists ${total} records but ${records.length} were read`);
+  }
+  return { outcome: 'all', records, total_records: total };
 }
 
 /**

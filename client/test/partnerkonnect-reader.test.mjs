@@ -1,5 +1,5 @@
 // The PartnerKonnect page reader (pages/incoming/partnerkonnect/pageReader.js) and what
-// the app makes of its answer (utils/partnerKonnect.js), on made-up pages built to the
+// the app makes of its answer (utils/partnerKonnect.js), on made-up pages that copy the
 // real site's structure (fixtures/partnerKonnectPages.mjs). Every value is invented.
 //
 // The reader is run the way the phone runs it: its source, serialised by readerScript,
@@ -15,6 +15,9 @@ import {
 import {
   paymentPage, offsettingPage, loginPage, SAMPLE_ROWS, SAMPLE_TOTALS, SAMPLE_OFFSETS,
 } from './fixtures/partnerKonnectPages.mjs';
+import { readPartnerKonnectPageBuild50 } from './fixtures/partnerKonnectReaderBuild50.mjs';
+import { buildReading } from '../src/offline/partnerKonnectReadings.js';
+import { parsePkListDate } from '../src/utils/partnerKonnect.js';
 
 const PAYMENT_URL = 'https://partnerkonnect.ccbp.com.ph/arssc_new/meps_ar_payment.aspx';
 const OFFSET_URL = 'https://partnerkonnect.ccbp.com.ph/arssc_new/meps_ar_offsetting_summ.aspx';
@@ -49,18 +52,63 @@ test('a normal statement: the as-of date, every document line, and the other row
     offsetting_amount: '.00', open_amount: '21,780.50',
   });
   const others = s.rows.filter((r) => r.kind === 'other');
-  assert.equal(others.length, 2, 'the net row and the totals row');
-  assert.equal(others[1].open_amount, '80,725.35');
+  assert.equal(others.length, 1, 'the net row; the totals are in a table of their own and never read');
+  assert.equal(others[0].open_amount, '20,480.00');
 });
 
-test('a delivery with a separate credit line: both are documents, the net row has no checkbox and is not', () => {
+test('build 50 read the real layout as a statement with no lines; the fixed reader reads every line', () => {
+  // PartnerKonnect draws the header row in a table of its own and the rows in a
+  // separate table after it. Build 50's reader took the rows from the header's table.
+  const dom = load(paymentPage({ asOf: '12/01/26', rows: SAMPLE_ROWS, totals: SAMPLE_TOTALS }));
+  const old = readPartnerKonnectPageBuild50(dom.window.document, READER_SPECS);
+  assert.ok(old.tables.statement, 'build 50 found the header row');
+  assert.equal(old.tables.statement.rows.length, 0, 'and no rows under it: the 0-line reading');
+  const fixed = parseStatement(readIn(dom));
+  assert.equal(fixed.ok, true, fixed.reason);
+  assert.equal(fixed.documentCount, 8);
+  assert.equal(fixed.rows.length, 9, 'every row of the rows table: 8 lines and the net row');
+});
+
+test('rows in the header row\'s own table still read (a layout the site may also use)', () => {
+  const s = parseStatement(statement({ oneTable: true }));
+  assert.equal(s.ok, true, s.reason);
+  assert.equal(s.documentCount, 8);
+});
+
+test('a statement whose rows are not recognised is "Couldn\'t read the statement", never a 0-line reading', () => {
+  // The rows table is there but no row is a document row (no checkbox): nothing reads.
+  const html = paymentPage({ asOf: '12/01/26', rows: SAMPLE_ROWS, totals: SAMPLE_TOTALS })
+    .replace(/<input id="[^"]*_cbx_check" type="checkbox"[^>]*>/g, '');
+  const s = parseStatement(readIn(load(html)));
+  assert.equal(s.ok, false);
+  assert.match(s.reason, /No document lines/);
+  // What would be sent: a failed reading, with no rows, so no documents are stored.
+  const body = buildReading({ statement: s, readAt: new Date('2026-12-02T03:00:00Z') });
+  assert.equal(body.outcome, 'failed');
+  assert.deepEqual(body.rows, []);
+  // And a statement drawn with no rows at all reads the same way.
+  const empty = parseStatement(statement({ rows: [], totals: null, total: 0 }));
+  assert.equal(empty.ok, false);
+  assert.match(empty.reason, /No document lines/);
+});
+
+test('a statement that counts more rows than were read is refused whole', () => {
+  const s = parseStatement(statement({ total: SAMPLE_ROWS.length + 4 }));
+  assert.equal(s.ok, false);
+  assert.match(s.reason, /lists 13 rows but 9 were read/);
+});
+
+test('a delivery with a separate credit line: both are documents, the net row before them has no checkbox and is not', () => {
   const s = parseStatement(statement());
   const sameDelivery = s.rows.filter((r) => r.assignment_no === '0819000103');
   assert.equal(sameDelivery.length, 3);
-  assert.deepEqual(sameDelivery.map((r) => r.kind), ['document', 'document', 'other']);
-  assert.equal(sameDelivery[1].invoice_amount, '-1,920.00');
-  assert.equal(parsePkAmount(sameDelivery[1].invoice_amount), '-1920.00');
-  assert.equal(sameDelivery[2].open_amount, '20,480.00');
+  // The group row comes first and shares its first member's Document No.; the members
+  // are hidden until expanded and still read.
+  assert.deepEqual(sameDelivery.map((r) => r.kind), ['other', 'document', 'document']);
+  assert.equal(sameDelivery[0].document_no, sameDelivery[1].document_no);
+  assert.equal(sameDelivery[2].invoice_amount, '-1,920.00');
+  assert.equal(parsePkAmount(sameDelivery[2].invoice_amount), '-1920.00');
+  assert.equal(sameDelivery[0].open_amount, '20,480.00');
   assert.equal(deliveryNoFrom(sameDelivery[0].assignment_no), '819000103');
 });
 
@@ -93,6 +141,10 @@ test('cells holding read-only input boxes read the same as cells holding text', 
   assert.deepEqual(withBoxes.rows, plain.rows);
   const raw = statement({ boxes: true }).tables.statement.rows[0];
   assert.ok(raw.cells.some((c) => c.input === "48,250.00" && c.text === ""), "the figure came from the box");
+  // The Invoice Amount cell also holds a hidden box with the figure unformatted: the
+  // figure shown is the one read.
+  assert.equal(raw.cells[5].text, '48,250.00');
+  assert.equal(raw.cells[5].input, null, 'a hidden box is not what the cell shows');
   assert.equal(raw.cells.length, 9, "only the nine columns the app reads, never Payment Amount");
 });
 
@@ -122,7 +174,7 @@ test('a page with no statement, no as-of line, or a figure that does not read is
   const bad = SAMPLE_ROWS.map((r, i) => (i === 3 ? { ...r, open_amount: '1.920,00' } : r));
   const s = parseStatement(statement({ rows: bad }));
   assert.equal(s.ok, false);
-  assert.match(s.reason, /Line 4 has an amount that does not read/);
+  assert.match(s.reason, /Line 3 has an amount that does not read/);
   assert.equal(parseStatement({ error: 'TypeError' }).ok, false);
   assert.equal(parseStatement(null).ok, false);
 });
@@ -140,29 +192,53 @@ test('the Offsetting Summary with one record', () => {
   assert.equal(o.outcome, 'all');
   assert.equal(o.total_records, 1);
   assert.deepEqual(o.records, [{
-    status_date: '11/26/26', date_adjusted: '11/27/26', adjustment_no: 'ADJ2600011', status: 'Approved',
+    status_date: 'Nov 26 2026 10:15AM', date_adjusted: 'Nov 27 2026 9:02AM', adjustment_no: 'ADJ2600011', status: 'Approved',
     clearing_document_no: '1590000011', ara_remarks: '590000099',
   }]);
+  // Its dates read as dates; the time of day is not kept.
+  assert.equal(parsePkListDate(o.records[0].status_date), '2026-11-26');
+  assert.equal(parsePkListDate(o.records[0].date_adjusted), '2026-11-27');
+  assert.equal(parsePkListDate('10/26/26'), '2026-10-26');
+  assert.equal(parsePkListDate('Feb 30 2026 10:15AM'), null);
+  assert.equal(parsePkListDate('Foo 1 2026'), null);
+});
+
+test('an Offsetting Summary that says it shows more records than were read is a failed reading', () => {
+  // One page ("Page 1 of 1"), "Total Records: 3", and only one record read.
+  const o = parseOffsetting(readIn(load(offsettingPage({ records: SAMPLE_OFFSETS.slice(0, 1), total: 3 }), OFFSET_URL)));
+  assert.equal(o.outcome, 'failed');
+  assert.deepEqual(o.records, []);
+  assert.match(o.failure_reason, /lists 3 records but 1 were read/);
+  // Build 50's reader on the real layout: no records under "Total Records: 3".
+  const dom = load(offsettingPage({ records: SAMPLE_OFFSETS }), OFFSET_URL);
+  const old = readPartnerKonnectPageBuild50(dom.window.document, READER_SPECS);
+  assert.equal(old.tables.offsetting.rows.length, 0);
+  assert.equal(parseOffsetting(old).outcome, 'failed', 'what build 50 read would now be a failed reading');
+  assert.equal(parseOffsetting(readIn(dom)).outcome, 'all');
+  // A page that shows more pages but none of its records read is failed too.
+  const none = parseOffsetting(readIn(load(offsettingPage({ records: [], total: 23, pages: 3 }), OFFSET_URL)));
+  assert.equal(none.outcome, 'failed');
 });
 
 test('the Offsetting Summary with several records', () => {
   const o = parseOffsetting(readIn(load(offsettingPage({ records: SAMPLE_OFFSETS }), OFFSET_URL)));
   assert.equal(o.outcome, 'all');
   assert.equal(o.records.length, 3);
-  assert.deepEqual(o.records.map((r) => r.status), ['Approved', 'For Approval', 'Cancelled']);
+  assert.deepEqual(o.records.map((r) => r.status), ['Approved', 'Submitted', 'Cancelled']);
 });
 
 test('the Offsetting Summary with a second page: the first is read, the rest noted as not read', () => {
   const records = Array.from({ length: 10 }, (_, i) => ({
-    status_date: '11/20/26', date_adjusted: '', adjustment_no: `ADJ26001${String(i).padStart(2, '0')}`,
+    status_date: 'Nov 20 2026  8:30AM', date_adjusted: '', adjustment_no: `ADJ26001${String(i).padStart(2, '0')}`,
     status: 'Approved', clearing_document_no: '', ara_remarks: '',
   }));
   const o = parseOffsetting(readIn(load(offsettingPage({ records, total: 23, pages: 3 }), OFFSET_URL)));
   assert.equal(o.outcome, 'first_page');
-  assert.equal(o.records.length, 10, 'the pager row is not a record');
+  assert.equal(o.records.length, 10, 'the pager is not a record');
   assert.equal(o.total_records, 23);
-  // A pager with no "Total Records" line still says there is more.
+  // A pressable >> with no "Page of" or "Total Records" line still says there is more.
   const page = readIn(load(offsettingPage({ records, total: 23, pages: 2 }), OFFSET_URL));
+  assert.equal(page.next, true);
   page.text = '';
   assert.equal(parseOffsetting(page).outcome, 'first_page');
 });
@@ -202,12 +278,15 @@ test('a statement is saved again in a visit only when a document is added, remov
   const s = parseStatement(statement());
   const same = parseStatement(statement());
   assert.equal(statementSignature(s.rows), statementSignature(same.rows));
-  // The other rows (the net and the totals) do not decide it.
+  // The other rows (the net) do not decide it, nor the order the rows come in (the real
+  // page lists them in a different order from one load to the next).
   assert.equal(statementSignature(s.rows), statementSignature(s.rows.filter((r) => r.kind === 'document')));
   const changed = SAMPLE_ROWS.map((r, i) => (i === 0 ? { ...r, amount_paid: '1,000.00', open_amount: '47,250.00' } : r));
   assert.notEqual(statementSignature(parseStatement(statement({ rows: changed })).rows), statementSignature(s.rows));
   const fewer = SAMPLE_ROWS.slice(1);
   assert.notEqual(statementSignature(parseStatement(statement({ rows: fewer })).rows), statementSignature(s.rows));
+  const reordered = [...SAMPLE_ROWS.slice(5), ...SAMPLE_ROWS.slice(0, 5)];
+  assert.equal(statementSignature(parseStatement(statement({ rows: reordered })).rows), statementSignature(s.rows));
 });
 
 test('the reader still runs in the page after the release build minifies it', async () => {

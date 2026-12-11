@@ -2,7 +2,8 @@
 //
 // Everything here came from a web page the app does not control, so every value is
 // checked before it is stored: dates as PartnerKonnect shows them (mm/dd/yy or
-// mm/dd/yyyy), amounts as it shows them (12,345.67 · -1,234.56 · .00), lengths, and a
+// mm/dd/yyyy on the statement; the Offsetting Summary's list also shows
+// "Oct 14 2026 3:47PM"), amounts as it shows them (12,345.67 · -1,234.56 · .00), lengths, and a
 // cap on rows. Only the fields named below are kept; anything else in a row (a Payment
 // Amount, a checkbox's state) is dropped, never stored.
 //
@@ -35,6 +36,23 @@ function parsePkDate(text) {
   const d = new Date(Date.UTC(year, month - 1, day));
   if (d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return null;
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const LONG_DATE_RE = /^([A-Za-z]{3})\s+(\d{1,2})\s+(\d{4})(?:\s+(\d{1,2}):(\d{2})\s*([AaPp][Mm]))?$/;
+
+/**
+ * A date on the Offsetting Summary: mm/dd/yy, or the form its list shows,
+ * "Oct 14 2026 3:47PM" (the time is not kept) → 'YYYY-MM-DD', or null.
+ */
+function parsePkListDate(text) {
+  const t = String(text ?? '').trim();
+  const m = LONG_DATE_RE.exec(t);
+  if (!m) return parsePkDate(t);
+  const month = MONTHS.indexOf(m[1].toLowerCase()) + 1;
+  if (month < 1) return null;
+  if (m[4] !== undefined && (Number(m[4]) < 1 || Number(m[4]) > 12)) return null;
+  return parsePkDate(`${month}/${m[2]}/${m[3]}`);
 }
 
 /** "12,345.67" · "-1,234.56" · ".00" → an exact decimal string ("12345.67"), or null. */
@@ -76,6 +94,10 @@ function checkDate(text, label) {
   if (text !== '' && !parsePkDate(text)) throw refuse(`${label} is not a date (mm/dd/yy): "${text}"`);
 }
 
+function checkListDate(text, label) {
+  if (text !== '' && !parsePkListDate(text)) throw refuse(`${label} is not a date: "${text}"`);
+}
+
 function checkAmount(text, label) {
   if (text !== '' && parsePkAmount(text) === null) throw refuse(`${label} is not an amount: "${text}"`);
 }
@@ -108,8 +130,8 @@ function offsettingRow(raw, i) {
     row[f] = cleanText(raw[f], f === 'ara_remarks' ? MAX_REMARKS : MAX_TEXT, `Offsetting record ${i + 1} ${f}`);
   }
   checkNumber(row.adjustment_no, `Offsetting record ${i + 1} Adjustment No`, { required: true });
-  checkDate(row.status_date, `Offsetting record ${i + 1} Status Date`);
-  checkDate(row.date_adjusted, `Offsetting record ${i + 1} Date Adjusted`);
+  checkListDate(row.status_date, `Offsetting record ${i + 1} Status Date`);
+  checkListDate(row.date_adjusted, `Offsetting record ${i + 1} Date Adjusted`);
   return row;
 }
 
@@ -175,6 +197,14 @@ function validateReading(body) {
     if (!Array.isArray(body.rows)) throw refuse('rows must be a list');
     if (body.rows.length > MAX_ROWS) throw refuse(`More than ${MAX_ROWS} rows`);
     out.rows = body.rows.map(statementRow);
+    // A statement with no document lines did not read, whatever the phone called it
+    // (build 50 saved such readings as read): kept as a failed reading, no documents.
+    if (!out.rows.some((r) => r.kind === 'document')) {
+      out.outcome = 'failed';
+      out.failure_reason = 'No document lines were found on the statement';
+      out.statement_as_of = null;
+      out.rows = [];
+    }
   } else {
     throw refuse('outcome must be read or failed');
   }
@@ -209,8 +239,8 @@ function offsettingRecordsFrom(rows) {
   for (const r of rows) {
     byNo.set(r.adjustment_no, {
       adjustment_no: r.adjustment_no,
-      status_date: parsePkDate(r.status_date),
-      date_adjusted: parsePkDate(r.date_adjusted),
+      status_date: parsePkListDate(r.status_date),
+      date_adjusted: parsePkListDate(r.date_adjusted),
       status: r.status || null,
       clearing_document_no: r.clearing_document_no || null,
       ara_remarks: r.ara_remarks || null,
@@ -222,6 +252,7 @@ function offsettingRecordsFrom(rows) {
 module.exports = {
   MAX_ROWS,
   parsePkDate,
+  parsePkListDate,
   parsePkAmount,
   deliveryNoFrom,
   validateReading,

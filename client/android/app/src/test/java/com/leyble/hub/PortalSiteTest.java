@@ -72,4 +72,35 @@ public class PortalSiteTest {
             test.isAllowed("https://partnerkonnect.ccbp.com.ph:1007/login.aspx"));
         assertFalse(test.isAllowed("http://10.0.2.2:3000/api/v1/orders"));
     }
+
+    @Test
+    public void theRealSignInPageIsAlsoAtItsFriendlyAddress() {
+        assertTrue(real.isExactLoginPage("https://partnerkonnect.ccbp.com.ph:1007/login"));
+        assertTrue(real.isExactLoginPage("https://partnerkonnect.ccbp.com.ph:1007/Login?ReturnUrl=%2f"));
+        assertFalse("port 443", real.isExactLoginPage("https://partnerkonnect.ccbp.com.ph/login"));
+        assertFalse("deeper", real.isExactLoginPage("https://partnerkonnect.ccbp.com.ph:1007/x/login"));
+        assertFalse("longer", real.isExactLoginPage("https://partnerkonnect.ccbp.com.ph:1007/loginx"));
+        assertEquals(PortalSite.Kind.LOGIN, real.kindOf("https://partnerkonnect.ccbp.com.ph:1007/login"));
+        assertEquals(PortalSite.Kind.SESSION_EXPIRED,
+            real.kindOf("https://partnerkonnect.ccbp.com.ph/arssc_new/SessionExpired"));
+    }
+
+    @Test
+    public void thePortalHomeIsSignedInAndItsLinkIsTheWayIntoTheStatement() {
+        assertEquals(PortalSite.Kind.PORTAL_HOME, real.kindOf("https://partnerkonnect.ccbp.com.ph:1007/Default"));
+        assertEquals(PortalSite.Kind.PORTAL_HOME, real.kindOf("https://partnerkonnect.ccbp.com.ph:1007/Default.aspx"));
+        assertTrue(PortalSite.isSignedIn(PortalSite.Kind.PORTAL_HOME));
+        assertEquals("the home's other pages are not", PortalSite.Kind.OTHER,
+            real.kindOf("https://partnerkonnect.ccbp.com.ph:1007/cp.aspx"));
+        assertEquals(PortalSite.Kind.OTHER, real.kindOf("https://partnerkonnect.ccbp.com.ph:1007/EditProfile.aspx"));
+        assertEquals("only on the sign-in origin", PortalSite.Kind.OTHER,
+            real.kindOf("https://partnerkonnect.ccbp.com.ph/Default"));
+
+        assertTrue(real.isAppEntry("https://partnerkonnect.ccbp.com.ph/arssc_new/Default.aspx?t=a&m=b&s=c"));
+        assertFalse("port 1007", real.isAppEntry("https://partnerkonnect.ccbp.com.ph:1007/arssc_new/Default.aspx?t=a"));
+        assertFalse("http", real.isAppEntry("http://partnerkonnect.ccbp.com.ph/arssc_new/Default.aspx?t=a"));
+        assertFalse("other page", real.isAppEntry("https://partnerkonnect.ccbp.com.ph/arssc_new/meps_ar_payment.aspx"));
+        assertFalse("other host", real.isAppEntry("https://example.com/arssc_new/Default.aspx?t=a"));
+        assertFalse(real.isAppEntry(null));
+    }
 }
