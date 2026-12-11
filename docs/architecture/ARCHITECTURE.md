@@ -71,7 +71,8 @@ server/src/
 │   ├── writeCheck.js     # checkDatabaseWritable — rolled-back probe behind GET /health/write
 │   └── version.js        # getMinVersion (cached) & isBelowMinVersion comparator
 └── routes/               # one file per resource (auth, products, customers, personnel,
-                          # orders, incoming, stations, tickets, audit, dashboard, version, health)
+                          # orders, incoming, stations, tickets, audit, dashboard, version, health,
+                          # partnerkonnect)
 server/db/
 ├── migrations/NNN_*.sql  # schema (tracked in _migrations table)
 ├── migrate.js            # runs pending migrations transactionally
