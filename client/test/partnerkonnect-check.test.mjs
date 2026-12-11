@@ -320,6 +320,37 @@ test('the same lines with the Offsetting Summary read whole are bills: judged, a
   r.unmount();
 });
 
+test('"Not entered": a Delivery No. showing only what an offset left says so, and is never the Delivery No. typed wrong', () => {
+  // SIV 819000510 came on 8 Dec for ₱7,315.00 and is not on PartnerKonnect. Two Delivery
+  // Nos. with no SIV show that day and amount: 819000520 only as what an offset left,
+  // 819000530 as a bill.
+  const check = checkOf({
+    sivs: [siv(41, { dn: '819000510', truck: '2026-12-08', due: '2026-12-15', amount: 731500 })],
+    documents: [
+      doc('0590000520', { dn: '819000520', date: '2026-12-08', due: '2026-12-15', amt: '7315.00' }),
+      doc('5900000530', { dn: '819000530', date: '2026-12-08', due: '2026-12-15', amt: '7315.00' }),
+    ],
+    offsetting: [{ adjustment_no: 'ADJ0520', clearing_document_no: '1900000520', ara_remarks: '590000520' }],
+  });
+  const r = render(React.createElement(PartnerKonnectCheckList, { check, onBack: () => {} }));
+  assert.match(r.container.textContent, /Checked 0 of 2 bills/);
+  const notSeen = $($(r.container, 'pk-check-not-seen'), 'pk-check-bill');
+  assert.match(notSeen.textContent,
+    /The Delivery No\. may have been typed wrong: PartnerKonnect has 819000530 on the same day for the same amount\./);
+  assert.doesNotMatch(notSeen.textContent, /819000520/);
+
+  r.click($(r.container, 'pk-check-not-entered-toggle'));
+  const [left, bill] = $$(r.container, 'pk-check-not-entered-row');
+  assert.match(left.textContent, /^819000520₱7,315\.00/);
+  assert.equal($(left, 'pk-check-only-remainder').textContent,
+    "This is what is left of a bill after an offset, not a bill to enter. The amount is what is left, not the bill's total.");
+  assert.equal($(left, 'pk-check-maybe'), null, 'no suggestion on what an offset left');
+  assert.match(bill.textContent, /^819000530₱7,315\.00/);
+  assert.equal($(bill, 'pk-check-only-remainder'), null);
+  assert.match($(bill, 'pk-check-maybe').textContent, /May be SIV 819000510/);
+  r.unmount();
+});
+
 // ── List by SIV ───────────────────────────────────────────────────────────────
 
 function sivRows(inputs) {

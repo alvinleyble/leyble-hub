@@ -12,12 +12,14 @@
 // saved login; and the invented password never appears in the phone's log.
 //
 // The PartnerKonnect check: the first reading, with none of the statement's SIVs in the
-// app, shows the bar's "Checked 0 of 4 bills". Then invented SIVs are entered through the
-// API (two that PartnerKonnect bills, one without its printed Total, one it does not
-// show, one whose truck came today) and the one-tap reading shows the bar with its
-// counts and pesos; the full list opens, "Not entered" and "Others" unfold, the differing
-// bill shows its working and the reason, and List by SIV shows each SIV's outcome. A
-// changed SIV then differs by a gap no part explains, and shows only the gap.
+// app, shows the bar's "Checked 0 of 5 bills". Then invented SIVs are entered through the
+// API (two that PartnerKonnect bills, one without its printed Total, one entered under
+// another Delivery No. than its bill's, one whose truck came today) and the one-tap
+// reading shows the bar with its counts and pesos; the full list opens, "Not entered"
+// (the bill that may be the mistyped SIV's, and what an offset left, which never is) and
+// "Others" unfold, the differing bill shows its working and the reason, and List by SIV
+// shows each SIV's outcome. A changed SIV then differs by a gap no part explains, and
+// shows only the gap.
 // With PK_NO_LOCK=1 (run after removing the PIN) it checks only the no-screen-lock line.
 //
 //   DEVICE_UDID=emulator-5556 TEST_API_URL=http://localhost:3000 PK_SITE=http://localhost:18443 \
@@ -74,8 +76,9 @@ async function apiSend(method, p, body) {
 
 // ── Invented SIVs for the check, against the made-up statement ────────────────
 // The statement bills 0819000101 (₱48,250.00), 0819000102 (₱31,780.50), 0819000103
-// (₱22,400.00 less a ₱1,920.00 credit line) and 0819000099 (a line an offset left), plus
-// a penalty, an incentive credit and a payment.
+// (₱22,400.00 less a ₱1,920.00 credit line) and 0819000104 (₱7,315.00), and shows
+// 0819000099 (₱7,315.00 an offset left, on the same day as 0819000104), plus a penalty,
+// an incentive credit and a payment.
 const manilaToday = () => new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
 const daysSince = (day) => Math.round((Date.parse(manilaToday()) - Date.parse(day)) / (24 * 3600 * 1000));
 const SEEDED = ['819000101', '819000102', '819000103', '819000098', '819000097'];
@@ -116,8 +119,10 @@ async function seedSivs() {
   }))).id;
   // Can't compare yet: no printed Total.
   ids['819000103'] = (await apiSend('POST', '/incoming', sivBody('819000103', { day: '2026-11-10', terms: 30, cases: 10, price: '2240.00', printed: false }))).id;
-  // Not seen on PartnerKonnect, and the same day and amount as the line 0819000099. Its
-  // terms reach past today, so its bill is still open whatever day this runs.
+  // Not seen on PartnerKonnect: entered under another Delivery No. than its bill's,
+  // 0819000104, with that bill's day and amount (which are also those of what an offset
+  // left under 0819000099). Its terms reach past today, so its bill is still open
+  // whatever day this runs.
   ids['819000098'] = (await apiSend('POST', '/incoming', sivBody('819000098', {
     day: '2026-10-28', terms: daysSince('2026-10-28') + 30, cases: 5, price: '1463.00',
   }))).id;
@@ -241,15 +246,15 @@ async function run() {
 
     // ── The statement, read by itself ─────────────────────────────────────────
     await clickTestId(driver, 'pk-open-statement');
-    const line = await waitText(driver, 'pk-reading-line', /^Read \d{1,2}:\d{2} [AP]M · 8 lines · 3 offsetting records$/, 45000);
+    const line = await waitText(driver, 'pk-reading-line', /^Read \d{1,2}:\d{2} [AP]M · 9 lines · 3 offsetting records$/, 45000);
     assert(true, `the reading line: "${line}"`);
     // None of the statement's SIVs is in the app yet: the check's bar says so plainly.
-    const none = await waitText(driver, 'pk-check-counts', /^Checked 0 of 4 bills$/, 20000);
-    assert(none, 'the bar: "Checked 0 of 4 bills"');
+    const none = await waitText(driver, 'pk-check-counts', /^Checked 0 of 5 bills$/, 20000);
+    assert(none, 'the bar: "Checked 0 of 5 bills"');
     assert((await textOf(driver, 'pk-check-pesos')) === null, 'and no peso line');
     await shot('06-bar-nothing-checked');
     const latest = (await api('/partnerkonnect/readings/latest')).reading;
-    assert(latest.outcome === 'read' && latest.document_count === 8, 'the server holds the reading: 8 lines');
+    assert(latest.outcome === 'read' && latest.document_count === 9, 'the server holds the reading: 9 lines');
     assert(latest.offsetting_outcome === 'all' && latest.offsetting_record_count === 3, 'and the 3 offsetting records');
     assert(latest.read_by_name === 'Josie', 'read by the signed-in Leyble Hub user');
     assert(!JSON.stringify(latest).includes(TEST_PASSWORD), 'the reading carries nothing of the login');
@@ -281,7 +286,7 @@ async function run() {
     let signIns = (await siteState()).signIns.length;
     await clickTestId(driver, 'pk-sign-in');
     await fingerprint();
-    await waitText(driver, 'pk-reading-line', /^Read .* · 8 lines · 3 offsetting records$/, 45000);
+    await waitText(driver, 'pk-reading-line', /^Read .* · 9 lines · 3 offsetting records$/, 45000);
     let after = (await siteState()).signIns;
     assert(after.length === signIns + 1 && after.at(-1).ok, 'one tap: one sign-in, and it worked; the statement was read');
 
@@ -291,14 +296,14 @@ async function run() {
     await openScreen(driver);
     await clickTestId(driver, 'pk-sign-in');
     await fingerprint();
-    await waitText(driver, 'pk-check-counts', /^Checked 2 of 4 bills: 1 matches, 1 differs$/, 45000);
-    assert(true, 'the bar: "Checked 2 of 4 bills: 1 matches, 1 differs"');
+    await waitText(driver, 'pk-check-counts', /^Checked 2 of 5 bills: 1 matches, 1 differs$/, 45000);
+    assert(true, 'the bar: "Checked 2 of 5 bills: 1 matches, 1 differs"');
     const pesos = await textOf(driver, 'pk-check-pesos');
     assert(/PartnerKonnect asks ₱80,030\.50/.test(pesos) && /PartnerKonnect should ask ₱76,030\.50/.test(pesos),
       `the pesos of the checked bills: "${pesos}"`);
     assert((await textOf(driver, 'pk-check-gap')) === '₱4,000.00 more than it should', 'the gap in words');
     const counts = await textOf(driver, 'pk-check-others');
-    assert(/1 not entered/.test(counts) && /not seen/.test(counts) && /1 can't compare yet/.test(counts) && /2 others/.test(counts),
+    assert(/2 not entered/.test(counts) && /not seen/.test(counts) && /1 can't compare yet/.test(counts) && /2 others/.test(counts),
       `the other counts: "${counts}"`);
     await shot('11-bar-with-pesos');
 
@@ -312,14 +317,30 @@ async function run() {
     assert(JSON.stringify(groups) === JSON.stringify(['pk-check-differs', 'pk-check-not-seen', 'pk-check-cant-compare',
       'pk-check-matches', 'pk-check-not-entered', 'pk-check-others-group']), `the groups in order: ${groups}`);
     const notSeen = await driver.execute(() => document.querySelector('[data-testid="pk-check-not-seen"]')?.textContent || '');
-    assert(/819000098/.test(notSeen) && /may have been typed wrong: PartnerKonnect has 819000099/.test(notSeen),
+    assert(/819000098/.test(notSeen)
+      && /may have been typed wrong: PartnerKonnect has 819000104 on the same day for the same amount/.test(notSeen),
       'not seen, with the Delivery No. that may have been typed wrong');
+    assert(!/819000099/.test(notSeen), 'what an offset left is not offered as its bill');
 
     await clickTestId(driver, 'pk-check-not-entered-toggle');
     await waitForTestId(driver, 'pk-check-not-entered-rows');
-    const notEntered = await textOf(driver, 'pk-check-not-entered-rows');
-    assert(/819000099/.test(notEntered) && /₱7,315\.00/.test(notEntered) && /May be SIV 819000098/.test(notEntered),
-      'Not entered unfolds, naming the SIV it may be');
+    const notEnteredRow = (dn) => driver.execute((d) => {
+      const row = [...document.querySelectorAll('[data-testid="pk-check-not-entered-row"]')]
+        .find((x) => x.textContent.startsWith(d));
+      return row ? {
+        text: row.textContent,
+        maybe: row.querySelector('[data-testid="pk-check-maybe"]')?.textContent || null,
+        onlyRemainder: row.querySelector('[data-testid="pk-check-only-remainder"]')?.textContent || null,
+      } : null;
+    }, dn);
+    const bill = await notEnteredRow('819000104');
+    assert(bill && /₱7,315\.00/.test(bill.text) && /May be SIV 819000098/.test(bill.maybe || '') && bill.onlyRemainder === null,
+      'Not entered unfolds: the bill names the SIV it may be');
+    const left = await notEnteredRow('819000099');
+    assert(left && /₱7,315\.00/.test(left.text)
+      && /This is what is left of a bill after an offset, not a bill to enter\./.test(left.onlyRemainder || ''),
+      'what an offset left says so');
+    assert(left.maybe === null, 'and carries no suggestion, though its day and amount are the same');
     await driver.execute(() => document.querySelector('[data-testid="pk-check-not-entered"]')?.scrollIntoView({ block: 'start' }));
     await pause(800);
     await shot('13-not-entered-unfolded');

@@ -53,6 +53,9 @@ const NO_TOTAL = {
 /** Under a "Not entered" bill whose lines may include what an offset left. */
 export const NOT_ENTERED_MAYBE_REMAINDER = "One of these lines may be what an offset left of the bill. The Offsetting Summary wasn't read whole.";
 
+/** Under a "Not entered" Delivery No. that shows only what an offset left of a bill. */
+export const NOT_ENTERED_ONLY_REMAINDER = "This is what is left of a bill after an offset, not a bill to enter. The amount is what is left, not the bill's total.";
+
 /** The gap in words: "₱250.00 more than it should", "₱250.00 less than it should". */
 export function gapWords(gap) {
   if (!gap) return 'The same as it should';

@@ -38,6 +38,7 @@ export function doc(no, o) {
     delivery_no: o.dn ?? null,
     due_date: o.due ?? '2026-12-08',
     invoice_amount: o.amt,
+    first_seen_at: READ_AT,
     last_seen_reading_id: 1,
     last_seen_at: READ_AT,
   };

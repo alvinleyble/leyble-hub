@@ -3,8 +3,8 @@ import NavIcon from '../../../components/layout/NavIcon';
 import OfflineBanner from '../../../components/ui/OfflineBanner';
 import { fmtDay } from '../TruckloadDialogs.jsx';
 import {
-  NOT_ENTERED_MAYBE_REMAINDER, checkedWords, gapWords, outcomeDetails, outcomeLabel, outcomeTone, peso, plural,
-  readWhen, reasonWords,
+  NOT_ENTERED_MAYBE_REMAINDER, NOT_ENTERED_ONLY_REMAINDER, checkedWords, gapWords, outcomeDetails, outcomeLabel,
+  outcomeTone, peso, plural, readWhen, reasonWords,
 } from './checkWords.js';
 
 // The full list behind the bar on the PartnerKonnect screen: every bill on the statement
@@ -145,6 +145,9 @@ function NotEnteredRow({ bill }) {
         Doc. Date {fmtDay(bill.doc_date)} · Due {fmtDay(bill.due_date)}
         {bill.lines?.length > 1 ? ` · ${plural(bill.lines.length, 'line')}` : ''}
       </p>
+      {bill.only_remainder && (
+        <p className="mt-1 text-base text-slate-800" data-testid="pk-check-only-remainder">{NOT_ENTERED_ONLY_REMAINDER}</p>
+      )}
       {bill.maybe_remainder && (
         <p className="mt-1 text-base text-slate-800" data-testid="pk-check-maybe-remainder">{NOT_ENTERED_MAYBE_REMAINDER}</p>
       )}

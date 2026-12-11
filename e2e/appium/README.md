@@ -62,7 +62,7 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   out), sign in with one tap, then: a saved login the site turns down is forgotten and not
   submitted again, a changed header reads "Couldn't read the statement", Settings forgets a
   saved login, and the invented password is nowhere in the phone's log. The PartnerKonnect
-  check rides along: the first reading's bar says "Checked 0 of 4 bills"; then it enters
+  check rides along: the first reading's bar says "Checked 0 of 5 bills"; then it enters
   invented SIVs through the API (it creates a product only if none exists, and voids the
   SIVs a run before left) and checks the bar's counts and pesos, the full list with "Not
   entered" and "Others" unfolded, a differing bill's working and reason, and each SIV's

@@ -75,7 +75,7 @@ async function loadPartnerKonnectKept(runner) {
     runner.query(
       `SELECT document_no, to_char(doc_date, 'YYYY-MM-DD') AS doc_date, reference_no, assignment_no,
               delivery_no, to_char(due_date, 'YYYY-MM-DD') AS due_date, invoice_amount::text AS invoice_amount,
-              last_seen_reading_id, last_seen_at
+              first_seen_at, last_seen_reading_id, last_seen_at
          FROM partnerkonnect_documents`
     ),
     runner.query('SELECT adjustment_no, clearing_document_no, ara_remarks FROM partnerkonnect_offsetting_records'),
