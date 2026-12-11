@@ -6,8 +6,9 @@ import { formatReadTime } from './visit.js';
 
 // What was read off PartnerKonnect, plainly: the statement's lines (Doc. Date, Document
 // No., Assignment No., Due Date, Invoice Amount) and the Offsetting Summary's records.
-// It is there so the trial can be checked against the page. Comparing these lines with
-// the app's own SIVs is a later change.
+// It is there so a reading can be checked against the page. Nothing is compared here:
+// the PartnerKonnect check does that, and its full list (PartnerKonnectCheckList.jsx)
+// links to this view.
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 

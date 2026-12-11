@@ -204,7 +204,8 @@ const intOrNull = (v) => (Number.isInteger(v) ? v : null);
  *                                 goods_total, deposits_total, missing (money in centavos)
  * @param {object[]} o.documents   partnerkonnect_documents rows
  * @param {object[]} o.offsetting  partnerkonnect_offsetting_records rows
- * @param {object[]} o.readings    { id, read_at, outcome, document_count, offsetting_outcome }
+ * @param {object[]} o.readings    { id, read_at, outcome, document_count, offsetting_outcome,
+ *                                 statement_as_of }
  * @param {string}   o.today       'YYYY-MM-DD', a Manila day
  * @returns {object} { today, statement, counts, pesos, bills, sivs }
  */
