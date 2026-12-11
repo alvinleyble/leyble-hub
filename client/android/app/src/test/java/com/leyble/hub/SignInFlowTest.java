@@ -30,6 +30,7 @@ public class SignInFlowTest {
         for (String url : notTheSignInPage) {
             SignInFlow f = new SignInFlow(PortalSite.real());
             f.arm();
+            f.onPageStarted();
             assertEquals(String.valueOf(url), SignInFlow.Action.DISARMED, f.onPageFinished(url, true));
             assertEquals(0, f.submits());
             assertEquals(SignInFlow.State.TYPING, f.state());
@@ -40,8 +41,23 @@ public class SignInFlowTest {
     }
 
     @Test
+    public void aPageAlreadyLoadingBeforeTheTapIsNeverFilled() {
+        flow.arm();
+        // What was on its way when the fingerprint was shown finishes now: not the tap's page.
+        assertEquals(SignInFlow.Action.NONE, flow.onPageFinished(LOGIN, true));
+        assertEquals(SignInFlow.Action.NONE, flow.onPageFinished(HOME, true));
+        assertEquals(0, flow.submits());
+        assertEquals(SignInFlow.State.ARMED, flow.state());
+        // The sign-in page the tap asked for: filled, once.
+        flow.onPageStarted();
+        assertEquals(SignInFlow.Action.FILL_AND_SUBMIT, flow.onPageFinished(LOGIN, true));
+        assertEquals(1, flow.submits());
+    }
+
+    @Test
     public void oneTapIsOneSubmit() {
         flow.arm();
+        flow.onPageStarted();
         assertEquals(SignInFlow.Action.FILL_AND_SUBMIT, flow.onPageFinished(LOGIN, true));
         assertEquals(1, flow.submits());
         // The sign-in page again (a no, or the same page re-drawn) is never filled again.
@@ -53,6 +69,7 @@ public class SignInFlowTest {
         assertEquals(1, flow.submits());
         // A second tap is a second submit, and only one.
         flow.arm();
+        flow.onPageStarted();
         assertEquals(SignInFlow.Action.FILL_AND_SUBMIT, flow.onPageFinished(LOGIN, true));
         assertEquals(SignInFlow.Action.SAVED_LOGIN_WORKED, flow.onPageFinished(STATEMENT, true));
         assertEquals(2, flow.submits());
@@ -61,6 +78,7 @@ public class SignInFlowTest {
     @Test
     public void aTurnedDownLoginIsFailedAndNeverSubmittedAgain() {
         flow.arm();
+        flow.onPageStarted();
         flow.onPageFinished(LOGIN, true);
         // The sign-in page came back and stayed: that is a no.
         assertEquals(SignInFlow.Action.WAIT_THEN_JUDGE, flow.onPageFinished(LOGIN, true));
@@ -76,6 +94,7 @@ public class SignInFlowTest {
         for (String url : new String[] { CHANGE_PASSWORD, EXPIRED, "https://example.com/error" }) {
             SignInFlow f = new SignInFlow(PortalSite.real());
             f.arm();
+            f.onPageStarted();
             f.onPageFinished(LOGIN, true);
             assertEquals(url, SignInFlow.Action.SAVED_LOGIN_FAILED, f.onPageFinished(url, true));
             assertEquals(SignInFlow.Action.NONE, f.onPageFinished(LOGIN, true));
@@ -86,6 +105,7 @@ public class SignInFlowTest {
     @Test
     public void aConnectionThatFailedAfterSubmitIsNotANo() {
         flow.arm();
+        flow.onPageStarted();
         assertEquals(SignInFlow.Action.FILL_AND_SUBMIT, flow.onPageFinished(LOGIN, true));
         assertEquals(SignInFlow.Action.SAVED_LOGIN_UNREACHED, flow.onLoadError());
         assertEquals(SignInFlow.State.TYPING, flow.state());
@@ -97,6 +117,7 @@ public class SignInFlowTest {
         // The same once the sign-in page had come back and a redirect was on its way.
         SignInFlow f = new SignInFlow(PortalSite.real());
         f.arm();
+        f.onPageStarted();
         f.onPageFinished(LOGIN, true);
         assertEquals(SignInFlow.Action.WAIT_THEN_JUDGE, f.onPageFinished(LOGIN, true));
         f.onNavigationStarted();
@@ -118,6 +139,7 @@ public class SignInFlowTest {
     @Test
     public void aRedirectStillLoadingWhenTheWaitIsOverIsNotJudged() {
         flow.arm();
+        flow.onPageStarted();
         flow.onPageFinished(LOGIN, true);
         assertEquals(SignInFlow.Action.WAIT_THEN_JUDGE, flow.onPageFinished(LOGIN, true));
         flow.onNavigationStarted(); // the page's script sends it on, on a slow connection
@@ -129,6 +151,7 @@ public class SignInFlowTest {
         // A redirect that lands on the sign-in page again is still a no once it stays.
         SignInFlow f = new SignInFlow(PortalSite.real());
         f.arm();
+        f.onPageStarted();
         f.onPageFinished(LOGIN, true);
         f.onPageFinished(LOGIN, true);
         f.onNavigationStarted();
@@ -169,6 +192,7 @@ public class SignInFlowTest {
     @Test
     public void theAppsOwnFillIsNotTakenForTyping() {
         flow.arm();
+        flow.onPageStarted();
         flow.onPageFinished(LOGIN, true);
         flow.onLoginPosted(); // the app's own Submit leaving the page
         assertFalse(flow.typedSubmitted());

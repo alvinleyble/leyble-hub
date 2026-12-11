@@ -4,7 +4,8 @@ package com.leyble.hub;
  * The PartnerKonnect sign-in, as a small state machine with no Android in it, so its
  * safeguards are unit-tested on the JVM (SignInFlowTest):
  *
- *   - a saved login is filled only on exactly the sign-in page, on the allowed address;
+ *   - a saved login is filled only on exactly the sign-in page, on the allowed address,
+ *     loaded after the tap (never a page that was already loading before it);
  *   - one tap is one Submit, never more;
  *   - after that Submit, any page PartnerKonnect serves that is not signed in means the
  *     saved login did not work: it is deleted and never submitted again by itself;
@@ -21,8 +22,10 @@ public final class SignInFlow {
     public enum State {
         /** The person types on PartnerKonnect's own page (or is already signed in). */
         TYPING,
-        /** A saved login was unlocked: the next sign-in page to load gets it, once. */
+        /** A saved login was unlocked and the sign-in page asked for; nothing has started loading since. */
         ARMED,
+        /** The tap's page started loading: if it is the sign-in page, it gets the login, once. */
+        LOADING,
         /** The saved login was filled and Submit pressed once: waiting for the answer. */
         SUBMITTED,
     }
@@ -88,12 +91,19 @@ public final class SignInFlow {
 
     public boolean typedSubmitted() { return typedSubmitted; }
 
+    /** A page started loading in the screen. */
+    public void onPageStarted() {
+        if (state == State.ARMED) state = State.LOADING;
+    }
+
     /** A page finished loading in the screen. */
     public Action onPageFinished(String url, boolean deviceSecure) {
         PortalSite.Kind kind = site.kindOf(url);
         judging = false;
         switch (state) {
             case ARMED:
+                return Action.NONE;
+            case LOADING:
                 if (site.isExactLoginPage(url)) {
                     state = State.SUBMITTED;
                     submits++;

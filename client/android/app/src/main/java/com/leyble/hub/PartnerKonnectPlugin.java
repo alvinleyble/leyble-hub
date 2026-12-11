@@ -443,41 +443,19 @@ public class PartnerKonnectPlugin extends Plugin {
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, false);
     }
 
-    /**
-     * A WebView's client that knows which address its page was loaded from, and whether
-     * that load failed. A certificate error on an image or script in the page is not the
-     * page failing, and the error page Android draws for a failed load is not a page of
-     * the site.
-     */
+    /** A WebView's client that follows which page it is loading (PageLoad). */
     private abstract static class PageClient extends WebViewClient {
-        private volatile String pageUrl;
-        private volatile boolean failed;
+        final PageLoad pageLoad = new PageLoad();
 
         /** A request; when it is for the page itself, a new page is on its way. */
         void notePage(WebResourceRequest request) {
-            if (!request.isForMainFrame()) return;
-            pageUrl = withoutRef(request.getUrl().toString());
-            failed = false;
-        }
-
-        void markFailed() { failed = true; }
-
-        boolean isFailed() { return failed; }
-
-        boolean isForPage(SslError error) {
-            String url = error.getUrl();
-            return url != null && withoutRef(url).equals(pageUrl);
+            if (request.isForMainFrame()) pageLoad.requested(request.getUrl().toString());
         }
 
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             notePage(request);
             return null;
-        }
-
-        private static String withoutRef(String url) {
-            int hash = url.indexOf('#');
-            return hash < 0 ? url : url.substring(0, hash);
         }
     }
 
@@ -508,13 +486,14 @@ public class PartnerKonnectPlugin extends Plugin {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             cancelJudge();
+            flow.onPageStarted();
             // A sign-in page loading again while the person had typed into it: a submit.
             if (site.isExactLoginPage(url) && seenUser != null && seenPass != null) onLoginPosted();
         }
 
         @Override
         public void onPageFinished(WebView view, String url) {
-            if (view != portal || url == null || !site.isAllowed(url) || isFailed()) return;
+            if (view != portal || url == null || !site.isAllowed(url) || pageLoad.hasFailed()) return;
             PortalSite.Kind kind = site.kindOf(url);
             if (kind != PortalSite.Kind.LOGIN) { seenUser = null; seenPass = null; }
             JSObject page = new JSObject();
@@ -527,7 +506,7 @@ public class PartnerKonnectPlugin extends Plugin {
         public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
             // Never bypassed.
             handler.cancel();
-            if (isForPage(error)) loadFailed("tls");
+            if (pageLoad.isPage(error.getUrl())) loadFailed("tls");
         }
 
         @Override
@@ -542,7 +521,7 @@ public class PartnerKonnectPlugin extends Plugin {
 
         /** The page did not load: during a tap, the tap ends; otherwise, say so. */
         private void loadFailed(String kind) {
-            markFailed();
+            pageLoad.failed();
             SignInFlow.Action action = flow.onLoadError();
             if (action == SignInFlow.Action.NONE) loadError(kind);
             else act(action, null);
@@ -591,7 +570,7 @@ public class PartnerKonnectPlugin extends Plugin {
         @Override
         public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
             handler.cancel();
-            if (isForPage(error)) finishReader(null, "tls");
+            if (pageLoad.isPage(error.getUrl())) finishReader(null, "tls");
         }
 
         @Override
