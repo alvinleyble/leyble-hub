@@ -306,8 +306,9 @@ The PartnerKonnect screen only ever opens `https://partnerkonnect.ccbp.com.ph` (
 and 443). A **debug** build can be given one test address instead, read from the
 environment when Gradle builds it; a release build never has one.
 
-1. Start the made-up site: `npm run partnerkonnect-site` (sign-in page on `:18007`, the
-   signed-in pages on `:18443`; every login, customer and amount on it is invented).
+1. Start the made-up site: `npm run partnerkonnect-site` (sign-in page and the portal home
+   a sign-in lands on at `:18007`, the statement's pages on `:18443`; every login, customer and
+   amount on it is invented).
 2. Build the debug APK against your throwaway backend as above, with the site's address:
 
    ```bash

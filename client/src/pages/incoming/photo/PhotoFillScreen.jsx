@@ -25,7 +25,7 @@ import {
   addPhotos, applyAnswers, confirmSession, finished, matchQuestions, newSession, pagesToDiscard,
   readWaiting, removePage, resumeSession, reviewState,
 } from './photoSession.js';
-import { pickPhotos, photoSrc, readerAvailable, removePhoto, screenTurn, takePhoto } from './textReader.js';
+import { isSmallPhoto, pickPhotos, photoSrc, readerAvailable, removePhoto, screenTurn, takePhoto } from './textReader.js';
 import { ManifestReviewCard, SivReviewCard } from './ReviewPaperCard.jsx';
 import PhotoViewer from './PhotoViewer.jsx';
 
@@ -41,7 +41,6 @@ const INPUT = `w-full h-12 px-3 border border-slate-300 rounded-lg text-base tex
                focus:outline-none focus:ring-2 focus:ring-blue-600`;
 
 const REFUSAL = {
-  small: 'Too small to read. Take it again, closer, so the paper fills the photo.',
   'not-paper': 'This is not an SIV or a load manifest. Take it again, straight on, with the whole page in the photo.',
   failed: 'This photo could not be read. Take it again.',
 };
@@ -195,8 +194,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const pages = session.pages;
   const readingNow = pages.find((p) => p.state === 'reading');
   const toRead = pages.filter((p) => p.state === 'waiting' || p.state === 'reading');
-  const readable = pages.filter((p) => p.state !== 'refused' || p.refusal !== 'small');
-  const readingIndex = readingNow ? readable.indexOf(readingNow) + 1 : 0;
+  const readingIndex = readingNow ? pages.indexOf(readingNow) + 1 : 0;
   const view = state.view;
   const hasPapers = view.length > 0;
   // The truckload by its number, or — before it has one — by the day the truck came.
@@ -358,6 +356,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     setViewer({ items, start: 0 });
   };
 
+  const smallPhotoOf = (paper) => paper.pageIds.some((id) => isSmallPhoto(pages.find((p) => p.id === id)?.photo));
+
   const actionsFor = (v) => {
     const p = v.paper;
     const loadMark = v.marks.find((m) => m.type === 'load-no');
@@ -384,12 +384,12 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const card = (shown) => { const v = shown.leftOut ? { ...shown, marks: shown.marks.filter((m) => m.type === 'duplicate') } : shown; return (v.paper.kind === 'siv' ? (
     <SivReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
                    productById={productById} onAnswer={() => askMatches(false)} onChangeMatch={changeMatch}
-                   onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)}
+                   onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)} smallPhoto={smallPhotoOf(v.paper)}
                    sizes={sizes} onSizes={setSizes} truckDay={dayOf(state.row?.received_at) || session?.day} />
   ) : (
     <ManifestReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
                         productNameFor={(a) => { const m = matchFor(matches, a); return m?.product_name ? `${m.sku ? `${m.sku} · ` : ''}${m.product_name}` : null; }}
-                        onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)} />
+                        onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)} smallPhoto={smallPhotoOf(v.paper)} />
   )); };
 
   const isApart = (v) => v.marks.some((m) => m.type === 'load-no' && !m.accepted) || (v.paper.target && v.paper.target !== 'this' && v.paper.target !== 'skip');
@@ -447,11 +447,11 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                   {toRead.length > 0 && (
                     <div className="mb-4 p-3 rounded-lg border border-blue-300 bg-blue-50" role="status" data-testid="photofill-progress">
                       <p className="text-base font-semibold text-blue-950">
-                        Reading photo {readingIndex || readable.length - toRead.length + 1} of {readable.length}…
+                        Reading photo {readingIndex || pages.length - toRead.length + 1} of {pages.length}…
                       </p>
                       <div className="mt-2 h-3 rounded-full bg-blue-100 overflow-hidden" aria-hidden="true">
                         <div className="h-full bg-blue-700 transition-all"
-                             style={{ width: `${Math.round(((readable.length - toRead.length) / Math.max(1, readable.length)) * 100)}%` }} />
+                             style={{ width: `${Math.round(((pages.length - toRead.length) / Math.max(1, pages.length)) * 100)}%` }} />
                       </div>
                       <p className="mt-2 text-sm text-blue-950">Each photo takes a few seconds. You can keep taking photos meanwhile.</p>
                     </div>

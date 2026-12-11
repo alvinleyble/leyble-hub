@@ -42,7 +42,7 @@ const OFFSETTING_FAILURES = {
   tls: 'PartnerKonnect could not be opened safely',
 };
 
-const SIGNED_IN_KINDS = new Set(['statement', 'offsetting', 'signed_in']);
+const SIGNED_IN_KINDS = new Set(['portal_home', 'statement', 'offsetting', 'signed_in']);
 
 function useSlotBounds(slotRef, active) {
   const last = useRef('');

@@ -87,6 +87,16 @@ public class PartnerKonnectPlugin extends Plugin {
         + "if(t==='text'||t==='email'||t==='tel')u=ins[i];}"
         + "return JSON.stringify({u:u?String(u.value):'',p:String(p.value)});})()";
 
+    // The address of the portal home's way into the statement's part of the site (its
+    // "View Invoices & Make Payments" link): read only, never clicked. The native side
+    // loads it only if it is exactly /arssc_new/Default.aspx on the allowed address.
+    private static final String ENTRY_SCRIPT =
+        "(function(){var a=document.querySelectorAll('a[href]'),f=null;"
+        + "for(var i=0;i<a.length;i++){var h=String(a[i].href||'');var q=h.indexOf('?');"
+        + "var b=(q<0?h:h.slice(0,q)).toLowerCase();"
+        + "if(b.slice(-'/arssc_new/default.aspx'.length)==='/arssc_new/default.aspx'){if(f!==null&&f!==h)return null;f=h;}}"
+        + "return f;})()";
+
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private PortalSite site;
@@ -102,6 +112,9 @@ public class PartnerKonnectPlugin extends Plugin {
 
     private String userId;
     private boolean shown = true;
+    // On the way to the statement through the portal home's link: the next signed-in
+    // page of /arssc_new/ goes on to the statement.
+    private boolean toStatement;
     private double[] bounds;
 
     // In memory only, and only as long as needed.
@@ -299,7 +312,7 @@ public class PartnerKonnectPlugin extends Plugin {
     @PluginMethod
     public void openStatement(PluginCall call) {
         ui.post(() -> {
-            if (portal != null) portal.loadUrl(site.statementUrl());
+            goToStatement();
             call.resolve();
         });
     }
@@ -499,6 +512,13 @@ public class PartnerKonnectPlugin extends Plugin {
             JSObject page = new JSObject();
             page.put("kind", kind.name().toLowerCase());
             notifyListeners("page", page);
+            if (toStatement) {
+                toStatement = false;
+                // Through the portal home's link and into /arssc_new/: now the statement.
+                if (kind == PortalSite.Kind.SIGNED_IN || kind == PortalSite.Kind.OFFSETTING) {
+                    portal.loadUrl(site.statementUrl());
+                }
+            }
             act(flow.onPageFinished(url, vault.isDeviceSecure()), kind);
         }
 
@@ -603,7 +623,7 @@ public class PartnerKonnectPlugin extends Plugin {
             case SAVED_LOGIN_WORKED:
                 wipeFill();
                 signInEvent("saved-worked", null);
-                if (kind != PortalSite.Kind.STATEMENT && portal != null) portal.loadUrl(site.statementUrl());
+                if (kind != PortalSite.Kind.STATEMENT) goToStatement();
                 break;
             case WAIT_THEN_JUDGE:
                 cancelJudge();
@@ -659,12 +679,14 @@ public class PartnerKonnectPlugin extends Plugin {
             return;
         }
         // Checked again inside the page: exactly the sign-in page on the allowed origin.
-        String script = "(function(o,u,p){if(location.origin!==o||location.pathname.toLowerCase()!=='/login.aspx')return 'wrong-page';"
+        String script = "(function(o,u,p){var lp=location.pathname.toLowerCase();"
+            + "if(location.origin!==o||(lp!=='/login.aspx'&&lp!=='/login'))return 'wrong-page';"
             + "var pw=document.querySelector('input[type=password]');if(!pw)return 'no-form';"
             + "var f=pw.form||document,ins=f.querySelectorAll('input'),uf=null,b=null;"
             + "for(var i=0;i<ins.length;i++){if(ins[i]===pw)break;var t=String(ins[i].type||'text').toLowerCase();"
             + "if(t==='text'||t==='email'||t==='tel')uf=ins[i];}"
-            + "var bs=f.querySelectorAll('input[type=submit],button[type=submit],button:not([type])');"
+            // The real sign-in page's Submit is an image button (input type=image).
+            + "var bs=f.querySelectorAll('input[type=submit],input[type=image],button[type=submit],button:not([type])');"
             + "for(var j=0;j<bs.length;j++){var v=String(bs[j].value||bs[j].textContent||'').trim().toLowerCase();if(v==='submit'){b=bs[j];break;}}"
             + "if(!b&&bs.length===1)b=bs[0];if(!uf||!b)return 'no-form';"
             + "uf.value=u;pw.value=p;b.click();return 'submitted';})("
@@ -676,6 +698,43 @@ public class PartnerKonnectPlugin extends Plugin {
                 signInEvent("not-used", null);
             }
         });
+    }
+
+    /**
+     * Open the statement. From the portal home (where a sign-in lands) the statement's
+     * part of the site opens only through the home's own link, so its address is read off
+     * the page and loaded, and the statement after it; anywhere else, the statement's
+     * address straight away.
+     */
+    private void goToStatement() {
+        if (portal == null) return;
+        PortalSite.Kind kind = site.kindOf(portal.getUrl());
+        if (kind == PortalSite.Kind.STATEMENT) return;
+        if (kind != PortalSite.Kind.PORTAL_HOME) {
+            toStatement = false;
+            portal.loadUrl(site.statementUrl());
+            return;
+        }
+        portal.evaluateJavascript(ENTRY_SCRIPT, value -> {
+            if (portal == null || site.kindOf(portal.getUrl()) != PortalSite.Kind.PORTAL_HOME) return;
+            String href = decodeString(value);
+            if (href != null && site.isAppEntry(href)) {
+                toStatement = true;
+                portal.loadUrl(href);
+            } else {
+                toStatement = false;
+                portal.loadUrl(site.statementUrl());
+            }
+        });
+    }
+
+    private static String decodeString(String value) {
+        try {
+            Object o = value == null ? null : new JSONTokener(value).nextValue();
+            return o instanceof String && ((String) o).length() <= 2000 ? (String) o : null;
+        } catch (JSONException e) {
+            return null;
+        }
     }
 
     /** The sign-in page was submitted: what the person typed is kept until it is judged. */
@@ -848,6 +907,7 @@ public class PartnerKonnectPlugin extends Plugin {
      */
     private void teardown() {
         ui.removeCallbacks(capture);
+        toStatement = false;
         cancelJudge();
         wipeFill();
         wipeTyped();

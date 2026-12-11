@@ -23,7 +23,7 @@ const pendingKey = (requestKey) => `${PK_PENDING_PREFIX}${requestKey}`;
  * The body POST /partnerkonnect/readings takes, from what was read.
  *
  * @param {object} o
- * @param {object} o.statement   parseStatement's answer ({ ok, asOf, rows } or { ok: false, reason })
+ * @param {object} o.statement   parseStatement's answer ({ ok, asOf, rows, totalRecords } or { ok: false, reason })
  * @param {object|null} o.offsetting  parseOffsetting's answer, or null when not read this time
  * @param {Date} [o.readAt]
  * @param {string|null} [o.deviceKey]
@@ -37,6 +37,7 @@ export function buildReading({ statement, offsetting = null, readAt = new Date()
   if (statement?.ok) {
     reading.outcome = 'read';
     reading.statement_as_of = statement.asOf;
+    reading.total_records = statement.totalRecords ?? null;
     reading.rows = statement.rows;
   } else {
     reading.outcome = 'failed';

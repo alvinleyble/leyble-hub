@@ -18,7 +18,7 @@ import {
   addPhotos, applyAnswers, confirmSession, finished, matchQuestions, newSession, pagesToDiscard, placePage,
   readWaiting, rebuild, resumeSession, reviewState,
 } from '../src/pages/incoming/photo/photoSession.js';
-import { MIN_LONG_SIDE, tooSmall } from '../src/pages/incoming/photo/textReader.js';
+import { SMALL_LONG_SIDE, isSmallPhoto } from '../src/pages/incoming/photo/textReader.js';
 import { formToPayload } from '../src/pages/incoming/sivForm.js';
 
 const c = (s) => Math.round(Number(s) * 100);
@@ -62,12 +62,29 @@ test('a page is told apart: SIV, load manifest, or neither', () => {
   assert.equal(placePage(paperRead(notAPaper())).refusal, 'not-paper');
 });
 
-test('a photo under 2,000 px on its long side is refused at once', () => {
-  assert.equal(MIN_LONG_SIDE, 2000);
-  assert.equal(tooSmall({ w: 1200, h: 1600 }), true);
-  assert.equal(tooSmall({ w: 1500, h: 2000 }), false);
-  const s = addPhotos(newSession(), [{ id: 'a', path: '/a', w: 900, h: 1200 }, { id: 'b', path: '/b', w: 1800, h: 2600 }], 'pick');
-  assert.deepEqual(s.pages.map((p) => [p.state, p.refusal]), [['refused', 'small'], ['waiting', null]]);
+test('every photo is read whatever its size; one under 1,200 px on its long side is marked small', () => {
+  assert.equal(SMALL_LONG_SIDE, 1200);
+  assert.equal(isSmallPhoto({ w: 1080, h: 1388 }), false, 'a photo a chat app shrank to 1,080 wide');
+  assert.equal(isSmallPhoto({ w: 1388, h: 1080 }), false, 'the same photo sideways');
+  assert.equal(isSmallPhoto({ w: 900, h: 1199 }), true);
+  assert.equal(isSmallPhoto({ w: 620, h: 845 }), true);
+  assert.equal(isSmallPhoto({ w: 900, h: 1200 }), false, 'the line itself is not small');
+  assert.equal(isSmallPhoto({}), false, 'a photo with no size given is not called small');
+  const s = addPhotos(newSession(), [
+    { id: 'a', path: '/a', w: 620, h: 845 },
+    { id: 'b', path: '/b', w: 1080, h: 1388 },
+    { id: 'c', path: '/c', w: 2296, h: 4080 },
+  ], 'pick');
+  assert.deepEqual(s.pages.map((p) => [p.state, p.refusal]), [['waiting', null], ['waiting', null], ['waiting', null]]);
+});
+
+test('a saved session holding a page refused for its size reads it again', () => {
+  const s = addPhotos(newSession(), [{ id: 'a', path: '/a', w: 1080, h: 1388 }, { id: 'b', path: '/b', w: 3000, h: 4000 }], 'pick');
+  const held = { ...s, pages: [
+    { ...s.pages[0], state: 'refused', refusal: 'small' },
+    { ...s.pages[1], state: 'refused', refusal: 'not-paper' },
+  ] };
+  assert.deepEqual(resumeSession(held).pages.map((p) => [p.state, p.refusal]), [['waiting', null], ['refused', 'not-paper']]);
 });
 
 // ── Placing an SIV ──────────────────────────────────────────────────────────

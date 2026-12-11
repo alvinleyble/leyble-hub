@@ -9,7 +9,7 @@
 // database. Writes, at 1800 × 2600 px (2600 × 1800 sideways):
 //   clean/   a whole truck: the load manifest, SIV A over two pages (page 1 photographed
 //            sideways), SIV B, and SIV B photographed a second time
-//   refuse/  a photo too small to read (900 × 1300) and a page that is no paper
+//   refuse/  a page that is no paper (no photo is refused for its size)
 //   marks/   awkward papers for the review's marks: a number spoiled by a pen mark,
 //            a Total that does not add up, an SIV of another truck, page 2 of a
 //            two-page SIV on its own
@@ -40,7 +40,6 @@ const files = [
   await jpeg('clean/3-siv-b.jpg', b),
   await jpeg('clean/4-siv-a-page1-sideways.jpg', a1, { turn: 90 }),
   await jpeg('clean/5-siv-b-again.jpg', b),
-  await jpeg('refuse/1-too-small.jpg', b, { scale: 0.5 }),
   await jpeg('refuse/2-not-a-paper.jpg', notAPaper()),
   await jpeg('marks/1-siv-b-pen-mark.jpg', b, { penOver: ['cases:900104'] }),
   await jpeg('marks/2-siv-total-differs.jpg', sivPages({ ...truck.sivB, delivery_no: truck.sivB.delivery_no.replace(/02$/, '03'), printed: { total: 999999 } })[0]),

@@ -2,7 +2,7 @@
 // truckload by photo, take one photo with the device camera (the emulator's made-up scene
 // must come back as a photo and be refused), pick the synthetic papers of one truck in
 // the system photo picker in any order (one page sideways, one SIV photographed twice, a
-// photo too small, a page that is no paper), answer the match question, Confirm, and
+// page that is no paper), answer the match question, Confirm, and
 // check that stock went up by the SIVs' cases and the truckload is Complete. Then reopen
 // the truckload and open one of its photos full screen.
 //
@@ -132,7 +132,8 @@ async function run() {
     await driver.saveScreenshot(`${shots}/photofill-start.png`);
 
     // The camera: whatever the device's camera app returns comes back as a photo. The
-    // emulator's made-up scene is no paper and smaller than 2,000 px, so it is refused.
+    // emulator's made-up scene is read like any photo, whatever its size, and refused as
+    // no paper.
     await clickTestId(driver, 'photofill-take');
     await driver.switchContext('NATIVE_APP');
     const shutter = await driver.$('id=com.android.camera2:id/shutter_button');
@@ -143,7 +144,7 @@ async function run() {
     await done.click();
     await switchToWebview(driver);
     let pages = await waitReadingDone(driver, 1, 'camera');
-    assert(pages[0].state === 'refused' && ['small', 'not-paper'].includes(pages[0].refusal),
+    assert(pages[0].state === 'refused' && pages[0].refusal === 'not-paper',
       `the camera's photo came back and was refused with a request to take it again (${pages[0].refusal}: "${pages[0].caption}")`);
     await driver.saveScreenshot(`${shots}/photofill-camera-refused.png`);
     await clickTestId(driver, 'photofill-page-remove');
@@ -160,12 +161,12 @@ async function run() {
     });
     assert(pages.every((p) => p.state === 'read'), `all four pages were read (${pages.map((p) => p.caption).join(' | ')})`);
 
-    // SIV B again, a photo too small, and a page that is no paper.
-    onlyThesePhotos([file('clean/5-siv-b-again.jpg'), file('refuse/1-too-small.jpg'), file('refuse/2-not-a-paper.jpg')]);
-    await pickAll(driver, 3);
-    pages = await waitReadingDone(driver, 7, 'second pick');
+    // SIV B again, and a page that is no paper.
+    onlyThesePhotos([file('clean/5-siv-b-again.jpg'), file('refuse/2-not-a-paper.jpg')]);
+    await pickAll(driver, 2);
+    pages = await waitReadingDone(driver, 6, 'second pick');
     const refusals = pages.filter((p) => p.state === 'refused').map((p) => p.refusal).sort();
-    assert(JSON.stringify(refusals) === JSON.stringify(['not-paper', 'small']), `the small photo and the page that is no paper were refused (${refusals.join(', ')})`);
+    assert(JSON.stringify(refusals) === JSON.stringify(['not-paper']), `the page that is no paper was refused, and nothing for its size (${refusals.join(', ')})`);
     const repeats = await driver.$('[data-testid="photofill-repeats"]');
     assert(await repeats.isDisplayed(), `the person is told SIV B was photographed twice: "${(await repeats.getText()).trim()}"`);
     await driver.execute(() => document.querySelector('[data-testid="photofill-page"][data-state="refused"]')?.scrollIntoView({ block: 'center' }));
