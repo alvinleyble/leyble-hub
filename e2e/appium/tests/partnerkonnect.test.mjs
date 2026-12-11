@@ -181,6 +181,9 @@ async function run() {
     await waitForTestId(driver, 'pk-read-view');
     await pause(1000);
     await shot('07-what-was-read');
+    await driver.execute(() => document.querySelector('[data-testid="pk-read-offset"]')?.scrollIntoView({ block: 'center' }));
+    await pause(800);
+    await shot('07b-offsetting-records-read');
     await clickTestId(driver, 'pk-read-back');
 
     // ── Close: signed out ─────────────────────────────────────────────────────
@@ -240,6 +243,8 @@ async function run() {
     await closeScreen(driver);
     await navigateTo(driver, 'settings');
     await waitText(driver, 'settings-pk-forget', /Forget the saved PartnerKonnect login/);
+    await driver.execute(() => document.querySelector('[data-testid="settings-pk-forget"]')?.scrollIntoView({ block: 'center' }));
+    await pause(800);
     await shot('10-settings-forget');
     await clickTestId(driver, 'settings-pk-forget');
     await driver.waitUntil(async () => (await textOf(driver, 'settings-pk-forget')) === null, { timeout: 10000 });
