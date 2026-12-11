@@ -80,7 +80,8 @@ async function loadPartnerKonnectKept(runner) {
     ),
     runner.query('SELECT adjustment_no, clearing_document_no, ara_remarks FROM partnerkonnect_offsetting_records'),
     runner.query(
-      `SELECT id, read_at, outcome, document_count, to_char(statement_as_of, 'YYYY-MM-DD') AS statement_as_of
+      `SELECT id, read_at, outcome, document_count, offsetting_outcome,
+              to_char(statement_as_of, 'YYYY-MM-DD') AS statement_as_of
          FROM partnerkonnect_readings WHERE outcome = 'read'`
     ),
   ]);

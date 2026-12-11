@@ -10,7 +10,7 @@ import { api } from '../src/api/client.js';
 import { ToastProvider } from '../src/components/ui/Toast.jsx';
 import { __resetMemoryBackend } from '../src/offline/nativeStore.js';
 import {
-  CHECK, CHECK_NOTHING_ENTERED, DOCUMENTS, SIVS, checkOf, doc, siv, sivOutcomesOf,
+  CHECK, CHECK_NOTHING_ENTERED, DOCUMENTS, READINGS, SIVS, checkOf, doc, siv, sivOutcomesOf,
 } from './fixtures/partnerKonnectCheck.mjs';
 
 const require = createRequire(import.meta.url);
@@ -260,6 +260,66 @@ test('a bill PartnerKonnect shows with no total to compare is listed under "Can\
   r.unmount();
 });
 
+// Bill lines no offsetting record names, on a statement read with only the first page
+// of the Offsetting Summary: one may be what an offset left.
+const MAYBE_REMAINDER_INPUTS = {
+  readings: [{ ...READINGS[0], offsetting_outcome: 'first_page' }],
+  sivs: [
+    siv(21, { dn: '819000410', amount: 2000000 }), // its ₱20,000.00 bill and a second bill line
+    siv(22, { dn: '819000420', amount: 2000000 }), // one line, asking less
+    siv(23, { dn: '819000430', amount: 1456000 }), // one line, the same amount
+  ],
+  documents: [
+    doc('5900000410', { dn: '819000410', amt: '20000.00' }),
+    doc('5900000411', { dn: '819000410', date: '2026-12-09', due: '2026-12-16', amt: '4500.00' }),
+    doc('5900000420', { dn: '819000420', date: '2026-12-09', amt: '4500.00' }),
+    doc('5900000430', { dn: '819000430', amt: '14560.00' }),
+    doc('5900000440', { dn: '819000440', date: '2026-12-02', amt: '20000.00' }), // no SIV in the app
+    doc('5900000441', { dn: '819000440', date: '2026-12-09', amt: '4500.00' }),
+  ],
+};
+
+test('the Offsetting Summary not read whole: a bill that may hold what an offset left says so, with no difference stated', () => {
+  const r = render(React.createElement(PartnerKonnectCheckList, { check: checkOf(MAYBE_REMAINDER_INPUTS), onBack: () => {} }));
+  assert.equal($(r.container, 'pk-check-differs'), null, 'nothing is called a difference');
+  const bill = (dn) => $$($(r.container, 'pk-check-cant-compare'), 'pk-check-bill').find((b) => b.dataset.deliveryNo === dn);
+  assert.equal($(bill('819000410'), 'pk-check-detail').textContent,
+    "PartnerKonnect shows more than one bill line under this Delivery No. One may be what an offset left, and the Offsetting Summary wasn't read whole.");
+  assert.match(bill('819000410').textContent, /PartnerKonnect asks—/, 'no total is offered');
+  assert.equal($(bill('819000420'), 'pk-check-detail').textContent,
+    "This may be only what is left of the bill after an offset. The Offsetting Summary wasn't read whole.");
+  assert.match(bill('819000420').textContent, /PartnerKonnect asks—/);
+  r.click($(bill('819000410'), 'pk-check-bill-toggle'));
+  assert.match($(bill('819000410'), 'pk-check-lines').textContent, /5900000410.*₱20,000\.00.*5900000411.*₱4,500\.00/, 'both lines still show');
+
+  // One line asking the same is judged, and only it is in the pesos.
+  assert.deepEqual($$($(r.container, 'pk-check-matches'), 'pk-check-bill').map((b) => b.dataset.deliveryNo), ['819000430']);
+  assert.match(r.container.textContent, /Checked 1 of 4 bills: 1 matches/);
+  assert.match(r.container.textContent, /PartnerKonnect asks ₱14,560\.00/);
+
+  r.click($(r.container, 'pk-check-not-entered-toggle'));
+  const notEntered = $(r.container, 'pk-check-not-entered-row');
+  assert.match(notEntered.textContent, /819000440.*2 lines/);
+  assert.equal($(notEntered, 'pk-check-maybe-remainder').textContent,
+    "One of these lines may be what an offset left of the bill. The Offsetting Summary wasn't read whole.");
+  r.unmount();
+});
+
+test('the same lines with the Offsetting Summary read whole are bills: judged, and no such words', () => {
+  const r = render(React.createElement(PartnerKonnectCheckList, {
+    check: checkOf({ ...MAYBE_REMAINDER_INPUTS, readings: READINGS }), onBack: () => {},
+  }));
+  const differs = $$($(r.container, 'pk-check-differs'), 'pk-check-bill');
+  assert.deepEqual(differs.map((b) => b.dataset.deliveryNo).sort(), ['819000410', '819000420']);
+  const text = (dn) => differs.find((b) => b.dataset.deliveryNo === dn).textContent;
+  assert.match(text('819000410'), /PartnerKonnect asks ₱4,500\.00 more\./);
+  assert.match(text('819000420'), /PartnerKonnect asks ₱15,500\.00 less\./);
+  assert.equal($(r.container, 'pk-check-cant-compare'), null);
+  r.click($(r.container, 'pk-check-not-entered-toggle'));
+  assert.equal($(r.container, 'pk-check-maybe-remainder'), null);
+  r.unmount();
+});
+
 // ── List by SIV ───────────────────────────────────────────────────────────────
 
 function sivRows(inputs) {
@@ -312,6 +372,22 @@ test('List by SIV: a bill with no total to compare reads "Can\'t compare yet" wi
   assert.match($(card('819000210'), 'siv-list-pk-when').textContent, /^Reading of Dec 11, \d{1,2}:41 [AP]M$/);
   assert.equal($(card('819000220'), 'siv-list-pk-outcome').textContent, "Can't compare yet");
   assert.match($(card('819000220'), 'siv-list-pk').textContent, /PartnerKonnect shows no line of its own for this bill\./);
+  r.unmount();
+});
+
+test('List by SIV: a bill held back for the Offsetting Summary reads "Can\'t compare yet" with the same words as the list', async () => {
+  api.get = async (path) => (path === '/incoming/sivs' ? sivRows(MAYBE_REMAINDER_INPUTS) : []);
+  const r = render(React.createElement(ToastProvider, null, React.createElement(SivListScreen, { truckloads: [], onClose: () => {} })));
+  await settle(60);
+  const card = (dn) => $$(r.container, 'siv-list-row').find((c) => c.dataset.deliveryNo === dn);
+  assert.equal($(card('819000410'), 'siv-list-pk-outcome').textContent, "Can't compare yet");
+  assert.match($(card('819000410'), 'siv-list-pk').textContent,
+    /PartnerKonnect shows more than one bill line under this Delivery No\. One may be what an offset left, and the Offsetting Summary wasn't read whole\./);
+  assert.doesNotMatch($(card('819000410'), 'siv-list-pk').textContent, /PartnerKonnect asks/, 'no total and no difference');
+  assert.equal($(card('819000420'), 'siv-list-pk-outcome').textContent, "Can't compare yet");
+  assert.match($(card('819000420'), 'siv-list-pk').textContent,
+    /This may be only what is left of the bill after an offset\. The Offsetting Summary wasn't read whole\./);
+  assert.equal($(card('819000430'), 'siv-list-pk-outcome').textContent, 'Matches');
   r.unmount();
 });
 

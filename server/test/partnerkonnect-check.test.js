@@ -44,10 +44,11 @@ function doc(o = {}) {
   };
 }
 
-// Two readings: the 3rd of December and the 10th (the latest), both with lines.
+// Two readings: the 3rd of December and the 10th (the latest), both with lines, and both
+// with the Offsetting Summary read whole.
 const READINGS = [
-  { id: 1, read_at: '2026-12-03T06:00:00.000Z', outcome: 'read', document_count: 4 },
-  { id: 2, read_at: '2026-12-10T06:41:00.000Z', outcome: 'read', document_count: 6 },
+  { id: 1, read_at: '2026-12-03T06:00:00.000Z', outcome: 'read', document_count: 4, offsetting_outcome: 'all' },
+  { id: 2, read_at: '2026-12-10T06:41:00.000Z', outcome: 'read', document_count: 6, offsetting_outcome: 'all' },
 ];
 const TODAY = '2026-12-11';
 
@@ -285,6 +286,175 @@ describe('an SIV with lines', () => {
       ],
     });
     assert.deepEqual(out.sivs.map((s) => s.outcome), ['matches', 'matches']);
+  });
+});
+
+// ── A bill line that may be what an offset left ───────────────────────────────
+
+describe('a bill line no record names, when the Offsetting Summary was not read whole', () => {
+  // How much of the Offsetting Summary the 3 Dec reading and the 10 Dec reading read.
+  const readings = (latest, first = 'all') => [
+    { ...READINGS[0], offsetting_outcome: first },
+    { ...READINGS[1], offsetting_outcome: latest },
+  ];
+  const NOT_WHOLE = ['first_page', 'not_read', 'failed'];
+
+  // A ₱20,000.00 bill seen on 3 Dec, then ₱4,500.00 under a new document on the latest statement.
+  const billThenSecondLine = [
+    doc({ no: '5900000601', dn: '819000601', amt: '20000.00', seen: 1 }),
+    doc({ no: '5900000691', dn: '819000601', date: '2026-12-09', due: '2026-12-16', amt: '4500.00', seen: 2 }),
+  ];
+  // Only ₱4,500.00 ever seen under the Delivery No. of a ₱20,000.00 SIV.
+  const onlyOneSmallerLine = [doc({ no: '5900000692', dn: '819000602', date: '2026-12-09', amt: '4500.00', seen: 2 })];
+
+  for (const summary of NOT_WHOLE) {
+    it(`the bill and a second bill line, summary ${summary}: "Can't compare yet", no difference stated`, () => {
+      const out = run({ sivs: [siv({ dn: '819000601', amount: 2000000 })], documents: billThenSecondLine, readings: readings(summary) });
+      const r = only(out);
+      assert.equal(r.outcome, 'cant_compare');
+      assert.equal(r.why, 'extra_line_maybe_remainder');
+      assert.equal(r.pk_total, undefined, 'no total is offered: the second line may be what an offset left');
+      assert.equal(r.gap, undefined);
+      assert.equal(r.pk_due_date, undefined, 'and no due date is compared');
+      assert.equal(r.lines.length, 2, 'both lines still show');
+      assert.equal(out.counts.differs, 0);
+      assert.equal(out.pesos, null);
+    });
+
+    it(`only one smaller line ever seen, summary ${summary}: "Can't compare yet", not "asks less"`, () => {
+      const out = run({ sivs: [siv({ dn: '819000602', amount: 2000000 })], documents: onlyOneSmallerLine, readings: readings(summary) });
+      const r = only(out);
+      assert.equal(r.outcome, 'cant_compare');
+      assert.equal(r.why, 'maybe_only_remainder');
+      assert.equal(r.pk_total, undefined);
+      assert.equal(r.gap, undefined);
+      assert.equal(out.counts.differs, 0);
+      assert.equal(out.pesos, null);
+    });
+  }
+
+  it('the bill and a second bill line, summary read whole: two bills, judged as before', () => {
+    const r = only(run({ sivs: [siv({ dn: '819000601', amount: 2000000 })], documents: billThenSecondLine }));
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.pk_total, 2450000);
+    assert.equal(r.gap, 450000, 'PartnerKonnect asks ₱4,500.00 more');
+  });
+
+  it('only one smaller line ever seen, summary read whole: judged as before', () => {
+    const r = only(run({ sivs: [siv({ dn: '819000602', amount: 2000000 })], documents: onlyOneSmallerLine }));
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.pk_total, 450000);
+    assert.equal(r.gap, -1550000, 'PartnerKonnect asks ₱15,500.00 less');
+  });
+
+  it('it is the reading that last saw each line that counts: an earlier bill line, summary not whole then', () => {
+    const r = only(run({
+      sivs: [siv({ dn: '819000601', amount: 2000000 })], documents: billThenSecondLine, readings: readings('all', 'first_page'),
+    }));
+    assert.equal(r.outcome, 'cant_compare');
+    assert.equal(r.why, 'extra_line_maybe_remainder');
+  });
+
+  it('one bill line that matches, or asks more, is judged as before', () => {
+    const same = only(run({
+      sivs: [siv({ dn: '819000604', amount: 2000000 })],
+      documents: [doc({ no: '5900000604', dn: '819000604', amt: '20000.00' })],
+      readings: readings('first_page'),
+    }));
+    assert.equal(same.outcome, 'matches');
+    const more = only(run({
+      sivs: [siv({ dn: '819000605', amount: 2000000 })],
+      documents: [doc({ no: '5900000605', dn: '819000605', amt: '20250.00' })],
+      readings: readings('first_page'),
+    }));
+    assert.equal(more.outcome, 'differs');
+    assert.equal(more.gap, 25000);
+  });
+
+  it('a kept record still names the remainder, whatever was read of the summary since', () => {
+    const record = [{ adjustment_no: 'ADJ0691', clearing_document_no: '1900000691', ara_remarks: '5900000691' }];
+    const r = only(run({
+      sivs: [siv({ dn: '819000601', amount: 2000000 })], documents: billThenSecondLine, offsetting: record,
+      readings: readings('failed', 'first_page'),
+    }));
+    assert.equal(r.outcome, 'matches', 'the original bill stands');
+    assert.equal(r.pk_total, 2000000);
+    const left = only(run({
+      sivs: [siv({ dn: '819000602', amount: 2000000 })], documents: onlyOneSmallerLine,
+      offsetting: [{ adjustment_no: 'ADJ0692', ara_remarks: '5900000692' }], readings: readings('not_read'),
+    }));
+    assert.equal(left.outcome, 'cant_compare');
+    assert.equal(left.why, 'only_remainder', 'known to be what an offset left, not guessed');
+  });
+
+  describe('a "Not entered" bill with more than one bill line', () => {
+    // Under 819000603: ₱20,000.00 on 2 Dec and ₱4,500.00 on 9 Dec. An SIV typed as
+    // 819000699 came on 2 Dec for ₱24,500.00, the two lines together.
+    const inputs = {
+      sivs: [siv({ dn: '819000699', truck: '2026-12-02', due: '2026-12-09', amount: 2450000 })],
+      documents: [
+        doc({ no: '5900000603', dn: '819000603', date: '2026-12-02', amt: '20000.00' }),
+        doc({ no: '5900000693', dn: '819000603', date: '2026-12-09', amt: '4500.00' }),
+      ],
+    };
+
+    it('summary not read whole: marked, still listed with its lines, and never offered as a Delivery No. typed wrong', () => {
+      const out = run({ ...inputs, readings: readings('first_page') });
+      assert.equal(out.bills.not_entered.length, 1);
+      const b = out.bills.not_entered[0];
+      assert.equal(b.maybe_remainder, true);
+      assert.equal(b.lines.length, 2);
+      assert.deepEqual(b.maybe, []);
+      assert.deepEqual(out.sivs[0].maybe, []);
+      assert.equal(out.counts.not_entered, 1);
+    });
+
+    it('summary read whole: two bills, and the suggestion is made as before', () => {
+      const out = run(inputs);
+      const b = out.bills.not_entered[0];
+      assert.equal(b.maybe_remainder, false);
+      assert.equal(b.total, 2450000);
+      assert.deepEqual(out.sivs[0].maybe, ['819000603']);
+    });
+
+    it('one bill line and its credit is not marked', () => {
+      const out = run({
+        documents: [
+          doc({ no: '5900000606', dn: '819000606', amt: '12000.00' }),
+          doc({ no: '1400000606', dn: '819000606', ref: '', date: '2026-12-05', amt: '-2000.00' }),
+        ],
+        readings: readings('first_page'),
+      });
+      assert.equal(out.bills.not_entered[0].maybe_remainder, false);
+      assert.equal(out.bills.not_entered[0].total, 1000000);
+    });
+  });
+
+  it('the bar: a held-back SIV is counted under "Can\'t compare yet" and left out of the pesos', () => {
+    const inputs = {
+      sivs: [
+        siv({ dn: '819000611', amount: 1000000 }), // matches
+        siv({ dn: '819000612', amount: 500000 }), // differs: asks ₱200.00 more
+        siv({ dn: '819000613', amount: 2000000 }), // its bill and a second bill line
+      ],
+      documents: [
+        doc({ no: '5900000611', dn: '819000611', amt: '10000.00' }),
+        doc({ no: '5900000612', dn: '819000612', amt: '5200.00' }),
+        doc({ no: '5900000613', dn: '819000613', amt: '20000.00', seen: 1 }),
+        doc({ no: '5900000614', dn: '819000613', date: '2026-12-09', amt: '4500.00' }),
+      ],
+    };
+    const held = run({ ...inputs, readings: readings('first_page') });
+    assert.deepEqual(held.counts, {
+      bills: 3, checked: 2, matches: 1, differs: 1, cant_compare: 1, not_entered: 0, others: 0, not_seen: 0,
+    });
+    assert.deepEqual(held.pesos, { pk_asks: 1520000, should_ask: 1500000, gap: 20000 });
+    assert.deepEqual(held.bills.cant_compare.map((b) => b.delivery_no), ['819000613']);
+
+    const whole = run(inputs);
+    assert.equal(whole.counts.checked, 3);
+    assert.equal(whole.counts.differs, 2);
+    assert.deepEqual(whole.pesos, { pk_asks: 1520000 + 2450000, should_ask: 1500000 + 2000000, gap: 20000 + 450000 });
   });
 });
 
@@ -647,9 +817,9 @@ describe('GET /partnerkonnect/check and each SIV\'s outcome on GET /incoming/siv
     assignment_no: assignment, due_date: o.due || '12/10/26', invoice_amount: amount,
     amount_paid: '.00', offsetting_amount: '.00', open_amount: amount,
   });
-  const saveReading = async (rows, readAt) => {
+  const saveReading = async (rows, readAt, offsetting) => {
     const { status, body } = await send('POST', '/partnerkonnect/readings', {
-      request_key: `pkc-${stamp}-${++seq}`, read_at: readAt, outcome: 'read', statement_as_of: '01/01/98', rows,
+      request_key: `pkc-${stamp}-${++seq}`, read_at: readAt, outcome: 'read', statement_as_of: '01/01/98', rows, offsetting,
     });
     assert.equal(status, 201, JSON.stringify(body));
     readingIds.push(body.reading.id);
@@ -699,6 +869,30 @@ describe('GET /partnerkonnect/check and each SIV\'s outcome on GET /incoming/siv
     assert.equal(row.pk_check.reading_at, '2098-01-01T06:41:00.000Z');
     assert.equal(row.pk_check.lines, undefined, 'List by SIV carries the outcome, not the lines');
     assert.equal(sivs.find((s) => s.id === same.id).pk_check.outcome, 'matches');
+  });
+
+  it('a line asking less is held back until a reading with the Offsetting Summary read whole sees it', async () => {
+    const less = await enterSiv(dn(5)); // should ask 21,816.16
+    const rows = [line(5, `0${dn(5)}`, '4,500.00')];
+    await saveReading(rows, '2098-01-02T06:41:00.000Z', { outcome: 'first_page', total_records: 40, records: [] });
+
+    let check = await (await call('/partnerkonnect/check')).json();
+    const held = check.bills.cant_compare.find((b) => b.siv_id === less.id);
+    assert.ok(held, 'listed under "Can\'t compare yet"');
+    assert.equal(held.why, 'maybe_only_remainder');
+    assert.equal(held.pk_total, undefined);
+    assert.equal(check.bills.differs.some((b) => b.siv_id === less.id), false);
+    let row = (await (await call('/incoming/sivs')).json()).find((s) => s.id === less.id);
+    assert.equal(row.pk_check.outcome, 'cant_compare');
+    assert.equal(row.pk_check.why, 'maybe_only_remainder');
+
+    await saveReading(rows, '2098-01-03T06:41:00.000Z', { outcome: 'all', total_records: 0, records: [] });
+    check = await (await call('/partnerkonnect/check')).json();
+    const judged = check.bills.differs.find((b) => b.siv_id === less.id);
+    assert.ok(judged, 'the summary read whole names no such line: it is a bill, and it differs');
+    assert.equal(judged.gap, 450000 - 2181616);
+    row = (await (await call('/incoming/sivs')).json()).find((s) => s.id === less.id);
+    assert.equal(row.pk_check.outcome, 'differs');
   });
 
   it('a few queries whatever the number of SIVs', async () => {

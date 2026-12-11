@@ -71,10 +71,14 @@ export const DOCUMENTS = [
   doc('1900000903', { asg: '0507000123', dn: '507000123', ref: '136903', date: '2026-12-05', amt: '-50000.00' }),
 ];
 
-export const READINGS = [{ id: 1, read_at: READ_AT, outcome: 'read', document_count: DOCUMENTS.length, statement_as_of: '2026-12-11' }];
+// One reading, with the Offsetting Summary read whole.
+export const READINGS = [{
+  id: 1, read_at: READ_AT, outcome: 'read', document_count: DOCUMENTS.length, statement_as_of: '2026-12-11',
+  offsetting_outcome: 'all',
+}];
 
-const work = ({ sivs = SIVS, documents = DOCUMENTS, offsetting = [] } = {}) => comparePartnerKonnect({
-  sivs, documents, offsetting, readings: READINGS, today: '2026-12-11',
+const work = ({ sivs = SIVS, documents = DOCUMENTS, offsetting = [], readings = READINGS } = {}) => comparePartnerKonnect({
+  sivs, documents, offsetting, readings, today: '2026-12-11',
 });
 
 /** GET /partnerkonnect/check's answer for these inputs: the bar and the list. */

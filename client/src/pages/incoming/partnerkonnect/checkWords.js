@@ -46,7 +46,12 @@ const NOT_CHECKED = {
 const NO_TOTAL = {
   only_remainder: 'PartnerKonnect shows only what is left of this bill after an offset.',
   no_own_line: 'PartnerKonnect shows no line of its own for this bill.',
+  extra_line_maybe_remainder: "PartnerKonnect shows more than one bill line under this Delivery No. One may be what an offset left, and the Offsetting Summary wasn't read whole.",
+  maybe_only_remainder: "This may be only what is left of the bill after an offset. The Offsetting Summary wasn't read whole.",
 };
+
+/** Under a "Not entered" bill whose lines may include what an offset left. */
+export const NOT_ENTERED_MAYBE_REMAINDER = "One of these lines may be what an offset left of the bill. The Offsetting Summary wasn't read whole.";
 
 /** The gap in words: "₱250.00 more than it should", "₱250.00 less than it should". */
 export function gapWords(gap) {

@@ -3,8 +3,9 @@
 // (migration 056). Worked out on every read and never stored, like the amount to pay.
 //
 // A pure function: the SIVs, the kept documents, the offsetting records, the readings'
-// times and today's date go in; everything the bar, the full list and List by SIV show
-// comes out. No database and no clock in here.
+// times and how much of the Offsetting Summary each read, and today's date go in;
+// everything the bar, the full list and List by SIV show comes out. No database and no
+// clock in here.
 //
 // ── Words ──────────────────────────────────────────────────────────────────────
 // An SIV's lines     every kept document whose Delivery No. is the SIV's, whenever it
@@ -14,8 +15,14 @@
 // A remainder line   a document an Offsetting Summary record's ARA Remarks names: the
 //                    new document an offset left the rest of a bill under. It is not a
 //                    new bill, so it is never added in; the original bill stands.
-// The SIV's own line its line with a positive Invoice Amount that is not a remainder line
-//                    (the earliest by Doc. Date). Its Due Date is PartnerKonnect's.
+// A bill line        a line with a positive Invoice Amount that is not a remainder line.
+// An offset-unknown line
+//                    a bill line no kept record names, last seen in a reading that did
+//                    not read the Offsetting Summary whole (its outcome is not `all`:
+//                    only the first page, not read, or failed). It may be a remainder
+//                    line the app could not learn of. Where the summary was read whole
+//                    and no record names the line, it is not one.
+// The SIV's own line its earliest bill line by Doc. Date. Its Due Date is PartnerKonnect's.
 // The statement as last read
 //                    the documents last seen in the latest reading whose outcome is
 //                    `read`.
@@ -29,9 +36,17 @@
 //               date the app's (by calendar day) where the app has one.
 // differs       one or both differ.
 // cant_compare  the app's amount is missing a figure (PartnerKonnect's total still
-//               shows), or PartnerKonnect's lines give no honest total: only what an
-//               offset left of the bill, or no line of its own (only a credit under
-//               it), was ever seen. `why` says which of the last two.
+//               shows), or PartnerKonnect's lines give no honest total, and `why` says
+//               which way:
+//                 only_remainder             only what an offset left of the bill was seen
+//                 no_own_line                no bill line (only a credit under it)
+//                 extra_line_maybe_remainder more than one bill line, one of them
+//                                            offset-unknown: one may be what an offset left
+//                 maybe_only_remainder       one bill line, offset-unknown, and
+//                                            PartnerKonnect asks less than the app: it
+//                                            may be only what an offset left
+//               A single offset-unknown bill line that matches, or asks more, is judged
+//               like any other.
 // not_seen      no line ever seen, and a reading that counts was made while the bill
 //               should have been on PartnerKonnect: from three business days after the
 //               truck came (Monday to Friday, Manila days, no holidays) to the due date.
@@ -42,7 +57,9 @@
 // an SIV with lines is always matches, differs or cant_compare.
 //
 // ── PartnerKonnect lines with no SIV ───────────────────────────────────────────
-// not_entered   a Delivery No. on the statement as last read that no live SIV has.
+// not_entered   a Delivery No. on the statement as last read that no live SIV has. With
+//               more than one bill line, one of them offset-unknown, it is marked
+//               `maybe_remainder` and is never offered as a Delivery No. typed wrong.
 // others        a line on the statement as last read with no Delivery No. (penalties,
 //               incentive credits), with PartnerKonnect's own label. Nothing compared.
 // The store's own payments stay out of both. On the statement a payment carries the
@@ -140,9 +157,9 @@ function lineFrom(doc, remainders) {
 const byDocDate = (a, b) => String(a.doc_date || '9999').localeCompare(String(b.doc_date || '9999'))
   || String(a.document_no).localeCompare(String(b.document_no));
 
-/** The bill's own line: positive, not a remainder, the earliest by Doc. Date. */
-function ownLine(lines) {
-  return lines.filter((l) => !l.remainder && l.amount !== null && l.amount > 0).sort(byDocDate)[0] || null;
+/** The lines with a positive Invoice Amount that are not remainder lines, earliest first. */
+function billLines(lines) {
+  return lines.filter((l) => !l.remainder && l.amount !== null && l.amount > 0).sort(byDocDate);
 }
 
 const sum = (lines) => lines.reduce((s, l) => s + (l.amount || 0), 0);
@@ -174,7 +191,7 @@ const intOrNull = (v) => (Number.isInteger(v) ? v : null);
  *                                 goods_total, deposits_total, missing (money in centavos)
  * @param {object[]} o.documents   partnerkonnect_documents rows
  * @param {object[]} o.offsetting  partnerkonnect_offsetting_records rows
- * @param {object[]} o.readings    { id, read_at, outcome, document_count }
+ * @param {object[]} o.readings    { id, read_at, outcome, document_count, offsetting_outcome }
  * @param {string}   o.today       'YYYY-MM-DD', a Manila day
  * @returns {object} { today, statement, counts, pesos, bills, sivs }
  */
@@ -189,6 +206,8 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
   const counting = read
     .filter((r) => Number(r.document_count) > 0)
     .map((r) => ({ id: r.id, at: timeOf(r.read_at), day: manilaDay(r.read_at) }));
+  const summaryReadWhole = new Set(read.filter((r) => r.offsetting_outcome === 'all').map((r) => r.id));
+  const offsetUnknown = (line) => !summaryReadWhole.has(line.last_seen_reading_id);
 
   // ── Documents, by Delivery No. ───────────────────────────────────────────────
   const docKeys = new Set((documents || []).map((d) => paperNumberKey(d?.document_no)).filter(Boolean));
@@ -250,10 +269,18 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
       const readingAt = latestTime(lines.map((l) => l.last_seen_at));
       const counted = lines.filter((l) => !l.remainder);
       if (!counted.length) return { ...base, outcome: 'cant_compare', why: 'only_remainder', reading_at: readingAt };
-      const own = ownLine(lines);
-      if (!own) return { ...base, outcome: 'cant_compare', why: 'no_own_line', reading_at: readingAt };
+      const bills = billLines(lines);
+      if (!bills.length) return { ...base, outcome: 'cant_compare', why: 'no_own_line', reading_at: readingAt };
       const pkTotal = sum(counted);
-      const pkDue = own.due_date;
+      if (bills.some(offsetUnknown)) {
+        if (bills.length > 1) {
+          return { ...base, outcome: 'cant_compare', why: 'extra_line_maybe_remainder', reading_at: readingAt };
+        }
+        if (shouldAsk !== null && pkTotal < shouldAsk) {
+          return { ...base, outcome: 'cant_compare', why: 'maybe_only_remainder', reading_at: readingAt };
+        }
+      }
+      const pkDue = bills[0].due_date;
       const out = { ...base, pk_total: pkTotal, pk_due_date: pkDue, reading_at: readingAt };
       if (shouldAsk === null) return { ...out, outcome: 'cant_compare' };
       const gap = pkTotal - shouldAsk;
@@ -294,12 +321,14 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
     if (!lines.length) continue; // the store's own payment
     billsOnStatement += 1;
     const counted = lines.filter((l) => !l.remainder);
-    const own = ownLine(lines) || lines[0];
+    const bills = billLines(lines);
+    const own = bills[0] || lines[0];
     notEntered.push({
       delivery_no: key, // as the paper prints it: no leading zero
       doc_date: own.doc_date,
       due_date: own.due_date,
       total: sum(counted.length ? counted : lines),
+      maybe_remainder: bills.length > 1 && bills.some(offsetUnknown),
       lines,
       reading_at: latestTime(lines.map((l) => l.last_seen_at)),
       maybe: [],
@@ -311,7 +340,7 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
   for (const r of results) {
     if (r.lines.length || r.should_ask === null || !r.truck_day) continue;
     for (const b of notEntered) {
-      if (b.doc_date === r.truck_day && b.total === r.should_ask) {
+      if (!b.maybe_remainder && b.doc_date === r.truck_day && b.total === r.should_ask) {
         r.maybe.push(b.delivery_no);
         b.maybe.push({ siv_id: r.siv_id, delivery_no: r.delivery_no, truckload_id: r.truckload_id });
       }
