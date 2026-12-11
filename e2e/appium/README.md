@@ -55,6 +55,14 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   device (the item shows "up" before it is confirmed), then the list of Coca-Cola articles,
   the product's Price history in Inventory, and a change to Our price showing on it. It
   creates a throwaway product, so never point it at a shared database.
+- `tests/partnerkonnect.test.mjs` — PartnerKonnect inside the app, on one device, against
+  a **made-up** PartnerKonnect (`fixtures/partnerkonnect-site.mjs`) — never the real site.
+  Sign in by typing on the made-up page, save it with the emulator fingerprint, open the
+  statement (read by itself, saved with the Offsetting Summary), close the screen (signed
+  out), sign in with one tap, then: a saved login the site turns down is forgotten and not
+  submitted again, a changed header reads "Couldn't read the statement", Settings forgets a
+  saved login, and the invented password is nowhere in the phone's log. See
+  [PartnerKonnect](#partnerkonnect-made-up-site-one-device) below for the build it needs.
 - `helpers/driver.js` — connects to Appium, switches into the Capacitor WebView context, and
   `withSession(fn)` wraps both plus session teardown around a test body.
 - `helpers/auth.js` — `loginAs(driver)` (the login flow every test starts from; defaults to
@@ -291,6 +299,39 @@ the code on the phone. It saves `tablet-product-price-clash.png`,
 `tablet-product-code-clash.png` and `phone-product-code-clash.png` under the output
 folder's `screenshots/`. Fixtures remain in the throwaway database; destroy that database
 when finished. The test restores connectivity and tears down its automation sessions.
+
+### PartnerKonnect (made-up site, one device)
+
+The PartnerKonnect screen only ever opens `https://partnerkonnect.ccbp.com.ph` (ports 1007
+and 443). A **debug** build can be given one test address instead, read from the
+environment when Gradle builds it; a release build never has one.
+
+1. Start the made-up site: `npm run partnerkonnect-site` (sign-in page on `:18007`, the
+   signed-in pages on `:18443`; every login, customer and amount on it is invented).
+2. Build the debug APK against your throwaway backend as above, with the site's address:
+
+   ```bash
+   cd client && VITE_API_URL=http://10.0.2.2:<port> VITE_V25_OFFLINE_CORE=on npm run android:sync
+   cd android && PK_TEST_LOGIN_ORIGIN=http://10.0.2.2:18007 PK_TEST_APP_ORIGIN=http://10.0.2.2:18443 \
+     ./gradlew assembleDebug
+   ```
+
+3. Give the emulator a PIN and a fingerprint: `adb -s <serial> shell locksettings set-pin 1357`,
+   then Settings → Security → Fingerprint (or `am start -a android.settings.FINGERPRINT_ENROLL`),
+   entering the PIN and running `adb -s <serial> emu finger touch 1` until it says
+   "Fingerprint added". The test touches the same finger at each prompt.
+4. `pm clear`, then:
+
+   ```bash
+   DEVICE_UDID=emulator-5556 TEST_API_URL=http://localhost:<port> PK_SITE=http://localhost:18443 \
+     TEST_OUTPUT_DIR=/absolute/proof/path SHOT_PREFIX=phone npm run test:partnerkonnect
+   ```
+
+5. With the PIN removed (`adb -s <serial> shell locksettings clear --old 1357`), run it again
+   with `PK_NO_LOCK=1`: it checks only that a typed login is not offered for saving and the
+   screen says to set a screen lock.
+
+Screenshots land in the output folder's `screenshots/`, prefixed with `SHOT_PREFIX`.
 
 ## Adding a new test
 
