@@ -51,6 +51,9 @@
 // not_seen      no line ever seen, and a reading that counts was made while the bill
 //               should have been on PartnerKonnect: from three business days after the
 //               truck came (Monday to Friday, Manila days, no holidays) to the due date.
+//               A bill already paid has left the statement, so the app cannot tell it
+//               from one that is missing: the SIV keeps this outcome, but it is in the
+//               bar's count and the list's group only until its due date has passed.
 // not_checked   no line ever seen and no honest answer, and `why` says what is in the way:
 //                 too_early            three business days have not passed since the truck
 //                 needs_terms          no payment terms, so no due date: the app cannot
@@ -365,6 +368,7 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
   const onIt = results.filter((r) => r.on_statement);
   const of = (list, outcome) => list.filter((r) => r.outcome === outcome);
   const checkedRows = onIt.filter((r) => r.outcome === 'matches' || r.outcome === 'differs');
+  const notSeenNotYetDue = results.filter((r) => r.outcome === 'not_seen' && todayDay <= r.due_date);
   const counts = {
     bills: billsOnStatement,
     checked: checkedRows.length,
@@ -373,7 +377,7 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
     cant_compare: of(onIt, 'cant_compare').length,
     not_entered: notEntered.length,
     others: others.length,
-    not_seen: of(results, 'not_seen').length,
+    not_seen: notSeenNotYetDue.length,
   };
   const pkAsks = checkedRows.reduce((s, r) => s + r.pk_total, 0);
   const shouldAskTotal = checkedRows.reduce((s, r) => s + r.should_ask, 0);
@@ -394,7 +398,7 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
       : null,
     bills: {
       differs: of(onIt, 'differs').sort(newestFirst),
-      not_seen: of(results, 'not_seen').sort(newestFirst),
+      not_seen: notSeenNotYetDue.sort(newestFirst),
       cant_compare: of(onIt, 'cant_compare').sort(newestFirst),
       matches: of(onIt, 'matches').sort(newestFirst),
       not_entered: notEntered,

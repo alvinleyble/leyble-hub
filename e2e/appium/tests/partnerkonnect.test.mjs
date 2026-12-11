@@ -320,6 +320,8 @@ async function run() {
     assert(/819000098/.test(notSeen)
       && /may have been typed wrong: PartnerKonnect has 819000104 on the same day for the same amount/.test(notSeen),
       'not seen, with the Delivery No. that may have been typed wrong');
+    assert(/If this bill was already paid, PartnerKonnect has cleared it\./.test(notSeen),
+      'and the line that a bill already paid has been cleared');
     assert(!/819000099/.test(notSeen), 'what an offset left is not offered as its bill');
 
     await clickTestId(driver, 'pk-check-not-entered-toggle');
@@ -390,7 +392,8 @@ async function run() {
     assert(/Matches.*Reading of/.test(await cardOrRow('819000101')), 'List by SIV: Matches, with the reading\'s time');
     assert(/Differs.*PartnerKonnect asks ₱4,000\.00 more\./.test(await cardOrRow('819000102')), 'Differs, with the gap');
     assert(/Can't compare yet/.test(await cardOrRow('819000103')), "Can't compare yet");
-    assert(/Not seen on PartnerKonnect/.test(await cardOrRow('819000098')), 'Not seen on PartnerKonnect');
+    assert(/Not seen on PartnerKonnect.*If this bill was already paid, PartnerKonnect has cleared it\./.test(await cardOrRow('819000098')),
+      'Not seen on PartnerKonnect, with the line about a bill already paid');
     assert(/Not checked.*Too early/.test(await cardOrRow('819000097')), 'Not checked: too early');
     await shot('17-list-by-siv');
     await driver.execute(() => document.querySelector('[data-testid="siv-list-row"][data-delivery-no="819000097"]')?.scrollIntoView({ block: 'center' }));

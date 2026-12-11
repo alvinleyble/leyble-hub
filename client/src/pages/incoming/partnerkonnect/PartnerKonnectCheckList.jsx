@@ -8,10 +8,11 @@ import {
 } from './checkWords.js';
 
 // The full list behind the bar on the PartnerKonnect screen: every bill on the statement
-// as last read, in this order — Differs, Not seen on PartnerKonnect, Can't compare yet,
-// Matches, then Not entered and Others folded closed. Tapping a bill that differs or
-// can't be compared yet opens the app's working, the reason where one fits exactly,
-// and a way to open that SIV. Round 1's view of the lines as read stays one link away.
+// as last read, in this order — Differs, Not seen on PartnerKonnect (SIVs not yet past
+// their due date), Can't compare yet, Matches, then Not entered and Others folded
+// closed. Tapping a bill that differs or can't be compared yet opens the app's working,
+// the reason where one fits exactly, and a way to open that SIV. Round 1's view of the
+// lines as read stays one link away.
 
 const PILL = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-sm font-semibold border whitespace-nowrap';
 

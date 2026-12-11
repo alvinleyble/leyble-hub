@@ -5,7 +5,9 @@
 // The store's own words: SIV, Delivery No., BO, empties, PartnerKonnect. The app's figure
 // is "PartnerKonnect should ask", PartnerKonnect's own is "PartnerKonnect asks". Every
 // outcome is a word as well as a colour; only "Differs" and "Not seen on PartnerKonnect"
-// wear the warning colour. Everything else is plain slate: not a problem.
+// wear the warning colour. Everything else is plain slate: not a problem. An SIV not
+// seen leaves the bar's count and the full list once its due date has passed; List by
+// SIV goes on showing it.
 
 import { formatPeso } from '../../../utils/money';
 import { toneClass } from '../../../utils/statusBadges';
@@ -43,6 +45,10 @@ const NOT_CHECKED = {
   due_before_reach: 'This bill was due before a bill usually reaches PartnerKonnect, so the app cannot tell whether it was missing.',
   not_read_while_open: "PartnerKonnect wasn't read while this bill was open.",
 };
+
+// Under every "Not seen on PartnerKonnect": the app holds no payments, so it cannot tell
+// a bill already paid, which leaves the statement, from one that is missing.
+const NOT_SEEN_MAYBE_PAID = 'If this bill was already paid, PartnerKonnect has cleared it.';
 
 // Why PartnerKonnect's lines under a Delivery No. give no total to compare.
 const NO_TOTAL = {
@@ -117,6 +123,7 @@ export function outcomeDetails(c) {
     out.push(...(words.length ? words : ['A figure is missing.']));
   }
   if (c.outcome === 'not_checked' && NOT_CHECKED[c.why]) out.push(NOT_CHECKED[c.why]);
+  if (c.outcome === 'not_seen') out.push(NOT_SEEN_MAYBE_PAID);
   if ((c.maybe || []).length && c.outcome !== 'not_entered') {
     out.push(`The Delivery No. may have been typed wrong: PartnerKonnect has ${c.maybe.join(', ')} on the same day for the same amount.`);
   }

@@ -637,6 +637,60 @@ describe('an SIV with no lines', () => {
     assert.deepEqual(out.sivs[0].maybe, []);
     assert.deepEqual(out.bills.not_entered[0].maybe, []);
   });
+
+  describe('a bill that may have been paid, and cleared, before any reading saw it', () => {
+    // Truck 1 Dec on 30-day terms: due 31 Dec. PartnerKonnect is first read on 20 Dec,
+    // with other lines on it and not this bill.
+    const inputs = {
+      sivs: [siv({ dn: '819000900', truck: '2026-12-01', due: '2026-12-31' })],
+      readings: [{ id: 30, read_at: '2026-12-20T02:00:00Z', outcome: 'read', document_count: 5 }],
+    };
+
+    it('up to its due date: in the bar\'s count and the list\'s group', () => {
+      for (const today of ['2026-12-20', '2026-12-31']) {
+        const out = run({ ...inputs, today });
+        assert.equal(only(out).outcome, 'not_seen');
+        assert.equal(out.counts.not_seen, 1, today);
+        assert.deepEqual(out.bills.not_seen.map((b) => b.delivery_no), ['819000900'], today);
+      }
+    });
+
+    it('from the day after its due date: out of the count and the group, and still "Not seen" on the SIV itself', () => {
+      for (const today of ['2027-01-01', '2027-03-01']) {
+        const out = run({ ...inputs, today });
+        const r = only(out);
+        assert.equal(r.outcome, 'not_seen', 'List by SIV goes on saying so');
+        assert.equal(r.reading_at, '2026-12-20T02:00:00.000Z', 'with the reading it rests on');
+        assert.equal(out.counts.not_seen, 0, today);
+        assert.deepEqual(out.bills.not_seen, [], today);
+      }
+    });
+
+    it('the bar with one not yet due and one past its due date counts only the first', () => {
+      // Read on 7 Dec, today 11 Dec: one bill was due on the 8th, the other is due on the 31st.
+      const out = run({
+        sivs: [
+          siv({ dn: '819000901', truck: '2026-12-01', due: '2026-12-08' }),
+          siv({ dn: '819000902', truck: '2026-12-01', due: '2026-12-31' }),
+        ],
+        readings: [{ id: 30, read_at: '2026-12-07T02:00:00Z', outcome: 'read', document_count: 5 }],
+      });
+      assert.deepEqual(out.sivs.map((s) => s.outcome), ['not_seen', 'not_seen']);
+      assert.equal(out.counts.not_seen, 1);
+      assert.deepEqual(out.bills.not_seen.map((b) => b.delivery_no), ['819000902']);
+    });
+
+    it('the wrong Delivery No. suggestion still names both rows once the SIV is past its due date', () => {
+      const out = run({
+        sivs: [siv({ dn: '819000903', truck: '2026-12-01', due: '2026-12-08', amount: 984000 })],
+        documents: [doc({ no: '5900000904', dn: '819000904', date: '2026-12-01', amt: '9840.00' })],
+        readings: [{ id: 2, read_at: '2026-12-07T06:41:00Z', outcome: 'read', document_count: 1 }],
+      });
+      assert.deepEqual(out.bills.not_seen, [], 'due 8 Dec, today 11 Dec');
+      assert.deepEqual(out.sivs[0].maybe, ['819000904']);
+      assert.deepEqual(out.bills.not_entered[0].maybe.map((m) => m.delivery_no), ['819000903']);
+    });
+  });
 });
 
 // ── PartnerKonnect lines with no SIV in the app ───────────────────────────────

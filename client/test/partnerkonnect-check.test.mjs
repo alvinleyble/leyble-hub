@@ -112,6 +112,7 @@ test('the full list: Differs, Not seen, Can\'t compare yet, Matches, then Not en
 
   const notSeen = $$(r.container, 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000156');
   assert.match(notSeen.textContent, /PartnerKonnect asksNot on it/);
+  assert.equal($(notSeen, 'pk-check-detail').textContent, 'If this bill was already paid, PartnerKonnect has cleared it.');
   assert.match(notSeen.textContent, /The Delivery No\. may have been typed wrong: PartnerKonnect has 819000165 on the same day for the same amount\./);
 
   // The folded groups are closed, quiet, and open on a tap.
@@ -374,6 +375,7 @@ test('List by SIV: each SIV\'s outcome in words with the reading it rests on, on
   assert.equal(outcome(card('819000122')), 'Differs');
   assert.match($(card('819000122'), 'siv-list-pk').textContent, /PartnerKonnect asks ₱4,500\.00 more\./);
   assert.equal(outcome(card('819000156')), 'Not seen on PartnerKonnect');
+  assert.match($(card('819000156'), 'siv-list-pk').textContent, /If this bill was already paid, PartnerKonnect has cleared it\./);
   assert.equal(outcome(card('819000188')), "Can't compare yet");
   assert.match($(card('819000188'), 'siv-list-pk').textContent, /PartnerKonnect asks ₱12,480\.00\./);
   assert.equal(outcome(card('819000200')), 'Not checked');
@@ -433,7 +435,7 @@ const NO_OPEN_TIME_INPUTS = {
   sivs: [
     siv(51, { dn: '819000610', truck: '2026-12-01', due: null, amount: 500000 }), // no payment terms
     siv(52, { dn: '819000620', truck: '2026-12-01', due: '2026-12-03', amount: 500000 }), // due before a bill reaches PartnerKonnect
-    siv(53, { dn: '819000630', truck: '2026-12-01', due: '2026-12-08', amount: 500000 }), // open 4 to 8 Dec, and read then
+    siv(53, { dn: '819000630', truck: '2026-12-01', due: '2026-12-15', amount: 500000 }), // open from 4 Dec, and read then
   ],
 };
 
@@ -461,6 +463,43 @@ test('the full list leaves out an SIV that is "Not checked", whatever is in the 
   assert.deepEqual($$(r.container, 'pk-check-bill').map((b) => b.dataset.deliveryNo), ['819000630']);
   assert.equal(r.container.textContent.includes('819000610'), false);
   assert.equal(r.container.textContent.includes('819000620'), false);
+  r.unmount();
+});
+
+// Two SIVs PartnerKonnect never showed, though it was read every day from 3 to 11 Dec:
+// 819000710 was due on 8 Dec, 819000720 is due on 15 Dec. Today is 11 Dec.
+const NOT_SEEN_INPUTS = {
+  readings: DAILY_READINGS,
+  documents: [],
+  sivs: [
+    siv(61, { dn: '819000710', truck: '2026-12-01', due: '2026-12-08', amount: 500000 }),
+    siv(62, { dn: '819000720', truck: '2026-12-01', due: '2026-12-15', amount: 500000 }),
+  ],
+};
+
+test('"Not seen on PartnerKonnect" past its due date leaves the bar\'s count and the full list', () => {
+  const check = checkOf(NOT_SEEN_INPUTS);
+  const bar = render(React.createElement(PartnerKonnectCheckBar, { check, onOpen: () => {} }));
+  assert.deepEqual([...$(bar.container, 'pk-check-others').children].map((c) => c.textContent), ['1 not seen']);
+  bar.unmount();
+  const list = render(React.createElement(PartnerKonnectCheckList, { check, onBack: () => {} }));
+  const group = $(list.container, 'pk-check-not-seen');
+  assert.deepEqual($$(group, 'pk-check-bill').map((b) => b.dataset.deliveryNo), ['819000720']);
+  assert.match(group.textContent, /If this bill was already paid, PartnerKonnect has cleared it\./);
+  assert.equal(list.container.textContent.includes('819000710'), false);
+  list.unmount();
+});
+
+test('List by SIV goes on showing "Not seen on PartnerKonnect" past the due date, with its reading and the line about a paid bill', async () => {
+  api.get = async (path) => (path === '/incoming/sivs' ? sivRows(NOT_SEEN_INPUTS) : []);
+  const r = render(React.createElement(ToastProvider, null, React.createElement(SivListScreen, { truckloads: [], onClose: () => {} })));
+  await settle(60);
+  for (const dn of ['819000710', '819000720']) {
+    const pk = $($$(r.container, 'siv-list-row').find((c) => c.dataset.deliveryNo === dn), 'siv-list-pk');
+    assert.equal($(pk, 'siv-list-pk-outcome').textContent, 'Not seen on PartnerKonnect', dn);
+    assert.match(pk.textContent, /If this bill was already paid, PartnerKonnect has cleared it\./, dn);
+    assert.match($(pk, 'siv-list-pk-when').textContent, /^Reading of Dec \d{1,2}, \d{1,2}:\d{2} [AP]M$/, dn);
+  }
   r.unmount();
 });
 
