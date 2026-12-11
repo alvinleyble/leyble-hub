@@ -136,20 +136,18 @@ export function readPartnerKonnectPage(doc, specs) {
         }
         var named = [];
         for (var h = 0; h < at.length; h++) named.push(headers[at[h]]);
-        return { headers: named, rows: data, more: total > MAX_ROWS, separate: source !== tables[t] };
+        return { headers: named, rows: data, more: total > MAX_ROWS };
       }
     }
     return null;
   };
-  // A list's "next page" control that can be pressed: more of the list is on another
+  // The list's ">>" (next page) button can be pressed: more of the list is on another
   // page. Only noted, never pressed.
   var nextPage = function () {
-    var els = doc.querySelectorAll('input[type="submit"], input[type="button"], button, a');
+    var els = doc.querySelectorAll('input[type="submit"]');
     for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      var label = norm(el.tagName === 'INPUT' ? el.value : el.textContent).toLowerCase();
-      if (label !== '>>' && label !== '>' && label !== 'next' && label !== 'next >') continue;
-      if (el.disabled || el.getAttribute('disabled') !== null) continue;
+      if (norm(els[i].value) !== '>>') continue;
+      if (els[i].disabled || els[i].getAttribute('disabled') !== null) continue;
       return true;
     }
     return false;

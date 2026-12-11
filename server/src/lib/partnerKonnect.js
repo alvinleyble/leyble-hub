@@ -144,6 +144,13 @@ function readAt(value) {
   return new Date(t).toISOString();
 }
 
+// A list's own count of its rows ("Total Records: N"), or null when not given.
+function recordCount(value, label) {
+  if (value === undefined || value === null) return null;
+  if (!Number.isInteger(value) || value < 0 || value > 1_000_000) throw refuse(`${label} must be a whole number`);
+  return value;
+}
+
 const OFFSETTING_OUTCOMES = new Set(['all', 'first_page', 'not_read', 'failed']);
 
 function offsettingPart(raw) {
@@ -156,13 +163,7 @@ function offsettingPart(raw) {
   const records = raw.records === undefined ? [] : raw.records;
   if (!Array.isArray(records)) throw refuse('offsetting.records must be a list');
   if (records.length > MAX_ROWS) throw refuse(`More than ${MAX_ROWS} offsetting records`);
-  let total = null;
-  if (raw.total_records !== undefined && raw.total_records !== null) {
-    if (!Number.isInteger(raw.total_records) || raw.total_records < 0 || raw.total_records > 1_000_000) {
-      throw refuse('offsetting.total_records must be a whole number');
-    }
-    total = raw.total_records;
-  }
+  const total = recordCount(raw.total_records, 'offsetting.total_records');
   const failure = outcome === 'failed'
     ? cleanText(raw.failure_reason, MAX_REASON, 'offsetting.failure_reason') || 'Could not read the Offsetting Summary'
     : null;
@@ -197,9 +198,12 @@ function validateReading(body) {
     if (!Array.isArray(body.rows)) throw refuse('rows must be a list');
     if (body.rows.length > MAX_ROWS) throw refuse(`More than ${MAX_ROWS} rows`);
     out.rows = body.rows.map(statementRow);
+    const total = recordCount(body.total_records, 'total_records');
     // A statement with no document lines did not read, whatever the phone called it
     // (build 50 saved such readings as read): kept as a failed reading, no documents.
-    if (!out.rows.some((r) => r.kind === 'document')) {
+    // Only a statement the page itself counted empty — no rows, "Total Records: 0" —
+    // is a reading with no lines.
+    if (!out.rows.some((r) => r.kind === 'document') && !(out.rows.length === 0 && total === 0)) {
       out.outcome = 'failed';
       out.failure_reason = 'No document lines were found on the statement';
       out.statement_as_of = null;

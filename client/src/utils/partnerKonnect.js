@@ -139,7 +139,7 @@ const AS_OF_RE = /Statement\s+of\s+Account\s+as\s+of\s*:?\s*(\d{1,2}\/\d{1,2}\/\
 /**
  * The Statement of Account, from what the page reader returned for the Payment page.
  *
- * @returns {{ ok: true, asOf: string, rows: object[], documentCount: number }
+ * @returns {{ ok: true, asOf: string, rows: object[], documentCount: number, totalRecords: number|null }
  *          | { ok: false, reason: string }}
  */
 export function parseStatement(page) {
@@ -181,11 +181,14 @@ export function parseStatement(page) {
     rows.push(row);
   }
   const documentCount = rows.filter((r) => r.kind === 'document').length;
-  // A statement with no document lines did not read: it is never saved as a reading.
-  if (documentCount === 0) return fail('No document lines were found on the statement');
-  // PartnerKonnect counts the statement's rows under it ("Total Records: 53"). Fewer
-  // read than it counts is a partial reading, never shown as complete.
+  // PartnerKonnect counts the statement's rows under it ("Total Records: 53").
   const total = totalRecords(page);
+  // A statement with no document lines did not read, unless the page itself says it is
+  // empty: no rows under the headers, and "Total Records: 0".
+  if (documentCount === 0 && !(table.rows.length === 0 && total === 0)) {
+    return fail('No document lines were found on the statement');
+  }
+  // Fewer read than it counts is a partial reading, never shown as complete.
   if (total !== null && total !== rows.length) {
     return fail(`The statement lists ${total} rows but ${rows.length} were read`);
   }
@@ -194,6 +197,7 @@ export function parseStatement(page) {
     asOf: asOfMatch[1],
     rows,
     documentCount,
+    totalRecords: total,
   };
 }
 

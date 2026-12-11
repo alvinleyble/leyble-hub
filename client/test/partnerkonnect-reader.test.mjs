@@ -86,10 +86,29 @@ test('a statement whose rows are not recognised is "Couldn\'t read the statement
   const body = buildReading({ statement: s, readAt: new Date('2026-12-02T03:00:00Z') });
   assert.equal(body.outcome, 'failed');
   assert.deepEqual(body.rows, []);
-  // And a statement drawn with no rows at all reads the same way.
-  const empty = parseStatement(statement({ rows: [], totals: null, total: 0 }));
-  assert.equal(empty.ok, false);
-  assert.match(empty.reason, /No document lines/);
+  // No rows drawn, but the page counts rows: the rows were not found, so nothing reads.
+  const notFound = parseStatement(statement({ rows: [], totals: null, total: 53 }));
+  assert.equal(notFound.ok, false);
+  assert.match(notFound.reason, /No document lines/);
+});
+
+test('a statement the page itself counts empty ("Total Records: 0", no rows) is a reading with no lines', () => {
+  const page = statement({ rows: [], totals: null, total: 0 });
+  const s = parseStatement(page);
+  assert.equal(s.ok, true, s.reason);
+  assert.equal(s.asOf, '12/01/26');
+  assert.deepEqual(s.rows, []);
+  assert.equal(s.documentCount, 0);
+  const body = buildReading({ statement: s, readAt: new Date('2026-12-02T03:00:00Z') });
+  assert.equal(body.outcome, 'read');
+  assert.deepEqual(body.rows, []);
+  assert.equal(body.total_records, 0, 'the page\'s own count goes with it, for the server to check');
+  // With no count on the page to confirm it, an empty table is not a reading.
+  const noCount = { ...page, text: page.text.split('\n').filter((l) => !/Total Records/i.test(l)).join('\n') };
+  assert.match(noCount.text, /Statement of Account as of/);
+  const unconfirmed = parseStatement(noCount);
+  assert.equal(unconfirmed.ok, false);
+  assert.match(unconfirmed.reason, /No document lines/);
 });
 
 test('a statement that counts more rows than were read is refused whole', () => {
@@ -177,6 +196,17 @@ test('a page with no statement, no as-of line, or a figure that does not read is
   assert.match(s.reason, /Line 3 has an amount that does not read/);
   assert.equal(parseStatement({ error: 'TypeError' }).ok, false);
   assert.equal(parseStatement(null).ok, false);
+});
+
+test('a "Next" or ">" control elsewhere on the page is not the list\'s pager: the statement still reads', () => {
+  const html = paymentPage({ asOf: '12/01/26', rows: SAMPLE_ROWS, totals: SAMPLE_TOTALS })
+    .replace('<fieldset class="fld_set_dtl">', '<a href="#">Next</a> <button type="button">&gt;</button> '
+      + '<input type="button" value="&gt;&gt;"> <a href="#">&gt;&gt;</a> <fieldset class="fld_set_dtl">');
+  const page = readIn(load(html));
+  assert.equal(page.next, false);
+  const s = parseStatement(page);
+  assert.equal(s.ok, true, s.reason);
+  assert.equal(s.documentCount, 8);
 });
 
 test('a statement that runs to a second page is refused whole, never saved as complete', () => {

@@ -261,9 +261,28 @@ describe('PartnerKonnect readings — routes', () => {
     assert.equal(r.document_count, 0);
     assert.equal(r.line_count, 0);
     assert.equal(r.statement_as_of, null);
+    // No rows and no count from the page to say the statement is empty: not read either.
     const v = validateReading({ read_at: '2026-12-06T02:00:00Z', outcome: 'read', statement_as_of: '10/05/26', rows: [] });
     assert.equal(v.outcome, 'failed');
     assert.deepEqual(v.rows, []);
+    // Rows that are not documents stay a failed reading even beside "Total Records: 0".
+    const others = validateReading({ read_at: '2026-12-06T02:00:00Z', outcome: 'read', statement_as_of: '10/05/26',
+      total_records: 0, rows: [{ kind: 'other', open_amount: '12,345.67' }] });
+    assert.equal(others.outcome, 'failed');
+    // A page that counts rows the phone did not send is not an empty statement.
+    const counted = validateReading({ read_at: '2026-12-06T02:00:00Z', outcome: 'read', statement_as_of: '10/05/26',
+      total_records: 53, rows: [] });
+    assert.equal(counted.outcome, 'failed');
+  });
+
+  it('a statement the page counts empty ("Total Records: 0", no rows) is kept as read, with no lines', async () => {
+    const { reading: r } = await save(reading({ read_at: '2026-12-06T03:00:00Z', statement_as_of: '12/05/26',
+      total_records: 0, rows: [] }));
+    assert.equal(r.outcome, 'read');
+    assert.equal(r.failure_reason, null);
+    assert.equal(r.statement_as_of, '2026-12-05');
+    assert.equal(r.line_count, 0);
+    assert.equal(r.document_count, 0);
   });
 
   it('saves a failed reading with its reason and no documents', async () => {
@@ -309,6 +328,8 @@ describe('PartnerKonnect readings — routes', () => {
     await refused(reading({ offsetting: { outcome: 'all', records: [{ adjustment_no: '' }] } }), /Adjustment No/);
     await refused(reading({ offsetting: { outcome: 'not_read', records: [{ adjustment_no: 'A1' }] } }), /carries no records/);
     await refused(reading({ offsetting: { outcome: 'all', total_records: -1 } }), /whole number/);
+    await refused(reading({ rows: [], total_records: '0' }), /total_records must be a whole number/);
+    await refused(reading({ rows: [], total_records: 0.5 }), /total_records must be a whole number/);
     await refused(reading({ request_key: 'has spaces in it' }), /request_key/);
     const { rows: [{ n }] } = await db.query(
       'SELECT COUNT(*)::int AS n FROM partnerkonnect_documents WHERE document_no = $1', [docNo(6)]
