@@ -20,6 +20,10 @@
 // "Others" unfold, the differing bill shows its working and the reason, and the sheet
 // (Incoming Supplies' first screen) shows each SIV's outcome and one Total. A changed
 // SIV then differs by a gap no part explains, and shows only the gap.
+// The truck's day: two of those SIVs come in with a first-guess day; the reading sets each
+// to the AR's Doc. Date and leaves the person's day of another alone; the full list counts
+// the guesses ("N of M"); and Incoming Supplies' first screen shows no line before any
+// reading, then one line of how many bills on the AR have no papers yet.
 // With PK_NO_LOCK=1 (run after removing the PIN) it checks only the no-screen-lock line.
 //
 //   DEVICE_UDID=emulator-5556 TEST_API_URL=http://localhost:3000 PK_SITE=http://localhost:18443 \
@@ -84,9 +88,12 @@ const daysSince = (day) => Math.round((Date.parse(manilaToday()) - Date.parse(da
 const SEEDED = ['819000101', '819000102', '819000103', '819000098', '819000097'];
 let productId;
 
-function sivBody(dn, { day, terms, cases, price, printed = true, empties = [] }) {
+function sivBody(dn, { day, terms, cases, price, printed = true, empties = [], daySource }) {
   const total = (cases * Number(price)).toFixed(2);
   return {
+    // day_source 'guess': the truck's day as papers by photo sets it, a first guess the AR
+    // may replace. None: a person's day, as typing an SIV sets it.
+    ...(daySource ? { day_source: daySource } : {}),
     supplier_name: 'Coca-Cola', delivery_no: dn, load_no: `PKL${dn.slice(-3)}`, received_at: day,
     payment_terms_days: terms, containers_amount: '0.00', printed_total: printed ? total : null,
     items: [{ product_id: productId, article_no: '990001', cases, unit_price: price, discount_per_case: '0.00' }],
@@ -110,15 +117,17 @@ async function seedSivs() {
     })).id;
   }
   const ids = {};
-  // Matches: PartnerKonnect asks the printed Total, nothing went back.
-  ids['819000101'] = (await apiSend('POST', '/incoming', sivBody('819000101', { day: '2026-11-03', terms: 30, cases: 25, price: '1930.00' }))).id;
+  // Matches: PartnerKonnect asks the printed Total, nothing went back. Its truck's day a
+  // first guess a day early: the AR's Doc. Date (11/03/26) replaces it.
+  ids['819000101'] = (await apiSend('POST', '/incoming', sivBody('819000101', { day: '2026-11-02', terms: 30, cases: 25, price: '1930.00', daySource: 'guess' }))).id;
   // Differs by exactly the empties that went back: PartnerKonnect has not taken them off.
+  // Its truck's day a person's, not the AR's Doc. Date (11/07/26): it stays.
   ids['819000102'] = (await apiSend('POST', '/incoming', sivBody('819000102', {
-    day: '2026-11-07', terms: 30, cases: 10, price: '3178.05',
+    day: '2026-11-05', terms: 30, cases: 10, price: '3178.05',
     empties: [{ size_name: 'Test PK Kasalo', cases: 40, deposit_per_case: '100.00' }],
   }))).id;
-  // Can't compare yet: no printed Total.
-  ids['819000103'] = (await apiSend('POST', '/incoming', sivBody('819000103', { day: '2026-11-10', terms: 30, cases: 10, price: '2240.00', printed: false }))).id;
+  // Can't compare yet: no printed Total. Its truck's day a first guess the AR confirms.
+  ids['819000103'] = (await apiSend('POST', '/incoming', sivBody('819000103', { day: '2026-11-10', terms: 30, cases: 10, price: '2240.00', printed: false, daySource: 'guess' }))).id;
   // Not seen on PartnerKonnect: entered under another Delivery No. than its bill's,
   // 0819000104, with that bill's day and amount (which are also those of what an offset
   // left under 0819000099). Its terms reach past today, so its bill is still open
@@ -220,6 +229,9 @@ async function run() {
     await navigateTo(driver, 'incoming');
     await waitForTestId(driver, 'partnerkonnect-open');
     await shot('01-incoming-button');
+    if (!noLock && !(await api('/partnerkonnect/check')).statement) {
+      assert((await textOf(driver, 'incoming-ar-not-entered')) === null, 'before any reading of the AR: no line of bills with no papers');
+    }
 
     if (noLock) {
       await openScreen(driver);
@@ -274,6 +286,12 @@ async function run() {
 
     // ── Close: signed out ─────────────────────────────────────────────────────
     await closeScreen(driver);
+    // The first screen: one line, the check's own "not entered" count and the reading's day.
+    const notEntered = (await api('/partnerkonnect/check')).counts.not_entered;
+    const firstLine = await waitText(driver, 'incoming-ar-not-entered',
+      new RegExp(`^${notEntered} bills? on the AR (has|have) no papers yet · reading of [A-Z][a-z]{2} \\d{1,2}, \\d{4}$`), 20000);
+    assert(notEntered > 0, `the first screen: "${firstLine}"`);
+    await shot('06b-first-screen-not-entered');
     let before = (await siteState()).requests.length;
     await openScreen(driver);
     await waitForTestId(driver, 'pk-sign-in');
@@ -307,10 +325,28 @@ async function run() {
       `the other counts: "${counts}"`);
     await shot('11-bar-with-pesos');
 
+    // The reading answered the two first guesses: one a day early, now the AR's Doc. Date;
+    // one right. The person's day is left as it was.
+    const truckOf = async (dn) => {
+      const list = await api('/incoming/truckloads');
+      return list.find((t) => (t.sivs || []).some((s) => String(s.delivery_no) === dn)) || null;
+    };
+    const dayOf = (t) => new Date(t.received_at).toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+    const [t101, t102, t103] = [await truckOf('819000101'), await truckOf('819000102'), await truckOf('819000103')];
+    assert(dayOf(t101) === '2026-11-03' && t101.day_source === 'ar', `a guessed day replaced by the AR's (${dayOf(t101)}, ${t101.day_source})`);
+    assert(dayOf(t103) === '2026-11-10' && t103.day_source === 'ar', `a guess the AR confirms (${dayOf(t103)}, ${t103.day_source})`);
+    assert(dayOf(t102) === '2026-11-05' && t102.day_source === 'person', `a person's day left alone (${dayOf(t102)}, ${t102.day_source})`);
+    const sheetDue = (await api('/incoming/sivs')).find((s) => String(s.delivery_no) === '819000101');
+    assert(sheetDue.truck_day === '2026-11-03', `the sheet's download carries the AR's day (${sheetDue.truck_day})`);
+
     await clickTestId(driver, 'pk-check-bar');
     await waitForTestId(driver, 'pk-check-list');
     await pause(800);
     assert((await textOf(driver, 'pk-check-bar')) === null, 'the bar steps aside while the list is open');
+    const guesses = await waitText(driver, 'pk-check-guesses', /^Day the truck came, first guess right: \d+ of \d+$/, 10000);
+    const g = (await api('/partnerkonnect/check')).guesses;
+    assert(guesses === `Day the truck came, first guess right: ${g.right} of ${g.answered}` && g.answered >= 2,
+      `the full list counts the first guesses the AR answered: "${guesses}"`);
     await shot('12-full-list');
     const groups = await driver.execute(() => [...document.querySelectorAll('[data-testid="pk-check-list"] section')]
       .map((s) => s.dataset.testid));
@@ -381,6 +417,10 @@ async function run() {
     await closeScreen(driver);
     await waitForTestId(driver, 'siv-sheet');
     await pause(1500);
+    // The first screen's line: the bar's "2 not entered", stated once.
+    await waitText(driver, 'incoming-ar-not-entered', /^2 bills on the AR have no papers yet · reading of /, 20000);
+    assert(true, 'the first screen: 2 bills on the AR with no papers yet');
+    await shot('17a-first-screen-line');
     const lineOf = (dn) => driver.execute((d) => {
       const row = [...document.querySelectorAll(`[data-testid="siv-list-row"][data-delivery-no="${d}"]`)]
         .find((x) => x.getBoundingClientRect().height > 0);

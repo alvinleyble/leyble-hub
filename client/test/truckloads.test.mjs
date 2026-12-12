@@ -15,7 +15,7 @@ import { __clearBackOfficeCache } from '../src/offline/backOfficeCache.js';
 import { applyCatalogueDelta } from '../src/offline/catalogue.js';
 import {
   logManifestLocalFirst, logSivIntoTruckload, mergeTruckloads, newTruckloadKey, papersFor, queuedPapers,
-  heldTruckloadDetail, rememberTruckloadDetail,
+  heldTruckloadDetail, rememberTruckloadDetail, changeTruckloadDay,
 } from '../src/offline/truckloads.js';
 import {
   manifestToFormState, manifestFormToPayload, manifestRowsTotal, validateManifestForm,
@@ -238,6 +238,27 @@ test('an opened truckload: its day and SIVs, a Total differs mark; no load manif
   assert.equal(view.all('[data-testid="siv-load-differs"]').length, 0, 'no Load No differs mark');
   assert.ok(view.container.querySelector('[data-testid="truckload-change-day"]'), 'the day is a value with a way to change it');
   view.unmount();
+});
+
+test('the truckload says where its day came from: the SIV’s printed date, or the AR; a person’s day says nothing', async () => {
+  for (const [source, words] of [['guess', 'From the SIV’s printed date'], ['ar', 'From the AR'], ['person', null], [undefined, null]]) {
+    const view = mountPanel({ ...DETAIL, day_source: source });
+    await settle();
+    const el = view.container.querySelector('[data-testid="truckload-day-source"]');
+    assert.equal(el ? el.textContent : null, words, String(source));
+    view.unmount();
+  }
+});
+
+test('a day changed on a truckload still waiting to sync is a person’s day', async () => {
+  await registerStation(1);
+  await applyCatalogueDelta('products', PRODUCTS);
+  api.request = async () => { throw offline(); };
+  const target = { _local: true, id: 'local-x', client_key: newTruckloadKey(), received_at: '2026-12-09' };
+  await logSivIntoTruckload({ ...sivPayload({ load_no: '0051001' }), day_source: 'guess' }, target, { profileKey: 'josie' });
+  await changeTruckloadDay(target, '2026-12-07', { patch: async () => { throw new Error('not called'); } });
+  const [r] = await listRecords();
+  assert.deepEqual([r.payload.received_at, r.payload.day_source], ['2026-12-07', 'person']);
 });
 
 test('SIVs open in place, more than one at once, with their items, Total check and history; nothing to move by hand', async () => {

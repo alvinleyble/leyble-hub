@@ -261,6 +261,11 @@ export default function PartnerKonnectCheckList({
                 <b className={`whitespace-nowrap ${check.pesos.gap ? 'text-amber-900' : 'text-green-800'}`}>{gapWords(check.pesos.gap)}</b>
               </p>
             )}
+            {check?.guesses?.answered > 0 && (
+              <p className="text-base text-slate-700" data-testid="pk-check-guesses">
+                Day the truck came, first guess right: {check.guesses.right} of {check.guesses.answered}
+              </p>
+            )}
             {onShowLines && (
               <button
                 type="button"

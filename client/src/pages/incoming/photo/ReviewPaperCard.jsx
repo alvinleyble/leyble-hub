@@ -96,12 +96,13 @@ export function MarkList({ marks, onAccept, onChoose = () => {} }) {
 function StatusPill({ view }) {
   const { paper, leftOut, blocking } = view;
   let tone = 'bg-green-100 text-green-800 border-green-300';
-  let text = 'Ready';
+  let text = 'Clean'; // what Confirm enters (photoSession.js isClean)
   if (paper.entered) { tone = 'bg-green-100 text-green-800 border-green-300'; text = paper.entered.synced ? 'Entered' : 'Saved · waiting to sync'; }
   else if (leftOut) { tone = 'bg-slate-100 text-slate-700 border-slate-400'; text = 'Left out'; }
   else if (paper.error) { tone = 'bg-red-50 text-red-800 border-red-300'; text = 'Not saved'; }
   else if (SECOND_WAITS.has(paper.second?.state)) { tone = 'bg-slate-100 text-slate-800 border-slate-400'; text = 'Waiting'; }
   else if (blocking.length) { tone = 'bg-amber-100 text-amber-900 border-amber-400'; text = `${plural(blocking.length, 'thing')} to check`; }
+  else if (view.dayWaiting) { tone = 'bg-amber-100 text-amber-900 border-amber-400'; text = 'Day to pick'; }
   return (
     <span className={`inline-flex px-2.5 py-0.5 rounded-full text-sm font-semibold border whitespace-nowrap ${tone}`} data-testid="review-paper-status">
       {text}

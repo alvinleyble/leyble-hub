@@ -3,10 +3,10 @@
 // made-up scene must come back as a photo and be refused), pick the synthetic papers of
 // one truck in the system photo picker in any order (one page sideways, one SIV
 // photographed twice, a page that is no paper, the load manifest — set aside, never
-// entered), answer the one day question (the papers are dated the day after a day that is
-// not today), answer the match question, Confirm, and check that stock went up by the
-// SIVs' cases and both SIVs are on one truckload, the truckload of their Load No. Then
-// reopen the truckload and open one of its photos full screen.
+// entered); no day is asked (the truck's day is the papers' printed date minus one, a first
+// guess); answer the match question, Confirm, and check that stock went up by the SIVs'
+// cases and both SIVs are on one truckload, the truckload of their Load No, dated the day
+// before its papers. Then reopen the truckload and open one of its photos full screen.
 //
 // Then a second truck: one SIV from the list starts its truckload; inside that truckload,
 // Add papers by photo must be what a tap reaches (on top of the truckload, not under it),
@@ -14,6 +14,10 @@
 // of photos with no paper read: "Throw these photos away" is offered and takes its card
 // off the Incoming list; removing its only photo does too; and a card the old screen left
 // behind (its photo file already gone) opens and is thrown away.
+//
+// Then a dump: three trucks' SIVs at once. No day is asked; the truck nobody can date (its
+// SIV has no date printed) is marked alone; Confirm enters the clean SIVs into their
+// trucks and leaves that one; its day picked, the same Confirm enters it.
 //
 // Every paper is invented (client/test/fixtures/syntheticPapers.mjs, rendered by
 // fixtures/make-photofill-papers.mjs) and its numbers differ on every run. The test
@@ -156,22 +160,48 @@ async function assertOnTop(driver, id, where) {
 }
 const panelText = (driver) => driver.execute(() => document.querySelector('[data-testid="truckload-panel"]')?.textContent || '');
 const cardCount = (driver) => driver.execute(() => document.querySelectorAll('[data-testid="photofill-continue"]').length);
-// The one question papers by photo adds: the papers' printed date is not the day after
-// the day taken. Tapping the day before the printed date answers it.
-async function answerDayIfAsked(driver) {
-  if (!await driver.execute(() => Boolean(document.querySelector('[data-testid="photofill-day-question"]')))) return false;
-  await clickTestId(driver, 'photofill-day-expected');
-  await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-day-question"]')).isExisting()), { timeout: 10000 });
-  return true;
+// The day the truck came is never asked of papers that carry their printed date.
+async function assertNoDayAsked(driver, where) {
+  const marks = await driver.execute(() => document.querySelectorAll('[data-testid="photofill-day-mark"]').length);
+  assert(marks === 0, `no day is asked (${where}: ${marks})`);
 }
-// The day question, once for each truckload the papers go to: one after the other.
-async function answerEveryDay(driver) {
-  for (let i = 0; i < 4; i += 1) {
-    if (!await driver.execute(() => Boolean(document.querySelector('[data-testid="photofill-day-question"]')))) return;
-    await clickTestId(driver, 'photofill-day-expected');
-    await driver.pause(1500);
+const statusOf = (driver) => driver.execute(() => Object.fromEntries([...document.querySelectorAll('[data-testid="review-siv"]')]
+  .map((c) => [c.dataset.deliveryNo, c.querySelector('[data-testid="review-paper-status"]')?.textContent.trim()])));
+const summaryText = (driver) => driver.execute(() => document.querySelector('[data-testid="photofill-summary"]')?.textContent.trim() || '');
+const truckDayOf = (row) => new Date(row.received_at).toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+// The match question, if Confirm asks one: each article answered with the SKU this run made for it.
+async function answerMatchQuestion(driver, target) {
+  const question = await driver.$('[data-testid="siv-match-question"]');
+  if (!await question.waitForDisplayed({ timeout: 5000 }).then(() => true).catch(() => false)) return 0;
+  const asked = await driver.execute(() => [...document.querySelectorAll('[data-testid="siv-match-question"] p.font-semibold')]
+    .map((p) => p.textContent.replace(/\D/g, '')));
+  for (const [i, article] of asked.entries()) {
+    const sku = target[noZeros(article)]?.answer;
+    assert(Boolean(sku), `the match question asks about article ${article}, one this run expects to answer`);
+    const picked = await driver.executeAsync((index, term, doneCb) => {
+      const input = document.querySelectorAll('[data-testid="siv-match-question"] input[role="combobox"]')[index];
+      input.focus();
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      setter.call(input, term);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      setTimeout(() => {
+        const option = input.closest('div.rounded-lg').querySelector('li[role="option"] button');
+        if (!option) { doneCb(false); return; }
+        option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        doneCb(true);
+      }, 400);
+    }, i, sku);
+    assert(picked, `answered article ${article} with ${sku}`);
   }
-  throw new Error('the day question kept coming back');
+  if (asked.length) await driver.saveScreenshot(`${shots}/photofill-match-question.png`);
+  const confirmed = await driver.execute(() => {
+    const b = [...document.querySelectorAll('[data-testid="siv-match-question"] button')].find((x) => /Remember and confirm/.test(x.textContent));
+    if (!b || b.disabled) return false;
+    b.click();
+    return true;
+  });
+  assert(confirmed, 'Remember and confirm');
+  return asked.length;
 }
 // Confirm, then Done: back to whatever the photo screen was opened from.
 async function confirmAndDone(driver) {
@@ -268,53 +298,19 @@ async function run() {
 
     // The review: the two SIVs read clean; the load manifest set aside in one line.
     const statuses = await driver.execute(() => [...document.querySelectorAll('[data-testid="review-paper-status"]')].map((e) => e.textContent.trim()));
-    assert(statuses.length === 2 && statuses.every((s) => s === 'Ready'), `both SIVs are Ready (${statuses.join(', ')})`);
+    assert(statuses.length === 2 && statuses.every((s) => s === 'Clean'), `both SIVs are Clean (${statuses.join(', ')})`);
     const deliveryNos = await driver.execute(() => [...document.querySelectorAll('[data-testid="review-delivery-no"]')].map((e) => e.value));
     assert(made.delivery_nos.every((d) => deliveryNos.includes(d)), `both Delivery Nos were read (${deliveryNos.join(', ')})`);
     assert(await (await driver.$('[data-testid="photofill-set-aside"]')).isExisting(), 'the load manifest is set aside, not entered');
     assert(await driver.execute(() => document.querySelectorAll('[data-testid="review-mark"]').length) === 0, 'a clean read raises no mark');
-    // Today is not the day before the papers' printed date: the one day question.
-    assert(await driver.execute(() => document.querySelectorAll('[data-testid="photofill-day-question"]').length) === 1,
-      'the day the truck came is asked once for the truck');
-    await driver.execute(() => document.querySelector('[data-testid="photofill-day-question"]')?.scrollIntoView({ block: 'start' }));
-    await driver.saveScreenshot(`${shots}/photofill-day-question.png`);
-    assert(await driver.execute(() => document.querySelector('[data-testid="photofill-confirm"]').disabled), 'Confirm waits for the answer');
-    assert(await answerDayIfAsked(driver), 'answered with one tap');
+    // Today is not the day after the papers' printed date, and still nothing is asked.
+    await assertNoDayAsked(driver, 'one truck, papers entered days later');
+    assert(!await driver.execute(() => document.querySelector('[data-testid="photofill-confirm"]').disabled), 'Confirm is on');
     await driver.saveScreenshot(`${shots}/photofill-review-clean.png`);
 
     // Confirm, answering the match question for any article this store has not matched.
     await clickTestId(driver, 'photofill-confirm');
-    const question = await driver.$('[data-testid="siv-match-question"]');
-    if (await question.waitForDisplayed({ timeout: 5000 }).then(() => true).catch(() => false)) {
-      const asked = await driver.execute(() => [...document.querySelectorAll('[data-testid="siv-match-question"] p.font-semibold')]
-        .map((p) => p.textContent.replace(/\D/g, '')));
-      for (const [i, article] of asked.entries()) {
-        const sku = target[noZeros(article)]?.answer;
-        assert(Boolean(sku), `the match question asks about article ${article}, one this run expects to answer`);
-        const picked = await driver.executeAsync((index, term, doneCb) => {
-          const input = document.querySelectorAll('[data-testid="siv-match-question"] input[role="combobox"]')[index];
-          input.focus();
-          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-          setter.call(input, term);
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-          setTimeout(() => {
-            const option = input.closest('div.rounded-lg').querySelector('li[role="option"] button');
-            if (!option) { doneCb(false); return; }
-            option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-            doneCb(true);
-          }, 400);
-        }, i, sku);
-        assert(picked, `answered article ${article} with ${sku}`);
-      }
-      if (asked.length) await driver.saveScreenshot(`${shots}/photofill-match-question.png`);
-      const confirmed = await driver.execute(() => {
-        const b = [...document.querySelectorAll('[data-testid="siv-match-question"] button')].find((x) => /Remember and confirm/.test(x.textContent));
-        if (!b || b.disabled) return false;
-        b.click();
-        return true;
-      });
-      assert(confirmed, 'Remember and confirm');
-    }
+    await answerMatchQuestion(driver, target);
     const where = await driver.$('[data-testid="photofill-result-truckload"]');
     await where.waitForDisplayed({ timeout: 60000 });
     const whereText = (await where.getText()).trim();
@@ -326,9 +322,10 @@ async function run() {
     const rows = list.filter((t) => (t.sivs || []).some((x) => noZeros(x.load_no) === noZeros(made.shipment_no)));
     assert(rows.length === 1, `one truckload holds Load No ${made.shipment_no}`);
     assert(Number(rows[0].siv_count) === 2, `it holds both SIVs (${rows[0].siv_count})`);
-    // The papers are printed 12/03/2026: the day answered is the day before.
-    const truckDay = new Date(rows[0].received_at).toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
-    assert(truckDay === '2026-12-02', `the truckload is dated the day answered, not today (${truckDay})`);
+    // The papers are printed 12/03/2026: the truck came the day before, a first guess.
+    const truckDay = truckDayOf(rows[0]);
+    assert(truckDay === '2026-12-02', `the truckload is dated the day before its papers' printed date, not today (${truckDay})`);
+    assert(rows[0].day_source === 'guess', `and it is a first guess the AR may replace (${rows[0].day_source})`);
     const after = await stockOf();
     const expected = {};
     for (const [article, cases] of Object.entries(ARTICLES)) expected[target[article].id] = (expected[target[article].id] || 0) + cases;
@@ -378,7 +375,7 @@ async function run() {
     await pickAll(driver, 1);
     pages = await waitReadingDone(driver, 1, 'one SIV, from the list');
     assert(pages[0].state === 'read', `the SIV was read (${pages[0].caption})`);
-    await answerDayIfAsked(driver);
+    await assertNoDayAsked(driver, 'one SIV, from the list');
     await confirmAndDone(driver);
     const openedSecond = await driver.waitUntil(async () => driver.execute((no) => {
       const row = [...document.querySelectorAll('[data-testid="siv-list-row"]')].find((r) => r.offsetParent && r.dataset.deliveryNo === no);
@@ -410,7 +407,7 @@ async function run() {
     await pickAll(driver, 2);
     pages = await waitReadingDone(driver, 2, 'the other SIV, inside the truckload');
     assert(pages.every((p) => p.state === 'read'), `both pages were read (${pages.map((p) => p.caption).join(' | ')})`);
-    assert(!await answerDayIfAsked(driver), 'joining the truckload of the day already answered asks nothing');
+    await assertNoDayAsked(driver, 'joining a truckload');
     await confirmAndDone(driver);
     await waitForTestId(driver, 'truckload-panel');
     await driver.waitUntil(async () => { const t = await panelText(driver); return t.includes(sivA2) && t.includes(sivB2); },
@@ -480,11 +477,98 @@ async function run() {
     await driver.waitUntil(async () => (await cardCount(driver)) === before2, { timeout: 10000, timeoutMsg: 'the left-behind card is still on the Incoming list' });
     assert(true, 'a card left behind with its photo file gone opens and is thrown away');
 
+    await dumpOfTrucks(driver, made, target);
     if (standIn) await secondReader(driver, n);
   } finally {
     await driver.deleteSession().catch(() => {});
     removeTestPhotos();
   }
+}
+
+// ── A dump: several trucks' papers at once ─────────────────────────────────────
+// Three trucks: two SIVs printed 12/08, one printed 12/10, and one SIV with no date
+// printed. No day is asked of the first two; the third is marked alone. Confirm enters
+// the three clean SIVs and leaves it; its day picked, the same Confirm enters it.
+async function dumpOfTrucks(driver, made, target) {
+  const [d1, d2, d3, d4] = made.dump;
+  if (standIn) addStandInAnswers(standIn, made.dump.map((spec, i) => [made.files.find((f) => f.endsWith(`dump/${i + 1}-siv.jpg`)), sivAnswers(spec)[0]]));
+  await clickTestId(driver, 'truckload-photo');
+  await waitForTestId(driver, 'photofill-take');
+  onlyThesePhotos(made.dump.map((_, i) => made.files.find((f) => f.endsWith(`dump/${i + 1}-siv.jpg`))));
+  await pickAll(driver, 4);
+  const pages = await waitReadingDone(driver, 4, 'a dump of three trucks');
+  assert(pages.every((p) => p.state === 'read'), `the four SIVs were read (${pages.map((p) => p.caption).join(' | ')})`);
+
+  // Only the truck nobody could date is marked; the others are clean with no day asked.
+  const marks = await driver.execute(() => [...document.querySelectorAll('[data-testid="photofill-day-mark"]')]
+    .map((m) => ({ load: m.dataset.loadNo, reason: m.dataset.reason, text: m.textContent })));
+  assert(marks.length === 1 && marks[0].load === d4.load_no && marks[0].reason === 'unread',
+    `the undatable truck alone is marked for its day (${JSON.stringify(marks)})`);
+  const status = await statusOf(driver);
+  assert(status[d4.delivery_no] === 'Day to pick', `its SIV waits for its day (${status[d4.delivery_no]})`);
+  assert([d1, d2, d3].every((d) => status[d.delivery_no] === 'Clean'), `the other trucks' SIVs are clean (${JSON.stringify(status)})`);
+  assert(/^3 SIVs clean · 1 not yet/.test(await summaryText(driver)), `the Confirm area counts them (${await summaryText(driver)})`);
+  await driver.execute(() => document.querySelector('[data-testid="photofill-day-mark"]')?.scrollIntoView({ block: 'start' }));
+  await driver.saveScreenshot(`${shots}/photofill-dump-marked.png`);
+
+  // Confirm: the three clean SIVs are entered; the marked one stays.
+  await clickTestId(driver, 'photofill-confirm');
+  await answerMatchQuestion(driver, target);
+  await waitForTestId(driver, 'photofill-entered-some', { timeout: 60000 });
+  const said = await driver.execute(() => document.querySelector('[data-testid="photofill-entered-some"]').textContent.trim());
+  assert(/^Entered: 3 SIVs\. 1 SIV still to enter\./.test(said), `the screen says what was entered and what remains ("${said}")`);
+  assert(await driver.execute(() => document.querySelector('[data-testid="photofill-confirm"]').disabled), 'nothing clean is left to Confirm');
+  await driver.execute(() => document.querySelector('[data-testid="photofill-entered-some"]')?.scrollIntoView({ block: 'start' }));
+  await driver.saveScreenshot(`${shots}/photofill-dump-entered-some.png`);
+  const truckOf = async (loadNo) => {
+    const list = await api(`/incoming/truckloads?q=${loadNo}`);
+    return list.find((t) => (t.sivs || []).some((x) => noZeros(x.load_no) === noZeros(loadNo))) || null;
+  };
+  let t1 = null;
+  await driver.waitUntil(async () => { t1 = await truckOf(d1.load_no); return Number(t1?.siv_count) === 2; },
+    { timeout: 60000, interval: 2000, timeoutMsg: `the truckload of Load No ${d1.load_no} does not hold its two SIVs` });
+  assert(truckDayOf(t1) === '2026-12-07' && t1.day_source === 'guess', `Load No ${d1.load_no}: the day before its SIVs' date, a first guess (${truckDayOf(t1)}, ${t1.day_source})`);
+  const t2 = await truckOf(d3.load_no);
+  assert(t2 && truckDayOf(t2) === '2026-12-09' && t2.day_source === 'guess', `Load No ${d3.load_no}: its own day (${t2 && truckDayOf(t2)}, ${t2?.day_source})`);
+  assert(!(await truckOf(d4.load_no)), `Load No ${d4.load_no} is not entered yet`);
+
+  // Its day picked, the same Confirm enters it.
+  await clickTestId(driver, 'photofill-day-pick');
+  await waitForTestId(driver, 'truckload-day-save');
+  await driver.execute(() => {
+    const input = document.querySelector('[data-testid="truckload-day"] input[type="date"]');
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, '2026-12-11');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await clickTestId(driver, 'truckload-day-save');
+  await driver.waitUntil(async () => (await statusOf(driver))[d4.delivery_no] === 'Clean', { timeout: 10000, timeoutMsg: 'the SIV did not become clean once its day was picked' });
+  await assertNoDayAsked(driver, 'its day picked');
+  await clickTestId(driver, 'photofill-confirm');
+  await waitForTestId(driver, 'photofill-result', { timeout: 60000 });
+  const result = await driver.execute(() => document.querySelector('[data-testid="photofill-result"]').textContent);
+  assert(/Entered: 4 SIVs\./.test(result), 'the result names the whole set, whichever Confirm entered it');
+  await driver.saveScreenshot(`${shots}/photofill-dump-result.png`);
+  let t3 = null;
+  await driver.waitUntil(async () => { t3 = await truckOf(d4.load_no); return Boolean(t3); }, { timeout: 60000, interval: 2000, timeoutMsg: `Load No ${d4.load_no} was not entered` });
+  assert(truckDayOf(t3) === '2026-12-11' && t3.day_source === 'person', `Load No ${d4.load_no}: the day picked, a person's (${truckDayOf(t3)}, ${t3.day_source})`);
+  assert(Number((await truckOf(d1.load_no)).siv_count) === 2, 'nothing was entered twice');
+  await clickTestId(driver, 'photofill-done');
+  await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-screen"]')).isExisting()), { timeout: 10000 });
+
+  // The truckload's page says where its day came from.
+  await driver.waitUntil(async () => driver.execute((no) => {
+    const row = [...document.querySelectorAll('[data-testid="siv-list-row"]')].find((r) => r.offsetParent && r.dataset.deliveryNo === no);
+    if (!row) return false;
+    row.click();
+    return true;
+  }, d1.delivery_no), { timeout: 30000, interval: 2000, timeoutMsg: 'the dump\'s first SIV is not on the Incoming sheet' });
+  await waitForTestId(driver, 'truckload-day-source');
+  const source = await driver.execute(() => document.querySelector('[data-testid="truckload-day-source"]').textContent.trim());
+  assert(source === 'From the SIV’s printed date', `the truckload says its day is from the printed date ("${source}")`);
+  await driver.saveScreenshot(`${shots}/photofill-dump-truckload-day.png`);
+  await driver.execute(() => document.querySelector('[aria-label="Close truckload"]')?.click());
+  await driver.waitUntil(async () => !(await (await driver.$('[data-testid="truckload-panel"]')).isExisting()), { timeout: 10000 });
 }
 
 // ── The second reader ─────────────────────────────────────────────────────────
@@ -537,7 +621,7 @@ async function secondReader(driver, n) {
   const prices = await driver.execute((no) => [...document.querySelectorAll(`[data-testid="review-siv"][data-delivery-no="${no}"] [data-testid="review-unit-price"]`)].map((i) => i.value), truck.sivB.delivery_no);
   assert(prices[0] === '480.00', `the price the sums settle is the one filled (${prices.join(', ')})`);
   await driver.execute((no) => document.querySelector(`[data-testid="review-siv"][data-delivery-no="${no}"] [data-testid="review-siv-toggle"]`).click(), truck.sivB.delivery_no);
-  await answerEveryDay(driver);
+  await assertNoDayAsked(driver, 'second reader: two trucks');
   await driver.saveScreenshot(`${shots}/photofill-second-clean.png`);
   await confirmAndDone(driver);
 
@@ -595,7 +679,6 @@ async function secondReader(driver, n) {
     assert(waitingText === 'Waiting for the second reading.', `the paper says it waits for its second reading ("${waitingText}")`);
     const filled = await driver.execute(() => document.querySelector('[data-testid="review-siv"]')?.dataset.deliveryNo);
     assert(filled === truck.sivA.delivery_no, `the device's own reading shows at once (${filled})`);
-    await answerEveryDay(driver);
     await driver.saveScreenshot(`${shots}/photofill-second-waiting.png`);
     const summary = await driver.execute(() => document.querySelector('[data-testid="photofill-summary"]').textContent.trim());
     assert(/Waiting for the second reading of 1 SIV/.test(summary), `the Confirm area says what it waits for ("${summary}")`);
@@ -605,12 +688,12 @@ async function secondReader(driver, n) {
   } finally {
     connection(true);
   }
-  // Back: it is sent by itself, and the paper is Ready.
+  // Back: it is sent by itself, and the paper is Clean.
   await waitSecondReadings(driver, 'second reader: connection back');
   await driver.waitUntil(async () => !(await driver.execute(() => document.querySelector('[data-testid="photofill-confirm"]').disabled)),
     { timeout: 30000, interval: 1000, timeoutMsg: 'Confirm did not open once the second reading came in' });
   const status = await driver.execute(() => document.querySelector('[data-testid="review-paper-status"]').textContent.trim());
-  assert(status === 'Ready', `with the connection back the second reading came in by itself: ${status}`);
+  assert(status === 'Clean', `with the connection back the second reading came in by itself: ${status}`);
   await confirmAndDone(driver);
 }
 

@@ -146,7 +146,8 @@ export async function changeTruckloadDay(target, day, { patch }) {
   const records = await listRecords().catch(() => []);
   for (const r of records) {
     if (r.status === QUEUED && target?.client_key && r.payload?.truckload_key === target.client_key) {
-      await patchQueuedPayload(r.id, { received_at: day });
+      // A day a person set: never a first guess the AR may replace (migration 060).
+      await patchQueuedPayload(r.id, { received_at: day, day_source: 'person' });
     }
   }
   return null;

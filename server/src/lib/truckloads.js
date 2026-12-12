@@ -70,11 +70,20 @@ async function rememberClientKey(client, clientKey, truckloadId) {
   );
 }
 
-async function createTruckload(client, { receivedAt, numberKey, userId, clientKey, summary }) {
+// Where a new truckload's day came from (migration 060): 'guess' only when the device
+// says its day is a first guess from the SIVs' printed date and gives that day; every
+// other truckload is dated by a person, as before.
+const DAY_SOURCES = new Set(['guess', 'person']);
+function normalizeDaySource(value) {
+  return DAY_SOURCES.has(value) ? value : 'person';
+}
+
+async function createTruckload(client, { receivedAt, numberKey, userId, clientKey, summary, daySource = 'person' }) {
+  const guess = normalizeDaySource(daySource) === 'guess' && receivedAt ? receivedAt : null;
   const { rows: [t] } = await client.query(
-    `INSERT INTO supplier_truckloads (received_at, number_key, created_by)
-     VALUES (COALESCE($1::timestamptz, NOW()), $2, $3) RETURNING *`,
-    [receivedAt || null, numberKey || null, userId]
+    `INSERT INTO supplier_truckloads (received_at, number_key, created_by, day_source, day_guess)
+     VALUES (COALESCE($1::timestamptz, NOW()), $2, $3, $4, $5::date) RETURNING *`,
+    [receivedAt || null, numberKey || null, userId, guess ? 'guess' : 'person', guess]
   );
   await rememberClientKey(client, clientKey, t.id);
   await logTruckload(client, t.id, 'created', summary || 'Truckload started', userId);
@@ -91,7 +100,8 @@ async function createTruckload(client, { receivedAt, numberKey, userId, clientKe
  *      then the paper's own (Shipment Number / Load No), leading zeros ignored. This is
  *      what keeps two tablets that entered the same truck blind from ending up with two
  *      truckloads: the second joins the first instead.
- *   4. a new truckload, on the day the device gave.
+ *   4. a new truckload, on the day the device gave — a first guess when `daySource`
+ *      says so (migration 060). Joining an existing truckload never touches its day.
  *
  * A target that has been voided in the meantime is passed over (so a paper entered
  * blind into it is never lost) and `passedOver` names it for the history. Locks the
@@ -99,7 +109,7 @@ async function createTruckload(client, { receivedAt, numberKey, userId, clientKe
  */
 async function placeInTruckload(client, {
   truckloadId = null, truckloadKey = null, numberHint = null, ownNumber = null,
-  receivedAt = null, userId, newSummary,
+  receivedAt = null, userId, newSummary, daySource = 'person',
 }) {
   let passedOver = null;
 
@@ -137,7 +147,7 @@ async function placeInTruckload(client, {
   }
 
   const t = await createTruckload(client, {
-    receivedAt, numberKey: keys[0] || null, userId, clientKey: truckloadKey, summary: newSummary,
+    receivedAt, numberKey: keys[0] || null, userId, clientKey: truckloadKey, summary: newSummary, daySource,
   });
   return { truckload: t, how: 'new', passedOver };
 }
@@ -294,6 +304,7 @@ module.exports = {
   logTruckload,
   lockTruckload,
   lockNumber,
+  normalizeDaySource,
   createTruckload,
   placeInTruckload,
   refreshTruckloadNumber,
