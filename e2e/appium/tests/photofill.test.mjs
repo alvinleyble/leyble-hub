@@ -1,18 +1,19 @@
-// Incoming papers by photo, on one device against one throwaway LOCAL backend: start a
-// truckload by photo, take one photo with the device camera (the emulator's made-up scene
-// must come back as a photo and be refused), pick the synthetic papers of one truck in
-// the system photo picker in any order (one page sideways, one SIV photographed twice, a
-// page that is no paper), answer the match question, Confirm, and
-// check that stock went up by the SIVs' cases and the truckload is Complete. Then reopen
-// the truckload and open one of its photos full screen.
+// Incoming papers by photo, on one device against one throwaway LOCAL backend: Add papers
+// by photo from the Incoming list, take one photo with the device camera (the emulator's
+// made-up scene must come back as a photo and be refused), pick the synthetic papers of
+// one truck in the system photo picker in any order (one page sideways, one SIV
+// photographed twice, a page that is no paper, the load manifest — set aside, never
+// entered), answer the one day question (the papers are dated the day after a day that is
+// not today), answer the match question, Confirm, and check that stock went up by the
+// SIVs' cases and both SIVs are on one truckload, the truckload of their Load No. Then
+// reopen the truckload and open one of its photos full screen.
 //
-// Then, inside an open truckload: Add papers by photo must be what a tap reaches (on top
-// of the truckload, not under it), and Done must land back on the same truckload showing
-// the paper just added — twice, once while the truckload is still only on this device and
-// once after it synced. Last, a set of photos with no paper read: "Throw these photos
-// away" is offered and takes its card off the Incoming list; removing its only photo does
-// too; and a card the old screen left behind (its photo file already gone) opens and is
-// thrown away.
+// Then a second truck: one SIV from the list starts its truckload; inside that truckload,
+// Add papers by photo must be what a tap reaches (on top of the truckload, not under it),
+// and Done must land back on the same truckload showing the paper just added. Last, a set
+// of photos with no paper read: "Throw these photos away" is offered and takes its card
+// off the Incoming list; removing its only photo does too; and a card the old screen left
+// behind (its photo file already gone) opens and is thrown away.
 //
 // Every paper is invented (client/test/fixtures/syntheticPapers.mjs, rendered by
 // fixtures/make-photofill-papers.mjs) and its numbers differ on every run. The test
@@ -123,14 +124,13 @@ async function assertOnTop(driver, id, where) {
 }
 const panelText = (driver) => driver.execute(() => document.querySelector('[data-testid="truckload-panel"]')?.textContent || '');
 const cardCount = (driver) => driver.execute(() => document.querySelectorAll('[data-testid="photofill-continue"]').length);
-async function clickButton(driver, text) {
-  const clicked = await driver.execute((t) => {
-    const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === t && x.offsetParent);
-    if (!b) return false;
-    b.click();
-    return true;
-  }, text);
-  assert(clicked, `tapped "${text}"`);
+// The one question papers by photo adds: the papers' printed date is not the day after
+// the day taken. Tapping the day before the printed date answers it.
+async function answerDayIfAsked(driver) {
+  if (!await driver.execute(() => Boolean(document.querySelector('[data-testid="photofill-day-question"]')))) return false;
+  await clickTestId(driver, 'photofill-day-expected');
+  await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-day-question"]')).isExisting()), { timeout: 10000 });
+  return true;
 }
 // Confirm, then Done: back to whatever the photo screen was opened from.
 async function confirmAndDone(driver) {
@@ -215,18 +215,25 @@ async function run() {
     pages = await waitReadingDone(driver, 6, 'second pick');
     const refusals = pages.filter((p) => p.state === 'refused').map((p) => p.refusal).sort();
     assert(JSON.stringify(refusals) === JSON.stringify(['not-paper']), `the page that is no paper was refused, and nothing for its size (${refusals.join(', ')})`);
-    const repeats = await driver.$('[data-testid="photofill-repeats"]');
-    assert(await repeats.isDisplayed(), `the person is told SIV B was photographed twice: "${(await repeats.getText()).trim()}"`);
+    assert(await driver.execute(() => document.querySelectorAll('[data-testid="review-siv"]').length) === 2,
+      'SIV B photographed twice is counted once: still two SIVs to review');
     await driver.execute(() => document.querySelector('[data-testid="photofill-page"][data-state="refused"]')?.scrollIntoView({ block: 'center' }));
     await driver.saveScreenshot(`${shots}/photofill-refused.png`);
 
-    // The review: the two SIVs and the manifest, read clean, and the papers check agrees.
+    // The review: the two SIVs read clean; the load manifest set aside in one line.
     const statuses = await driver.execute(() => [...document.querySelectorAll('[data-testid="review-paper-status"]')].map((e) => e.textContent.trim()));
-    assert(statuses.length === 3 && statuses.every((s) => s === 'Ready'), `the load manifest and both SIVs are Ready (${statuses.join(', ')})`);
+    assert(statuses.length === 2 && statuses.every((s) => s === 'Ready'), `both SIVs are Ready (${statuses.join(', ')})`);
     const deliveryNos = await driver.execute(() => [...document.querySelectorAll('[data-testid="review-delivery-no"]')].map((e) => e.value));
     assert(made.delivery_nos.every((d) => deliveryNos.includes(d)), `both Delivery Nos were read (${deliveryNos.join(', ')})`);
-    assert(await (await driver.$('[data-testid="photofill-check-agree"]')).isExisting(), 'the load manifest and the SIVs agree');
-    await driver.execute(() => document.querySelector('[data-testid="photofill-check"]')?.scrollIntoView({ block: 'start' }));
+    assert(await (await driver.$('[data-testid="photofill-set-aside"]')).isExisting(), 'the load manifest is set aside, not entered');
+    assert(await driver.execute(() => document.querySelectorAll('[data-testid="review-mark"]').length) === 0, 'a clean read raises no mark');
+    // Today is not the day before the papers' printed date: the one day question.
+    assert(await driver.execute(() => document.querySelectorAll('[data-testid="photofill-day-question"]').length) === 1,
+      'the day the truck came is asked once for the truck');
+    await driver.execute(() => document.querySelector('[data-testid="photofill-day-question"]')?.scrollIntoView({ block: 'start' }));
+    await driver.saveScreenshot(`${shots}/photofill-day-question.png`);
+    assert(await driver.execute(() => document.querySelector('[data-testid="photofill-confirm"]').disabled), 'Confirm waits for the answer');
+    assert(await answerDayIfAsked(driver), 'answered with one tap');
     await driver.saveScreenshot(`${shots}/photofill-review-clean.png`);
 
     // Confirm, answering the match question for any article this store has not matched.
@@ -262,17 +269,20 @@ async function run() {
       });
       assert(confirmed, 'Remember and confirm');
     }
-    const complete = await driver.$('[data-testid="photofill-result-complete"]');
-    await complete.waitForDisplayed({ timeout: 60000 });
-    assert(true, `the result says: "${(await complete.getText()).trim()}"`);
+    const where = await driver.$('[data-testid="photofill-result-truckload"]');
+    await where.waitForDisplayed({ timeout: 60000 });
+    const whereText = (await where.getText()).trim();
+    assert(whereText.includes(made.shipment_no), `the result says where the SIVs went: "${whereText}"`);
     await driver.saveScreenshot(`${shots}/photofill-confirmed.png`);
 
-    // The backend: one truckload, Complete, and stock up by each article's cases.
+    // The backend: one truckload, the one of their Load No, and stock up by each article's cases.
     const list = await api(`/incoming/truckloads?q=${made.shipment_no}`);
-    const rows = (Array.isArray(list) ? list : list.truckloads || list.rows || []).filter((t) => noZeros(t.shipment_no) === noZeros(made.shipment_no));
-    assert(rows.length === 1, `one truckload holds Shipment Number ${made.shipment_no}`);
-    assert(rows[0].status === 'complete', `that truckload is Complete (${rows[0].status})`);
+    const rows = list.filter((t) => (t.sivs || []).some((x) => noZeros(x.load_no) === noZeros(made.shipment_no)));
+    assert(rows.length === 1, `one truckload holds Load No ${made.shipment_no}`);
     assert(Number(rows[0].siv_count) === 2, `it holds both SIVs (${rows[0].siv_count})`);
+    // The papers are printed 12/03/2026: the day answered is the day before.
+    const truckDay = new Date(rows[0].received_at).toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+    assert(truckDay === '2026-12-02', `the truckload is dated the day answered, not today (${truckDay})`);
     const after = await stockOf();
     const expected = {};
     for (const [article, cases] of Object.entries(ARTICLES)) expected[target[article].id] = (expected[target[article].id] || 0) + cases;
@@ -292,7 +302,7 @@ async function run() {
     assert(opened, 'the truckload is on the Incoming list');
     await waitForTestId(driver, 'truckload-photos');
     const thumbs = await driver.$$('[data-testid="truckload-photo-strip"] [data-testid="paper-photo-thumb"]');
-    assert(thumbs.length === 4, `the truckload shows the 4 photos its papers were read from (${thumbs.length})`);
+    assert(thumbs.length === 4, `the truckload shows the 4 photos its papers were read from, the set-aside load manifest's included (${thumbs.length})`);
     await driver.execute(() => document.querySelector('[data-testid="truckload-photos"]')?.scrollIntoView({ block: 'start' }));
     await driver.saveScreenshot(`${shots}/photofill-truckload-photos.png`);
     await driver.execute(() => document.querySelector('[data-testid="truckload-photo-strip"] [data-testid="paper-photo-thumb"]').click());
@@ -312,10 +322,27 @@ async function run() {
     const file2 = (name) => made2.files.find((f) => f.endsWith(name));
     const [sivA2, sivB2] = made2.delivery_nos;
 
-    // A truckload started on this device, open, and papers by photo opened from it.
-    await clickTestId(driver, 'truckload-new');
-    await clickButton(driver, 'Start truckload');
-    await waitForTestId(driver, 'truckload-add-photo');
+    // One SIV from the list: no truckload is started first, the SIV starts the truckload
+    // of its Load No.
+    await clickTestId(driver, 'truckload-photo');
+    await waitForTestId(driver, 'photofill-take');
+    onlyThesePhotos([file2('clean/3-siv-b.jpg')]);
+    await pickAll(driver, 1);
+    pages = await waitReadingDone(driver, 1, 'one SIV, from the list');
+    assert(pages[0].state === 'read', `the SIV was read (${pages[0].caption})`);
+    await answerDayIfAsked(driver);
+    await confirmAndDone(driver);
+    const openedSecond = await driver.waitUntil(async () => driver.execute((ship) => {
+      const row = [...document.querySelectorAll('[data-testid="truckload-row"]')].find((r) => r.offsetParent && r.textContent.includes(ship));
+      if (!row) return false;
+      row.click();
+      return true;
+    }, made2.shipment_no), { timeout: 60000, interval: 2000, timeoutMsg: 'the second truckload is not on the Incoming list' });
+    assert(openedSecond, `SIV ${sivB2} started the truckload of Load No ${made2.shipment_no}`);
+    await waitForTestId(driver, 'truckload-panel');
+    await driver.waitUntil(async () => (await panelText(driver)).includes(sivB2), { timeout: 30000, interval: 1000, timeoutMsg: `the truckload does not show SIV ${sivB2}` });
+
+    // Inside it: papers by photo lies on top, and closing it goes back to the same truckload.
     await clickTestId(driver, 'truckload-add-photo');
     await waitForTestId(driver, 'photofill-take');
     await assertOnTop(driver, 'photofill-take', 'opened inside a truckload');
@@ -323,34 +350,19 @@ async function run() {
     await assertOnTop(driver, 'photofill-close', 'opened inside a truckload');
     assert(await (await driver.$('[data-testid="truckload-panel"]')).isExisting(), 'the truckload stays open underneath');
     await driver.saveScreenshot(`${shots}/photofill-from-truckload.png`);
-
-    // Close it: back on the same truckload.
     await clickTestId(driver, 'photofill-close');
     await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-screen"]')).isExisting()), { timeout: 10000 });
-    assert(/Started on this device/.test(await panelText(driver)), 'X goes back to the same truckload, still open');
+    assert((await panelText(driver)).includes(sivB2), 'X goes back to the same truckload, still open');
 
-    // One SIV by photo; Confirm, Done: back on the truckload, the SIV on it.
+    // The other SIV by photo from inside it; Confirm, Done: back on the truckload, both SIVs on it.
     await clickTestId(driver, 'truckload-add-photo');
     await waitForTestId(driver, 'photofill-take');
     await assertOnTop(driver, 'photofill-pick', 'opened again');
-    onlyThesePhotos([file2('clean/3-siv-b.jpg')]);
-    await pickAll(driver, 1);
-    pages = await waitReadingDone(driver, 1, 'one SIV, inside the truckload');
-    assert(pages[0].state === 'read', `the SIV was read (${pages[0].caption})`);
-    await confirmAndDone(driver);
-    await waitForTestId(driver, 'truckload-panel');
-    await driver.waitUntil(async () => (await panelText(driver)).includes(sivB2), { timeout: 30000, interval: 1000, timeoutMsg: `the truckload does not show SIV ${sivB2}` });
-    assert(true, `Done lands back on the same truckload, showing SIV ${sivB2} just added`);
-
-    // Once it synced it is the server's truckload: add the other SIV the same way.
-    await driver.waitUntil(async () => !/Started on this device/.test(await panelText(driver)), { timeout: 60000, interval: 2000, timeoutMsg: 'the truckload did not sync' });
-    await clickTestId(driver, 'truckload-add-photo');
-    await waitForTestId(driver, 'photofill-take');
-    await assertOnTop(driver, 'photofill-take', 'opened inside the synced truckload');
     onlyThesePhotos([file2('clean/2-siv-a-page2.jpg'), file2('clean/4-siv-a-page1-sideways.jpg')]);
     await pickAll(driver, 2);
-    pages = await waitReadingDone(driver, 2, 'the other SIV, inside the synced truckload');
+    pages = await waitReadingDone(driver, 2, 'the other SIV, inside the truckload');
     assert(pages.every((p) => p.state === 'read'), `both pages were read (${pages.map((p) => p.caption).join(' | ')})`);
+    assert(!await answerDayIfAsked(driver), 'joining the truckload of the day already answered asks nothing');
     await confirmAndDone(driver);
     await waitForTestId(driver, 'truckload-panel');
     await driver.waitUntil(async () => { const t = await panelText(driver); return t.includes(sivA2) && t.includes(sivB2); },

@@ -7,14 +7,15 @@ import { depositsFromEmpties } from '../../utils/sivReturns.js';
 import { toCentavos } from '../../utils/sivTotals.js';
 import { sizeKey, sizeList } from '../../offline/emptySizes.js';
 import { Dialog } from './TruckloadDialogs.jsx';
-import { emptyReturnedRow, filledLines, fullBack } from './sivForm.js';
+import { emptyFullRow, emptyReturnedRow, filledLines, fullBack, withFullRows } from './sivForm.js';
 
 // Returns: what went back on the truck, as the family writes it in the SIV's RETURNS
-// box after unloading. Typed, never read from a photo.
+// box after unloading. Typed, never read from a photo. The one place what went back is
+// typed.
 //
-//   Full     the BO and Cancelled already typed on each item, shown again here and never
-//            asked twice — with, where the EMPTIES block cannot tell it, the container
-//            deposit per case of those cases
+//   Full     rows of an item of this SIV, a number of cases, and BO or Cancelled (BO
+//            unless changed) — with, where the EMPTIES block cannot tell it, the
+//            container deposit per case of that item's full cases
 //   Empties  rows of a size in the family's words ("Kasalo", "8z") and a number of cases;
 //            any size can go back on any SIV
 //
@@ -27,16 +28,9 @@ const SUB = 'text-base font-semibold text-slate-900';
 const NEW_SIZE = '__new__';
 
 const centsOf = (v) => { try { return toCentavos(v); } catch { return undefined; } };
-const itemName = (l) => [l.article_no, l.description].filter((x) => String(x || '').trim()).join(' · ') || 'Item';
-
-function backWords(l) {
-  const parts = [];
-  const bo = Number(l.bo_cases) || 0;
-  const cancelled = Number(l.cancelled_cases) || 0;
-  if (bo) parts.push(`BO ${bo}`);
-  if (cancelled) parts.push(`Cancelled ${cancelled}`);
-  return parts.join(' · ');
-}
+const itemName = (l, i) => [l.article_no, l.description].filter((x) => String(x || '').trim()).join(' · ') || `Item ${i + 1}`;
+const KIND_BUTTON = `h-12 min-w-[6rem] px-4 text-base font-semibold border focus-visible:outline-none focus-visible:ring-2
+                     focus-visible:ring-blue-600 disabled:opacity-60`;
 
 /**
  * @param {object}   form        the SIV form state (sivForm.js)
@@ -46,13 +40,21 @@ function backWords(l) {
  * @param {object}  [errors]     { returnedErrors, lineErrors } from validateSivForm
  * @param {boolean} [locked]     read-only (a paper already entered)
  */
-export default function ReturnsSection({ form, onForm, sizes, onSizes, errors = {}, locked = false }) {
+export default function ReturnsSection({ form: rawForm, onForm: setRaw, sizes, onSizes, errors = {}, locked = false }) {
   const [asking, setAsking] = useState(null);     // { rowKey } — a new size
   const [changing, setChanging] = useState(null); // { rowKey, name, deposit } — a size's deposit
   const [typing, setTyping] = useState(() => new Set()); // line keys whose deposit is being typed over
 
+  const form = withFullRows(rawForm);
+  // Every change goes back with each item's BO and Cancelled worked out from the rows.
+  const onForm = (fn) => setRaw((f) => withFullRows(fn(withFullRows(f))));
   const lines = filledLines(form);
-  const back = lines.filter((l) => fullBack(l) > 0);
+  const fullRows = form.full_rows || [];
+  const fullErrors = errors.fullErrors || {};
+  const lineByKey = new Map(lines.map((l) => [l._key, l]));
+  // The deposit is asked once per item, under its first Full row.
+  const depositRowFor = new Map();
+  for (const r of fullRows) if (r.line_key && !depositRowFor.has(r.line_key)) depositRowFor.set(r.line_key, r._key);
   const inferred = depositsFromEmpties({
     lines: lines.map((l) => ({ cases: Number(l.cases) })),
     empties: form.empties,
@@ -66,6 +68,13 @@ export default function ReturnsSection({ form, onForm, sizes, onSizes, errors = 
   const setLine = (key, field, value) => onForm((f) => ({
     ...f, lines: f.lines.map((l) => (l._key === key ? { ...l, [field]: value } : l)),
   }));
+  const setFull = (key, patch) => onForm((f) => ({
+    ...f, full_rows: f.full_rows.map((r) => (r._key === key ? { ...r, ...patch } : r)),
+  }));
+  const addFull = () => onForm((f) => ({
+    ...f, full_rows: [...f.full_rows, emptyFullRow(lines.length === 1 ? { line_key: lines[0]._key } : {})],
+  }));
+  const removeFull = (key) => onForm((f) => ({ ...f, full_rows: f.full_rows.filter((r) => r._key !== key) }));
   const setRow = (key, patch) => onForm((f) => ({
     ...f, returned_empties: (f.returned_empties || []).map((r) => (r._key === key ? { ...r, ...patch } : r)),
   }));
@@ -110,73 +119,74 @@ export default function ReturnsSection({ form, onForm, sizes, onSizes, errors = 
       {/* ── Full ───────────────────────────────────────────── */}
       <div>
         <p className={SUB}>Full</p>
-        {back.length === 0 ? (
-          <p className="text-base text-slate-700 mt-1" data-testid="returns-full-none">
-            No BO or Cancelled on the items. Type them on each item above.
-          </p>
-        ) : (
-          <>
-            <p className="text-sm text-slate-600 mt-1 mb-2">The BO and Cancelled typed on the items. Change them on the item.</p>
-            <ul className="space-y-3">
-              {back.map((l) => {
-                const inf = inferredFor(l);
-                const typed = String(l.return_deposit_per_case ?? '').trim() !== '';
-                const showInput = typed || typing.has(l._key) || !inf.known;
-                const err = lineErrors[l._key]?.return_deposit_per_case;
-                return (
-                  <li key={l._key} className="p-3 rounded-lg border border-slate-300 bg-white" data-testid="returns-full-item">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <p className="text-base text-slate-900 min-w-0 break-words">{itemName(l)}</p>
-                      <p className="text-base font-semibold text-slate-900 whitespace-nowrap">{backWords(l)}</p>
-                    </div>
-                    {showInput ? (
-                      <div className="mt-2">
-                        <FormField
-                          label="Deposit per case for these (₱)"
-                          hint={inf.known
-                            ? `From the paper it would be ${formatPeso((inf.deposit || 0) / 100)}. Clear the box to use that.`
-                            : 'The EMPTIES block does not tell it. Type it from the paper — 0.00 if it comes in plastic.'}
-                          error={err}
-                        >
-                          <input type="text" inputMode="decimal" value={l.return_deposit_per_case ?? ''} disabled={locked}
-                                 onChange={(e) => setLine(l._key, 'return_deposit_per_case', e.target.value)}
-                                 className={`${INPUT} text-right tabular-nums sm:max-w-[12rem] ${err ? INPUT_ERR : (!inf.known && !typed ? 'border-amber-500 bg-amber-50' : '')}`}
-                                 data-testid="returns-deposit-input" />
-                        </FormField>
-                      </div>
-                    ) : (
-                      <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3">
-                        <p className="text-base text-slate-700" data-testid="returns-deposit-known">
-                          Deposit {formatPeso(inf.deposit / 100)} a case
-                          <span className="text-sm text-slate-600">
-                            {inf.source === 'empties'
-                              ? ` · from the EMPTIES line ${[inf.empties?.code, inf.empties?.description].filter(Boolean).join(' ')}`.trimEnd()
-                              : inf.source === 'no_containers' ? ' · nothing on this SIV carries a deposit' : ' · not in the EMPTIES block'}
-                          </span>
-                        </p>
-                        {!locked && (
-                          <Button variant="ghost" size="sm" className="text-blue-800 underline"
-                                  onClick={() => setTyping((s) => new Set(s).add(l._key))} data-testid="returns-deposit-type">
-                            Type a different deposit
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </>
+        {fullRows.length === 0 && <p className="text-base text-slate-700 mt-1 mb-2" data-testid="returns-full-none">None.</p>}
+        <div className="space-y-3 mt-2">
+          {fullRows.map((r, i) => {
+            const fe = fullErrors[r._key] || {};
+            const l = lineByKey.get(r.line_key);
+            const askDeposit = l && depositRowFor.get(l._key) === r._key && fullBack(l) > 0;
+            return (
+              <div key={r._key} className="p-3 rounded-lg border border-slate-300 bg-white" data-testid="returns-full-row">
+                <div className="flex items-start gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,7rem)] gap-3 flex-1 min-w-0">
+                    <FormField label="Item" error={fe.line_key}>
+                      <select value={r.line_key} onChange={(e) => setFull(r._key, { line_key: e.target.value })} disabled={locked}
+                              className={`${INPUT} ${fe.line_key ? INPUT_ERR : ''}`} aria-label={`Item, full row ${i + 1}`}
+                              data-testid="returns-full-item">
+                        <option value="">Choose…</option>
+                        {lines.map((x, xi) => <option key={x._key} value={x._key}>{itemName(x, xi)}</option>)}
+                      </select>
+                    </FormField>
+                    <FormField label="Cases" error={fe.cases} className="max-w-[10rem] sm:max-w-none">
+                      <input type="number" min="1" step="1" inputMode="numeric" value={r.cases} disabled={locked}
+                             onChange={(e) => setFull(r._key, { cases: e.target.value })}
+                             className={`${INPUT} ${fe.cases ? INPUT_ERR : ''}`} aria-label={`Cases, full row ${i + 1}`}
+                             data-testid="returns-full-cases" />
+                    </FormField>
+                  </div>
+                  {!locked && (
+                    <button type="button" onClick={() => removeFull(r._key)} aria-label={`Remove full row ${i + 1}`}
+                            className="mt-7 w-12 h-12 shrink-0 flex items-center justify-center rounded-lg text-slate-500
+                                       hover:text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600">
+                      <NavIcon name="close" className="w-6 h-6" />
+                    </button>
+                  )}
+                </div>
+                <div className="mt-3 inline-flex rounded-lg overflow-hidden" role="radiogroup" aria-label={`BO or Cancelled, full row ${i + 1}`}>
+                  {[['bo', 'BO'], ['cancelled', 'Cancelled']].map(([kind, label], k) => {
+                    const on = (r.kind || 'bo') === kind;
+                    return (
+                      <button key={kind} type="button" role="radio" aria-checked={on} disabled={locked}
+                              onClick={() => setFull(r._key, { kind })}
+                              className={`${KIND_BUTTON} ${k === 0 ? 'rounded-l-lg' : 'rounded-r-lg -ml-px'}
+                                          ${on ? 'bg-blue-700 text-white border-blue-700' : 'bg-white text-slate-800 border-slate-400 hover:bg-slate-50'}`}
+                              data-testid={`returns-full-${kind}`}>
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {askDeposit && (
+                  <FullDeposit line={l} inferred={inferredFor(l)} locked={locked} typing={typing.has(l._key)}
+                               error={lineErrors[l._key]?.return_deposit_per_case}
+                               onType={() => setTyping((t) => new Set(t).add(l._key))}
+                               onChange={(v) => setLine(l._key, 'return_deposit_per_case', v)} />
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {!locked && lines.length > 0 && (
+          <Button variant="secondary" className="mt-3 w-full sm:w-auto" onClick={addFull} data-testid="returns-full-add">
+            + Add full
+          </Button>
         )}
       </div>
 
       {/* ── Empties ────────────────────────────────────────── */}
       <div>
         <p className={SUB}>Empties</p>
-        <p className="text-sm text-slate-600 mt-1 mb-2">
-          Empties written on this SIV as going back, of any Coca-Cola product. They do not change stock.
-        </p>
-        {rows.length === 0 && <p className="text-base text-slate-700 mb-2" data-testid="returned-none">None.</p>}
+        {rows.length === 0 && <p className="text-base text-slate-700 mt-1 mb-2" data-testid="returned-none">None.</p>}
         <div className="space-y-3">
           {rows.map((r, i) => {
             const re = rowErrors[r._key] || {};
@@ -248,6 +258,44 @@ export default function ReturnsSection({ form, onForm, sizes, onSizes, errors = 
   );
 }
 
+/**
+ * The container deposit per case of one item's full cases. Shown as a plain line when
+ * the paper tells it; asked only when it cannot be told (or the person types over it).
+ */
+function FullDeposit({ line: l, inferred: inf, locked, typing, error: err, onType, onChange }) {
+  const typed = String(l.return_deposit_per_case ?? '').trim() !== '';
+  if (typed || typing || !inf.known) {
+    return (
+      <div className="mt-3">
+        <FormField
+          label="Deposit per case for these (₱)"
+          hint={inf.known
+            ? `From the paper it would be ${formatPeso((inf.deposit || 0) / 100)}. Clear the box to use that.`
+            : 'Not on the paper. 0.00 if it comes in plastic.'}
+          error={err}
+        >
+          <input type="text" inputMode="decimal" value={l.return_deposit_per_case ?? ''} disabled={locked}
+                 onChange={(e) => onChange(e.target.value)}
+                 className={`${INPUT} text-right tabular-nums sm:max-w-[12rem] ${err ? INPUT_ERR : (!inf.known && !typed ? 'border-amber-500 bg-amber-50' : '')}`}
+                 data-testid="returns-deposit-input" />
+        </FormField>
+      </div>
+    );
+  }
+  return (
+    <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3">
+      <p className="text-base text-slate-700" data-testid="returns-deposit-known">
+        Deposit {formatPeso(inf.deposit / 100)} a case
+      </p>
+      {!locked && (
+        <Button variant="ghost" size="sm" className="text-blue-800 underline" onClick={onType} data-testid="returns-deposit-type">
+          Type a different deposit
+        </Button>
+      )}
+    </div>
+  );
+}
+
 const depositError = (v) => {
   const c = centsOf(v);
   return c === null || c === undefined || c < 0 ? 'Type the deposit per case, e.g. 100.00.' : null;
@@ -279,8 +327,7 @@ export function NewSizeDialog({ sizes, onClose, onSave }) {
       )}
     >
       <div className="space-y-4">
-        <p className="text-base text-slate-700">Asked once. Every device will offer it after this.</p>
-        <FormField label="Size" required hint='The way you call it, e.g. "Kasalo"' error={errors.name}>
+        <FormField label="Size" required error={errors.name}>
           <input type="text" value={name} onChange={(e) => setName(e.target.value)} className={`${INPUT} ${errors.name ? INPUT_ERR : ''}`}
                  autoFocus data-testid="size-new-name" />
         </FormField>
@@ -323,9 +370,6 @@ export function ChangeDepositDialog({ name, initial, onClose, onSave }) {
           <input type="text" inputMode="decimal" value={deposit} onChange={(e) => setDeposit(e.target.value)}
                  className={`${INPUT} text-right tabular-nums ${error ? INPUT_ERR : ''}`} autoFocus data-testid="size-change-deposit" />
         </FormField>
-        <p className="text-base text-slate-700">
-          Used for this SIV and every SIV entered after. SIVs already entered keep the deposit they were entered with.
-        </p>
       </div>
     </Dialog>
   );

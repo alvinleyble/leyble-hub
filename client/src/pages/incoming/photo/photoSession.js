@@ -4,60 +4,71 @@
 //   1. photos in (camera or picked, several at once, any order), every one read whatever
 //      its size; a small one's paper says to check the figures (textReader.js)
 //   2. each photo read on the device, one at a time, with progress; a page that is
-//      neither an SIV nor a load manifest is refused
-//   3. the pages joined into papers (truckloadRead.js) and marked (reviewMarks.js)
-//   4. one Confirm enters every SIV and the load manifest through the same local-first
-//      paths as typing them (offline/truckloads.js), keeps the photos, and marks the
-//      truckload Complete when its papers are all in or the person accepts the gaps
+//      neither an SIV nor a load manifest is refused; a load manifest page is set aside
+//      (never entered, never questioned) and its photo kept with the truckload's
+//   3. the SIV pages joined into papers (truckloadRead.js) and marked (reviewMarks.js);
+//      each SIV goes to the live truckload with its Load No, else a new one dated the
+//      day the truck came (truckloadTarget.js) — two Load Nos, two truckloads
+//   4. one Confirm enters every SIV through the same local-first path as typing it
+//      (offline/truckloads.js) and keeps the photos
 //
 // The session is saved after every step (offline/paperPhotos.js), so leaving the screen
 // or closing the app in the middle loses nothing.
 
 import { paperNumberKey } from '../../../utils/sivTotals.js';
-import { computeTruckloadCheck, describeGaps } from '../../../utils/truckloadCheck.js';
 import { filledLines, formToPayload } from '../sivForm.js';
-import { filledManifestLines, manifestFormToPayload } from '../manifestForm.js';
+import { dayOf as storedDay, loadNoOf, numberKeysOf, truckloadForLoadNo } from '../truckloadTarget.js';
 import { placeSivPage } from './sivRead.js';
 import { pageKind, placeManifestPage } from './manifestRead.js';
 import { buildReviewPapers } from './truckloadRead.js';
-import { blocking, leftOut, manifestMarks, sivMarks } from './reviewMarks.js';
+import { blocking, leftOut, sivMarks } from './reviewMarks.js';
 import { readPhoto, removePhoto } from './textReader.js';
 import { newId } from '../../../offline/paperPhotos.js';
 
 const today = () => new Date().toLocaleDateString('en-CA');
-const dayOf = (v) => {
-  if (!v) return today();
-  const s = String(v);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const d = new Date(s);
-  return Number.isNaN(d.getTime()) ? today() : d.toLocaleDateString('en-CA');
+
+// The date printed on an SIV has been the day AFTER the truck came on every SIV read so
+// far. This rests on four papers only: change it here and the day question follows.
+export const PRINTED_DATE_DAYS_AFTER_TRUCK = 1;
+
+const addDays = (iso, n) => {
+  const d = new Date(`${iso}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return null;
+  d.setDate(d.getDate() + n);
+  return d.toLocaleDateString('en-CA');
 };
+/** The day the truck came, as an SIV's printed date tells it. */
+export const truckDayFromPrinted = (printed) => (printed ? addDays(printed, -PRINTED_DATE_DAYS_AFTER_TRUCK) : null);
 
 /**
  * A new session.
- * @param {object} [target]  the truckload the photos are for, when started inside one:
- *        a list row ({ id } on the server, or a `_local` row with its client_key). Left
- *        out when started from the Incoming list: the papers then join the truckload on
- *        the list that has their number, or start a new one.
+ * @param {object} [target]  the truckload, when started inside one: a list row ({ id } on
+ *        the server, or a `_local` row with its client_key). Its SIVs with no Load No (or
+ *        its own) stay on it; any other Load No goes where that number goes. Left out when
+ *        started from the Incoming list.
  */
 export function newSession(target = null) {
-  let t;
+  let t = null;
   if (target && !target._local && target.id && !String(target.id).startsWith('local-')) {
-    t = { kind: 'existing', id: target.id };
+    t = { kind: 'existing', id: target.id, received_at: storedDay(target.received_at) };
   } else if (target?.client_key) {
-    t = { kind: 'local', client_key: target.client_key };
-  } else {
-    t = { kind: 'new', client_key: newId('tl') };
+    t = { kind: 'local', client_key: target.client_key, received_at: storedDay(target.received_at) };
   }
   return {
     id: newId('ps'),
     created_at: new Date().toISOString(),
     target: t,
-    day: dayOf(target?.received_at),
+    // The day a NEW truckload of these papers came: today unless changed.
+    day: today(),
+    // Per truckload of this set: the day chosen in the day question, and that it was asked.
+    days: {},
+    // This device's key for each new truckload, made at Confirm and kept, so a second
+    // Confirm after a refusal puts the rest on the same truck.
+    newKeys: {},
     pages: [],
     papers: [],
+    setAside: [],
     repeats: [],
-    acceptGaps: false,
   };
 }
 
@@ -80,10 +91,20 @@ export function addPhotos(session, photos, source) {
  */
 export function resumeSession(session) {
   const again = (p) => p.state === 'reading' || (p.state === 'refused' && p.refusal === 'small');
-  return {
+  // A session saved by an older build had a target of its own for a new truckload and a
+  // load manifest paper: now each SIV finds its truckload, and a manifest is set aside.
+  const target = session.target && session.target.kind !== 'new' ? session.target : null;
+  return rebuild({
+    days: {},
+    newKeys: {},
+    setAside: [],
     ...session,
+    // An older build's day belonged to its target truckload unless that one was new.
+    day: ('days' in session || session.target?.kind === 'new') ? (session.day || today()) : today(),
+    target,
+    papers: (session.papers || []).filter((p) => p.kind === 'siv'),
     pages: session.pages.map((p) => (again(p) ? { ...p, state: 'waiting', refusal: null } : p)),
-  };
+  });
 }
 
 /**
@@ -129,8 +150,8 @@ function setPage(session, id, patch) {
 
 /** Rebuild the papers from the read pages, keeping the person's work on unchanged ones. */
 export function rebuild(session) {
-  const { papers, repeats } = buildReviewPapers(session.pages, session.papers);
-  return { ...session, papers, repeats };
+  const { papers, setAside, repeats } = buildReviewPapers(session.pages, session.papers);
+  return { ...session, papers, setAside, repeats };
 }
 
 /** Take a page out (the person removed a photo). Its file is deleted. */
@@ -144,9 +165,6 @@ export const reading = (session) => session.pages.some((p) => p.state === 'waiti
 
 // ── The review ──────────────────────────────────────────────────────────────
 
-const numberKeysOf = (t) => [t.shipment_no, t.number_key, ...(t.sivs || []).map((s) => s.load_no)]
-  .map(paperNumberKey).filter(Boolean);
-
 const mostCommon = (keys) => {
   const n = new Map();
   for (const k of keys) n.set(k, (n.get(k) || 0) + 1);
@@ -155,15 +173,88 @@ const mostCommon = (keys) => {
   return best ? best[0] : null;
 };
 
-/** The SIV papers and the manifest paper, as plain papers for the check. */
-const sivForCheck = (p) => ({
-  id: p.id, delivery_no: p.form.delivery_no, load_no: p.form.load_no,
-  items: filledLines(p.form).map((l) => ({ article_no: l.article_no, description: l.description, cases: Number(l.cases) || 0 })),
-});
-const manifestForCheck = (p) => ({
-  shipment_no: p.form.shipment_no,
-  lines: filledManifestLines(p.form).map((l) => ({ article_no: l.article_no, description: l.description, cases: Number(l.cases) || 0 })),
-});
+function rowDest(row) {
+  if (!row._local && row.id && !String(row.id).startsWith('local-')) {
+    return { key: `id:${row.id}`, kind: 'existing', id: row.id, row, number: loadNoOf(row), ownDay: storedDay(row.received_at) };
+  }
+  return { key: `ck:${row.client_key}`, kind: 'local', client_key: row.client_key, row, number: loadNoOf(row), ownDay: storedDay(row.received_at) };
+}
+
+function targetDest(target, truckloads) {
+  const row = target.kind === 'existing'
+    ? truckloads.find((t) => !t._local && String(t.id) === String(target.id))
+    : truckloads.find((t) => t._local && t.client_key === target.client_key);
+  if (row) return rowDest(row);
+  return target.kind === 'existing'
+    ? { key: `id:${target.id}`, kind: 'existing', id: target.id, row: null, number: null, ownDay: target.received_at || null }
+    : { key: `ck:${target.client_key}`, kind: 'local', client_key: target.client_key, row: null, number: null, ownDay: target.received_at || null };
+}
+
+/**
+ * Where each SIV of the session goes: the truckload it was opened from (no Load No, or
+ * its own), else the live truckload on the list with its Load No, else a new truckload —
+ * one per Load No, and one of its own for an SIV with no Load No.
+ */
+export function destinations(session, truckloads = []) {
+  const dests = new Map();
+  const destOf = new Map();
+  const target = session.target ? targetDest(session.target, truckloads) : null;
+  const targetKeys = target?.row ? numberKeysOf(target.row) : [];
+  // truckloadForLoadNo must not find the opened truckload itself.
+  const others = target ? truckloads.filter((t) => !(target.row && t === target.row)) : truckloads;
+  for (const p of session.papers || []) {
+    if (p.kind !== 'siv') continue;
+    const loadKey = paperNumberKey(p.form.load_no);
+    let d;
+    // A truckload with no Load No of its own takes the first Load No no other live
+    // truckload has.
+    const unnumberedTarget = target && !targetKeys.length && !truckloadForLoadNo(others, p.form.load_no)
+      && ![...dests.values()].some((x) => x.key === target.key && x.loadKey && x.loadKey !== loadKey);
+    if (target && (!loadKey || targetKeys.includes(loadKey) || unnumberedTarget)) d = target;
+    else if (!loadKey) d = { key: `new:paper:${p.id}`, kind: 'new', number: null, ownDay: null };
+    else {
+      const row = truckloadForLoadNo(truckloads, p.form.load_no);
+      d = row ? rowDest(row) : { key: `new:${loadKey}`, kind: 'new', number: String(p.form.load_no).trim(), ownDay: null };
+    }
+    if (!dests.has(d.key)) dests.set(d.key, { ...d, paperIds: [] });
+    const dest = dests.get(d.key);
+    dest.paperIds.push(p.id);
+    if (loadKey && !dest.loadKey) { dest.loadKey = loadKey; if (!dest.number) dest.number = String(p.form.load_no).trim(); }
+    destOf.set(p.id, d.key);
+  }
+  for (const d of dests.values()) {
+    const chosen = session.days?.[d.key]?.day;
+    d.day = chosen || (d.kind === 'new' ? session.day : (d.ownDay || session.day));
+  }
+  return { dests, destOf };
+}
+
+/**
+ * The one question this screen adds: per truckload of the set, when an SIV's printed date
+ * was read and the day taken is not the day before it. Never asked when the date was not
+ * read, never more than once per truckload, and gone once answered.
+ */
+export function dayQuestions(session, dests, view) {
+  const out = [];
+  for (const d of dests.values()) {
+    if (session.days?.[d.key]?.answered) continue;
+    const printed = mostCommon(view
+      .filter((v) => d.paperIds.includes(v.paper.id) && !v.leftOut && !v.paper.entered)
+      .map((v) => String(v.paper.form.invoice_date || '').trim())
+      .filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x)));
+    if (!printed) continue;
+    const expected = truckDayFromPrinted(printed);
+    if (expected && expected !== d.day) {
+      out.push({ destKey: d.key, number: d.number, kind: d.kind, printed, expected, taken: d.day });
+    }
+  }
+  return out;
+}
+
+/** The answer to a day question: the day the truck came, for that truckload only. */
+export function answerDay(session, destKey, day) {
+  return { ...session, days: { ...(session.days || {}), [destKey]: { day, answered: true } } };
+}
 
 /**
  * Everything the review screen shows, worked out from the session.
@@ -171,84 +262,35 @@ const manifestForCheck = (p) => ({
  * @param {object} session
  * @param {object} ctx
  * @param {object[]} ctx.truckloads   the Incoming list (server rows and this device's waiting ones)
- * @param {object|null} ctx.existing  the target truckload's papers when it already exists:
- *                                    { manifest, sivs } (sivs with their items)
  * @param {(key)=>object|null} ctx.findDuplicate  an SIV already entered with that Delivery No
- * @param {Map} [ctx.matches]         remembered article matches (articleMatches.js)
  */
-export function reviewState(session, { truckloads = [], existing = null, findDuplicate = null } = {}) {
-  const papers = session.papers || [];
-  const manifests = papers.filter((p) => p.kind === 'manifest');
-  const sivs = papers.filter((p) => p.kind === 'siv');
-
-  // Which truckload these papers go into.
-  let target = session.target;
-  const readManifestKey = paperNumberKey(manifests.find((p) => p.target === 'this')?.form.shipment_no);
-  const readLoadKey = mostCommon(sivs.map((p) => paperNumberKey(p.form.load_no)).filter(Boolean));
-  let joined = null;
-  if (target.kind === 'new') {
-    const key = readManifestKey || readLoadKey;
-    joined = key ? truckloads.find((t) => t.status !== 'voided' && !(t._local && t.client_key === target.client_key)
-      && numberKeysOf(t).includes(key)) : null;
-    if (joined) {
-      target = joined._local ? { kind: 'local', client_key: joined.client_key, joined: true } : { kind: 'existing', id: joined.id, joined: true };
-    }
-  }
-  const row = target.kind === 'existing'
-    ? truckloads.find((t) => String(t.id) === String(target.id)) || null
-    : truckloads.find((t) => t._local && t.client_key === target.client_key) || null;
-
-  const existingManifest = existing?.manifest || null;
-  const truckKey = paperNumberKey(existingManifest?.shipment_no) || readManifestKey
-    || paperNumberKey(row?.shipment_no) || mostCommon([
-      ...(existing?.sivs || []).map((s) => paperNumberKey(s.load_no)), ...sivs.map((p) => paperNumberKey(p.form.load_no)),
-    ].filter(Boolean));
+export function reviewState(session, { truckloads = [], findDuplicate = null } = {}) {
+  const papers = (session.papers || []).filter((p) => p.kind === 'siv');
 
   // An SIV read twice under one Delivery No after a correction: the later one waits.
   const seen = new Map();
   const repeatedInSession = new Set();
-  for (const p of sivs) {
+  for (const p of papers) {
     if (p.entered) continue;
     const k = paperNumberKey(p.form.delivery_no);
     if (!k) continue;
     if (seen.has(k)) repeatedInSession.add(p.id); else seen.set(k, p.id);
   }
 
-  let manifestTaken = Boolean(existingManifest);
   const view = papers.map((p) => {
-    let marks;
-    if (p.kind === 'siv') {
-      marks = sivMarks(p, {
-        findDuplicate: p.entered ? null : findDuplicate,
-        repeatedInSession,
-        truckKey,
-      });
-    } else {
-      const key = paperNumberKey(p.form.shipment_no);
-      const otherTruck = Boolean(truckKey && key && key !== truckKey);
-      const alreadyHasManifest = !otherTruck && manifestTaken && p.target === 'this' && !p.entered;
-      if (!otherTruck && p.target === 'this' && !p.entered) manifestTaken = true;
-      marks = manifestMarks(p, { alreadyHasManifest, otherTruck });
-    }
+    const marks = sivMarks(p, { findDuplicate: p.entered ? null : findDuplicate, repeatedInSession });
     const out = leftOut(p, marks);
     return { paper: p, marks, leftOut: out, blocking: out || p.entered ? [] : blocking(marks) };
   });
 
-  const goingHere = view.filter((v) => !v.leftOut && v.paper.target === 'this');
-  const checkManifest = existingManifest
-    || (goingHere.find((v) => v.paper.kind === 'manifest') ? manifestForCheck(goingHere.find((v) => v.paper.kind === 'manifest').paper) : null);
-  const checkSivs = [
-    ...(existing?.sivs || []),
-    ...goingHere.filter((v) => v.paper.kind === 'siv' && !v.paper.entered).map((v) => sivForCheck(v.paper)),
-  ];
-  const check = computeTruckloadCheck({ manifest: checkManifest, sivs: checkSivs });
-  const gaps = describeGaps(check);
+  const { dests, destOf } = destinations(session, truckloads);
+  const days = dayQuestions(session, dests, view);
   const toEnter = view.filter((v) => !v.leftOut && !v.paper.entered);
-  const unresolved = toEnter.reduce((n, v) => n + v.blocking.length, 0);
+  const unresolved = toEnter.reduce((n, v) => n + v.blocking.length, 0) + days.length;
   const stillReading = reading(session);
 
   return {
-    target, joined, row, truckKey, view, check, gaps,
+    view, dests, destOf, dayQuestions: days, setAside: session.setAside || [],
     toEnter, unresolved, stillReading,
     canConfirm: !stillReading && toEnter.length > 0 && unresolved === 0,
   };
@@ -290,54 +332,46 @@ export function applyAnswers(session, answers) {
 // ── Confirm ─────────────────────────────────────────────────────────────────
 
 /**
- * Enter everything: the load manifest first (it names the truck), then each SIV — each
- * through the same local-first path as typing it, so each adds its stock exactly as an
- * SIV confirmed today does, and without a connection each waits to sync. Then the photos
- * are kept, and the truckload is marked Complete when its papers are all in or the
- * person accepted the gaps — that needs a connection and every paper synced.
+ * Enter every SIV, each through the same local-first path as typing it, so each adds its
+ * stock exactly as an SIV confirmed today does, and without a connection each waits to
+ * sync. Each goes to its own truckload (destinations above). A day chosen in the day
+ * question is the day of that truckload: a new one starts with it; one that already
+ * exists is changed to it. Then the photos are kept — a set-aside load manifest's with
+ * the truckload of its Shipment Number (else the first one entered).
  *
  * @param {object} session
  * @param {object} state            reviewState(session, …)
  * @param {object} io
- * @param {Function} io.logManifest  logManifestLocalFirst
  * @param {Function} io.logSiv       logSivIntoTruckload
  * @param {Function} io.save         persist the session after each paper
  * @param {Function} io.keepPhotos   keep the photos of the entered papers
- * @param {Function} io.complete     (truckloadRef, { acceptGaps, gaps }) → { complete, reason }
+ * @param {Function} [io.setDay]     (target, day) change an existing truckload's day
  * @param {string}   io.profileKey
- * @returns {Promise<{ session, entered, refused, complete, reason }>}
+ * @returns {Promise<{ session, entered, refused, where, dayNotChanged }>}
  */
 export async function confirmSession(session, state, io) {
   let s = session;
   const entered = [];
   const refused = [];
-  const ordered = [...state.toEnter].sort((a, b) => (a.paper.kind === 'manifest' ? -1 : 0) - (b.paper.kind === 'manifest' ? -1 : 0));
+  const keys = { ...(s.newKeys || {}) };
 
-  // The truckload for papers staying on it; a new one per other truck's number.
-  const here = state.target.kind === 'existing'
-    ? { id: state.target.id }
-    : { _local: true, client_key: state.target.client_key, received_at: s.day,
-        number_hint: state.truckKey || undefined };
-  const others = new Map();
-  const targetFor = (p) => {
-    if (p.target === 'this') return here;
-    if (p.target?.truckload_id) return { id: p.target.truckload_id };
-    const number = p.kind === 'siv' ? p.form.load_no : p.form.shipment_no;
-    const key = paperNumberKey(number) || p.id;
-    if (!others.has(key)) others.set(key, { _local: true, client_key: newId('tl'), received_at: s.day, number_hint: number || undefined });
-    return others.get(key);
+  const targetFor = async (d) => {
+    if (d.kind === 'existing') return { id: d.id };
+    if (d.kind === 'local') return { _local: true, client_key: d.client_key, received_at: d.day, number_hint: d.number || undefined };
+    if (!keys[d.key]) {
+      keys[d.key] = newId('tl');
+      s = await io.save({ ...s, newKeys: { ...keys } });
+    }
+    return { _local: true, client_key: keys[d.key], received_at: d.day, number_hint: d.number || undefined };
   };
 
-  for (const v of ordered) {
+  for (const v of state.toEnter) {
     const p = v.paper;
-    const target = targetFor(p);
+    const d = state.dests.get(state.destOf.get(p.id));
+    const target = await targetFor(d);
     let result;
     try {
-      if (p.kind === 'manifest') {
-        result = await io.logManifest(manifestFormToPayload(p.form), target, { profileKey: io.profileKey });
-      } else {
-        result = await io.logSiv(formToPayload({ ...p.form, received_at: s.day }), target, { profileKey: io.profileKey });
-      }
+      result = await io.logSiv(formToPayload({ ...p.form, received_at: d.day }), target, { profileKey: io.profileKey });
     } catch (err) {
       result = { refused: err?.message || 'It did not save.' };
     }
@@ -349,44 +383,71 @@ export async function confirmSession(session, state, io) {
     const where = result?.truckloadFields || {};
     s = await io.save(setPaper(s, p.id, {
       error: null,
-      entered: { at: new Date().toISOString(), synced: Boolean(result?.synced), delivery_ref: result?.deliveryRef || null, truckload: where },
+      entered: {
+        at: new Date().toISOString(), synced: Boolean(result?.synced), delivery_ref: result?.deliveryRef || null,
+        truckload: where, dest: { key: d.key, kind: d.kind, number: d.number, day: d.day },
+      },
     }));
-    entered.push(p);
+    entered.push({ paper: p, dest: d, target: { id: where.truckload_id ?? target.id ?? null, client_key: where.truckload_key ?? target.client_key ?? null } });
     await io.keepPhotos(s.pages.filter((pg) => p.pageIds.includes(pg.id)).map((pg) => {
       const groupPage = (p.pages || []).find((x) => x.id === pg.id);
       return {
         id: pg.id,
         photo: pg.photo,
         page: { n: groupPage?.n ?? null, of: groupPage?.of ?? null },
-        paper: p.kind === 'siv'
-          ? { kind: 'siv', number: p.form.delivery_no, delivery_ref: result?.deliveryRef || null }
-          : { kind: 'manifest', number: p.form.shipment_no },
+        paper: { kind: 'siv', number: p.form.delivery_no, delivery_ref: result?.deliveryRef || null },
         truckload: {
           id: where.truckload_id ?? target.id ?? null,
           client_key: where.truckload_key ?? target.client_key ?? null,
-          number: p.kind === 'siv' ? (p.form.load_no || state.truckKey) : p.form.shipment_no,
+          number: p.form.load_no || d.number || null,
         },
       };
     }));
   }
 
-  let complete = false;
-  let reason = null;
-  if (!refused.length && entered.some((p) => p.target === 'this')) {
-    const wantComplete = state.check.allAgree || (s.acceptGaps && state.gaps.length > 0);
-    if (wantComplete) {
-      try {
-        const res = await io.complete(here, { acceptGaps: state.gaps.length > 0, gaps: state.gaps });
-        complete = Boolean(res?.complete);
-        reason = res?.reason || null;
-      } catch (err) {
-        reason = err?.message || 'not-confirmed';
-      }
-    } else {
-      reason = 'gaps';
+  // A day chosen for a truckload that already exists changes that truckload's day.
+  const dayNotChanged = [];
+  for (const d of state.dests.values()) {
+    const chosen = s.days?.[d.key];
+    if (!chosen?.answered || d.kind === 'new' || chosen.day === d.ownDay) continue;
+    if (!entered.some((e) => e.dest.key === d.key)) continue;
+    try {
+      await io.setDay?.(d.kind === 'existing' ? { id: d.id } : { _local: true, client_key: d.client_key }, chosen.day);
+    } catch {
+      dayNotChanged.push(d);
     }
   }
-  return { session: s, entered, refused, complete, reason };
+
+  // A load manifest photographed with the papers: never entered, its photo kept.
+  const keptPages = new Set(s.keptPages || []);
+  if (entered.length) {
+    for (const m of state.setAside || []) {
+      const mk = paperNumberKey(m.number);
+      const home = entered.find((e) => mk && paperNumberKey(e.paper.form.load_no) === mk) || entered[0];
+      const fresh = m.pageIds.filter((id) => !keptPages.has(id));
+      if (!fresh.length) continue;
+      await io.keepPhotos(s.pages.filter((pg) => fresh.includes(pg.id)).map((pg) => {
+        const groupPage = (m.pages || []).find((x) => x.id === pg.id);
+        return {
+          id: pg.id,
+          photo: pg.photo,
+          page: { n: groupPage?.n ?? null, of: groupPage?.of ?? null },
+          paper: { kind: 'manifest', number: m.number || null },
+          truckload: { id: home.target.id, client_key: home.target.client_key, number: m.number || home.paper.form.load_no || null },
+        };
+      }));
+      fresh.forEach((id) => keptPages.add(id));
+    }
+    s = await io.save({ ...s, keptPages: [...keptPages] });
+  }
+
+  // Where each SIV went, one line per truckload.
+  const byDest = new Map();
+  for (const e of entered) {
+    if (!byDest.has(e.dest.key)) byDest.set(e.dest.key, { kind: e.dest.kind, number: e.dest.number, day: e.dest.day, sivs: [] });
+    byDest.get(e.dest.key).sivs.push(e.paper.form.delivery_no || '—');
+  }
+  return { session: s, entered: entered.map((e) => e.paper), refused, where: [...byDest.values()], dayNotChanged };
 }
 
 function setPaper(session, id, patch) {
@@ -395,7 +456,7 @@ function setPaper(session, id, patch) {
 
 /** Files of pages that were not kept with a paper: refused photos and repeats. */
 export function pagesToDiscard(session) {
-  const keep = new Set(session.papers.filter((p) => p.entered).flatMap((p) => p.pageIds));
+  const keep = new Set([...session.papers.filter((p) => p.entered).flatMap((p) => p.pageIds), ...(session.keptPages || [])]);
   return session.pages.filter((pg) => !keep.has(pg.id));
 }
 

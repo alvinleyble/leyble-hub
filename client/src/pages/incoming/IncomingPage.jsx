@@ -12,22 +12,32 @@ import Spinner from '../../components/ui/Spinner';
 import Button from '../../components/ui/Button';
 import OfflineBanner from '../../components/ui/OfflineBanner';
 import { loadWithCache, TRUCKLOADS_CACHE } from '../../offline/backOfficeCache.js';
-import { mergeTruckloads, newTruckloadKey, queuedPapers } from '../../offline/truckloads.js';
+import { mergeTruckloads, queuedPapers } from '../../offline/truckloads.js';
 import { subscribeOutbox } from '../../offline/outbox.js';
 import { loadArticleMatches } from '../../offline/articleMatches.js';
 import { paperNumberKey } from '../../utils/sivTotals.js';
 import TruckloadPanel, { Pill } from './TruckloadPanel.jsx';
+import DeliveryFormModal from './DeliveryFormModal.jsx';
 import PhotoFillScreen from './photo/PhotoFillScreen.jsx';
 import SivListScreen from './SivListScreen.jsx';
 import PartnerKonnectScreen from './partnerkonnect/PartnerKonnectScreen.jsx';
 import { listSessions, subscribePhotoSessions } from '../../offline/paperPhotos.js';
-import { TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
+import { fmtDay } from './TruckloadDialogs.jsx';
 import {
-  MARKS, TRUCKLOAD_STATUS, plural, statusLabel, statusTone, truckloadNumber,
+  MARKS, plural, statusLabel, statusTone, truckloadNumber,
 } from './truckloadStatus.js';
 
 // The Incoming list: one row per truckload (migration 054) — the day the truck came, its
-// number, its status and marks, how many SIVs and cases.
+// Load No, its marks, how many SIVs and cases. There is no step to start a truckload: an
+// SIV goes to the live truckload with its Load No, or starts one.
+
+/**
+ * A truckload with nothing on it is not shown: one left behind when its last SIV was
+ * voided or moved to the truckload of its corrected Load No, or one holding only a load
+ * manifest (those are no longer entered). `siv_count` counts live SIVs only. Nothing is
+ * deleted; a voided truckload shows.
+ */
+export const shownOnList = (t) => t.status === 'voided' || t._waiting > 0 || Number(t.siv_count || 0) > 0;
 
 /**
  * The filters GET /incoming/truckloads applies, applied here instead when the rows came
@@ -57,7 +67,7 @@ export function filterTruckloads(rows, { query, status, fromDate, toDate }) {
 function Marks({ t }) {
   return (
     <>
-      <Pill tone={statusTone(t.status)} testId="truckload-row-status">{statusLabel(t.status)}</Pill>
+      {t.status === 'voided' && <Pill tone={statusTone(t.status)} testId="truckload-row-status">{statusLabel(t.status)}</Pill>}
       {t.total_differs && <Pill tone={MARKS.totalDiffers.tone} testId="truckload-row-total-differs">{MARKS.totalDiffers.label}</Pill>}
       {t._waiting > 0 && <TagBadge kind="unsynced" />}
     </>
@@ -71,10 +81,10 @@ export default function IncomingPage() {
   const [truckloads, setTruckloads] = useState([]);
   const [loading, setLoading]       = useState(true);
   const [opened, setOpened]         = useState(null);
-  const [starting, setStarting]     = useState(false);
+  const [typing, setTyping]         = useState(false);
 
   const [query, setQuery]       = useState('');
-  const [status, setStatus]     = useState('');
+  const status = '';
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate]     = useState('');
 
@@ -93,7 +103,7 @@ export default function IncomingPage() {
   // PartnerKonnect itself, inside the app: sign in, and its statement is read and kept.
   const [partnerKonnect, setPartnerKonnect] = useState(false);
 
-  const hasFilters = Boolean(query.trim() || status || fromDate || toDate);
+  const hasFilters = Boolean(query.trim() || fromDate || toDate);
 
   // ADR 0015 §9 — readable offline from a bounded local copy. Only the unfiltered list
   // is cached; offline, the filters are applied to that copy here.
@@ -101,7 +111,6 @@ export default function IncomingPage() {
     if (!silent) setLoading(true);
     const params = new URLSearchParams();
     if (query.trim()) params.set('q', query.trim());
-    if (status) params.set('status', status);
     if (fromDate) params.set('from_date', fromDate);
     if (toDate) params.set('to_date', toDate);
     const qs = params.toString();
@@ -156,7 +165,7 @@ export default function IncomingPage() {
   }, [load, loadQueued]);
 
   const all = mergeTruckloads(truckloads, queued);
-  const display = filterTruckloads(all, { query, status, fromDate, toDate });
+  const display = filterTruckloads(all, { query, status, fromDate, toDate }).filter(shownOnList);
 
   // The live SIV already holding a Delivery No, as far as this device can see. The
   // server is the final word.
@@ -172,28 +181,18 @@ export default function IncomingPage() {
   };
 
   const activeFilters = [
-    status && { key: 'status', label: statusLabel(status), onRemove: () => setStatus('') },
     fromDate && { key: 'from', label: `From ${fmtDay(fromDate)}`, onRemove: () => setFromDate('') },
     toDate && { key: 'to', label: `To ${fmtDay(toDate)}`, onRemove: () => setToDate('') },
   ].filter(Boolean);
 
   const reloadAll = async () => { await Promise.all([load({ silent: true }), loadQueued()]); };
 
-  const startTruckload = (day) => {
-    setStarting(false);
-    const key = newTruckloadKey();
-    setOpened({
-      id: `local-${key}`, _local: true, client_key: key, received_at: day, status: 'incomplete',
-      sivs: [], siv_count: 0, cases_total: 0, client_keys: [],
-    });
-  };
-
   return (
     <Page>
       <PageHeader
         title="Incoming Supplies"
-        primary={{ label: '+ New truckload', shortLabel: '+ Truckload', onClick: () => setStarting(true), testId: 'truckload-new' }}
-        actions={[{ label: 'Start by photo', icon: 'camera', onClick: () => setPhotoFill({}), testId: 'truckload-photo' }]}
+        primary={{ label: 'Add papers by photo', shortLabel: 'Papers by photo', onClick: () => setPhotoFill({}), testId: 'truckload-photo' }}
+        actions={[{ label: 'Type an SIV', icon: 'edit', onClick: () => setTyping(true), testId: 'siv-type' }]}
       />
 
       {/* The list of Coca-Cola articles: latest MSRP per article, and the pairs. */}
@@ -238,17 +237,11 @@ export default function IncomingPage() {
         className={SECTION_GAP}
         value={query}
         onChange={setQuery}
-        placeholder="Delivery No, Load No or Shipment Number"
-        ariaLabel="Search by Delivery No, Load No, Shipment Number or supplier"
+        placeholder="Delivery No or Load No"
+        ariaLabel="Search by Delivery No or Load No"
         active={activeFilters}
         panel={(
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <FilterField label="Status">
-              <select value={status} onChange={(e) => setStatus(e.target.value)} className={FILTER_INPUT} aria-label="Status">
-                <option value="">All</option>
-                {Object.entries(TRUCKLOAD_STATUS).map(([code, s]) => <option key={code} value={code}>{s.label}</option>)}
-              </select>
-            </FilterField>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <FilterField label="From">
               <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)}
                      className={FILTER_INPUT} aria-label="From date" />
@@ -265,7 +258,7 @@ export default function IncomingPage() {
         <div className="flex items-center justify-center h-64"><Spinner size="lg" /></div>
       ) : display.length === 0 ? (
         <p className="text-center text-slate-500 text-base py-20">
-          {hasFilters ? 'No truckloads match your search.' : 'No truckloads entered yet. Start one when a truck comes.'}
+          {hasFilters ? 'No truckloads match your search.' : 'No truckloads entered yet.'}
         </p>
       ) : (
         <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
@@ -278,7 +271,7 @@ export default function IncomingPage() {
                 data-testid="truckload-row"
                 title={truckloadNumber(t)}
                 titleRight={plural(Number(t.cases_total || 0), 'case')}
-                meta={`Came ${fmtDay(t.received_at)} · ${plural(Number(t.siv_count || 0), 'SIV')}${t.shipment_no ? '' : ' · no load manifest'}`}
+                meta={`Came ${fmtDay(t.received_at)} · ${plural(Number(t.siv_count || 0), 'SIV')}`}
                 badges={[<Marks key="m" t={t} />]}
               />
             ))}
@@ -289,10 +282,9 @@ export default function IncomingPage() {
               <tr className="bg-slate-50 text-slate-600 text-sm uppercase tracking-wider border-b border-slate-400">
                 <th className="text-left px-5 py-3 font-semibold">Truck came</th>
                 <th className="text-left px-5 py-3 font-semibold">Truckload</th>
-                <th className="text-left px-5 py-3 font-semibold">Status</th>
                 <th className="text-right px-5 py-3 font-semibold">SIVs</th>
                 <th className="text-right px-5 py-3 font-semibold">Cases</th>
-                <th className="text-left px-5 py-3 font-semibold">Load manifest</th>
+                <th className="text-left px-5 py-3 font-semibold"><span className="sr-only">Marks</span></th>
               </tr>
             </thead>
             <tbody>
@@ -303,10 +295,9 @@ export default function IncomingPage() {
                 >
                   <td className="px-5 py-4 whitespace-nowrap">{fmtDay(t.received_at)}</td>
                   <td className="px-5 py-4 font-semibold text-slate-900">{truckloadNumber(t)}</td>
-                  <td className="px-5 py-4"><div className="flex flex-wrap gap-1.5"><Marks t={t} /></div></td>
                   <td className="px-5 py-4 text-right tabular-nums">{Number(t.siv_count || 0)}</td>
                   <td className="px-5 py-4 text-right tabular-nums">{Number(t.cases_total || 0)}</td>
-                  <td className="px-5 py-4 text-slate-700">{t.shipment_no ? 'In' : '—'}</td>
+                  <td className="px-5 py-4"><div className="flex flex-wrap gap-1.5"><Marks t={t} /></div></td>
                 </tr>
               ))}
             </tbody>
@@ -314,11 +305,12 @@ export default function IncomingPage() {
         </div>
       )}
 
-      {starting && (
-        <TruckloadDayDialog
-          title="New truckload" confirmLabel="Start truckload"
-          note="Then add its load manifest and its SIVs. Nothing is saved until you add a paper."
-          onClose={() => setStarting(false)} onSave={startTruckload}
+      {typing && (
+        <DeliveryFormModal
+          truckloads={all}
+          findDuplicate={findDuplicate(null)}
+          onClose={() => setTyping(false)}
+          onSaved={() => { setTyping(false); reloadAll(); }}
         />
       )}
 
@@ -363,7 +355,6 @@ export default function IncomingPage() {
           sessionId={photoFill.sessionId || null}
           target={photoFill.target || null}
           truckloads={all}
-          queued={queued}
           findDuplicate={findDuplicate}
           onClose={() => { setPhotoFill(null); setPhotosClosed((n) => n + 1); reloadAll(); }}
           onChanged={reloadAll}

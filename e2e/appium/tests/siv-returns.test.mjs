@@ -73,10 +73,9 @@ async function run() {
     await loginAs(driver, { email: 'josie@leyblestore.com', password });
     await showEverything(driver);
     await navigateTo(driver, 'incoming');
-    await clickTestId(driver, 'truckload-new');
-    await clickTestId(driver, 'truckload-day-save');
-    await waitForTestId(driver, 'truckload-panel');
-    await clickTestId(driver, 'truckload-add-siv');
+    // Typed from the list: no truckload is started first.
+    await clickTestId(driver, 'siv-type');
+    await waitForTestId(driver, 'siv-form');
 
     // The printed part. 40 cases at 300.00 less 10.00; Containers 6,000.00 with no
     // EMPTIES block typed; Total by the 1% rule: 11,600.00 − 103.57 + 6,000.00 = 17,496.43.
@@ -100,9 +99,13 @@ async function run() {
     assert((await textOf(driver, '[data-testid="siv-form-amount"] [data-testid="amount-result"]')).includes('₱17,496.43'),
       'nothing went back yet: PartnerKonnect should ask the printed Total');
 
-    // What went back: 1 BO, its deposit typed (the paper does not tell it), and 30 cases
-    // of a size never used before.
-    await setInputValue(driver, 'siv-bo', '1');
+    // What went back, all typed under Returns: a Full row of 1 case (BO unless changed;
+    // its item is the SIV's only one), its deposit typed (the paper does not tell it), and
+    // 30 cases of a size never used before.
+    await clickTestId(driver, 'returns-full-add');
+    await setInputValue(driver, 'returns-full-cases', '1');
+    assert(await driver.execute(() => document.querySelector('[data-testid="returns-full-bo"]')?.getAttribute('aria-checked')) === 'true',
+      'the Full row is BO unless changed');
     await waitForTestId(driver, 'returns-deposit-input');
     assert((await textOf(driver, '[data-testid="amount-missing"]')).includes('deposit per case is needed'),
       'a deposit it cannot tell is asked for, not taken as zero');
@@ -137,8 +140,8 @@ async function run() {
     const sizes = await api('/incoming/empty-sizes');
     assert(sizes.some((s) => s.name === sizeName), 'the new size is remembered for every device');
 
-    // The list by SIV, found with PartnerKonnect's leading zero.
-    await driver.execute(() => document.querySelector('[aria-label="Close truckload"]').click());
+    // The list by SIV, found with PartnerKonnect's leading zero. The SIV was typed from
+    // the Incoming list, so that list is what the form closed back to.
     await clickTestId(driver, 'siv-list-open');
     await waitForTestId(driver, 'siv-list-screen');
     await setInputValue(driver, 'siv-list-search', `0${deliveryNo}`);

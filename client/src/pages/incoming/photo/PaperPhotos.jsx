@@ -10,16 +10,17 @@ import PhotoViewer from './PhotoViewer.jsx';
 export const NOT_ON_THIS_DEVICE = 'No photos of these papers on this device. Photos are kept on the device that took them.';
 
 /** This device's photos of a truckload: { manifest, sivs: Map(deliveryNoKey → photos), count }. */
-export function usePaperPhotos({ shipment_no, sivs }) {
+export function usePaperPhotos({ shipment_no, sivs, truckload = null }) {
   const [photos, setPhotos] = useState({ manifest: [], sivs: new Map(), count: 0 });
-  const sivKey = (sivs || []).map((s) => s.delivery_no).join('|');
+  const sivKey = (sivs || []).map((s) => `${s.delivery_no}:${s.load_no || ''}`).join('|');
+  const truckKey = `${truckload?.id || ''}|${(truckload?.client_keys || []).join(',')}`;
   useEffect(() => {
     let alive = true;
-    const load = () => photosForTruckload({ shipment_no, sivs }).then((p) => { if (alive) setPhotos(p); }).catch(() => {});
+    const load = () => photosForTruckload({ shipment_no, sivs, truckload }).then((p) => { if (alive) setPhotos(p); }).catch(() => {});
     load();
     const off = subscribePhotoSessions(load);
     return () => { alive = false; off(); };
-  }, [shipment_no, sivKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [shipment_no, sivKey, truckKey]); // eslint-disable-line react-hooks/exhaustive-deps
   return photos;
 }
 
