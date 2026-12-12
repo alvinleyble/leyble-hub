@@ -6,8 +6,9 @@
 // the order of their "Page n of n". A page photographed twice is counted once — the
 // copy that read more values is kept — and the person is told.
 //
-// The joined paper is handed to the forms only through sivToFormState (sivForm.js) and
-// manifestToFormState (manifestForm.js), as the plain objects their headers describe.
+// The joined SIV is handed to the form only through sivToFormState (sivForm.js), as the
+// plain object its header describes. A load manifest page is recognised and set aside:
+// never entered and never questioned, its photo kept with the truckload's photos.
 // The printed sums the forms do not keep (each line's amount and discount amount, Sub
 // Total cases, Products, Discount, the EMPTIES totals) ride beside the form as `printed`,
 // so the review screen can check them and the person can correct them.
@@ -15,8 +16,7 @@
 import { paperNumberKey } from '../../../utils/sivTotals.js';
 import { centsText } from './readText.js';
 import { sivDateToIso } from './sivRead.js';
-import { sivToFormState, DEFAULT_SUPPLIER } from '../sivForm.js';
-import { manifestToFormState } from '../manifestForm.js';
+import { fullRowsFromLines, sivToFormState, withFullRows, DEFAULT_SUPPLIER } from '../sivForm.js';
 
 const valuesRead = (placed) => {
   // How much a page read: a crude count of filled values, to keep the better copy of a
@@ -234,35 +234,14 @@ export function sivReviewPaper(group, { id } = {}) {
   return paper;
 }
 
-/** A joined load manifest → the review screen's paper, through manifestToFormState. */
-export function manifestReviewPaper(group, { id } = {}) {
-  const { manifest, expected } = joinManifestPages(group);
-  const form = manifestToFormState(manifest);
-  const unread = [];
-  if (blank(form.shipment_no)) unread.push('shipment_no');
-  if (blank(form.delivery_date)) unread.push('delivery_date');
-  if (expected.total && blank(form.printed_total_cases)) unread.push('printed_total_cases');
-  form.lines.slice(0, manifest.lines.length).forEach((l) => {
-    if (blank(l.cases)) unread.push(`line:${l._key}:cases`);
-  });
-  return {
-    id: id || group.key,
-    kind: 'manifest',
-    groupKey: group.key,
-    pageIds: group.pageIds,
-    pages: group.pages,
-    form,
-    unread,
-    accepted: {},
-    target: 'this',
-    entered: null,
-  };
-}
-
 /**
  * All read pages → review papers, keeping what the person already did to a paper whose
  * pages have not changed. A paper that gained a page is rebuilt from its pages and the
- * person's BO, Cancelled and product answers are carried over by article number.
+ * person's Returns and product answers are carried over by article number.
+ *
+ * Only SIVs become papers. Load manifest pages come back as `setAside` — one entry per
+ * manifest (Shipment Number), with its pages — so the screen can say so in one line and
+ * keep the photo; nothing of a manifest is entered.
  *
  * @param {Array} pages        session pages (only state 'read' ones are used)
  * @param {Array} [previous]   the review papers held before
@@ -270,34 +249,48 @@ export function manifestReviewPaper(group, { id } = {}) {
 export function buildReviewPapers(pages, previous = []) {
   const read = pages.filter((p) => p.state === 'read' && p.placed && (p.kind === 'siv' || p.kind === 'manifest'));
   const { sivs, manifests, repeats } = groupPages(read);
-  const prevByGroup = new Map(previous.map((p) => [p.groupKey, p]));
-  const prevByPages = new Map(previous.map((p) => [p.pageIds.join('|'), p]));
+  const prevSivs = previous.filter((p) => p.kind === 'siv');
+  const prevByGroup = new Map(prevSivs.map((p) => [p.groupKey, p]));
+  const prevByPages = new Map(prevSivs.map((p) => [p.pageIds.join('|'), p]));
   const papers = [];
-  for (const g of [...manifests, ...sivs]) {
+  for (const g of sivs) {
     const same = prevByPages.get(g.pageIds.join('|'));
     if (same) { papers.push(same); continue; }
-    const fresh = g.kind === 'siv' ? sivReviewPaper(g) : manifestReviewPaper(g);
+    const fresh = sivReviewPaper(g);
     const before = prevByGroup.get(g.key);
-    if (before && g.kind === 'siv') carryOver(before, fresh);
-    if (before) { fresh.target = before.target; fresh.accepted = {}; }
+    if (before) { carryOver(before, fresh); fresh.target = before.target; fresh.accepted = {}; }
     papers.push(fresh);
   }
-  return { papers, repeats };
+  const setAside = manifests.map((g) => ({
+    key: g.key, number: g.number, pageIds: g.pageIds, pages: g.pages,
+  }));
+  return { papers, setAside, repeats };
 }
 
 function carryOver(before, fresh) {
+  const old = withFullRows(before.form);
   const byArticle = new Map();
-  for (const l of before.form.lines) {
+  for (const l of old.lines) {
     const k = paperNumberKey(l.article_no);
     if (k && !byArticle.has(k)) byArticle.set(k, l);
   }
+  const newKeyFor = new Map();
   fresh.form.lines = fresh.form.lines.map((l) => {
-    const old = byArticle.get(paperNumberKey(l.article_no));
-    if (!old) return l;
+    const was = byArticle.get(paperNumberKey(l.article_no));
+    if (!was) return l;
+    newKeyFor.set(was._key, l._key);
     return {
       ...l,
-      bo_cases: old.bo_cases, cancelled_cases: old.cancelled_cases, cancel_reason: old.cancel_reason,
-      ...(old.product_id ? { product_id: old.product_id, match_source: old.match_source, _matchKey: old._matchKey } : {}),
+      bo_cases: was.bo_cases, cancelled_cases: was.cancelled_cases, cancel_reason: was.cancel_reason,
+      return_deposit_per_case: was.return_deposit_per_case,
+      ...(was.product_id ? { product_id: was.product_id, match_source: was.match_source, _matchKey: was._matchKey } : {}),
     };
   });
+  // Full rows follow their item to its new line; empties back are kept as typed.
+  fresh.form.full_rows = (old.full_rows || [])
+    .filter((r) => !r.line_key || newKeyFor.has(r.line_key))
+    .map((r) => ({ ...r, line_key: r.line_key ? newKeyFor.get(r.line_key) : '' }));
+  if (!fresh.form.full_rows.length) fresh.form.full_rows = fullRowsFromLines(fresh.form.lines);
+  fresh.form.returned_empties = old.returned_empties || [];
+  fresh.form = withFullRows(fresh.form);
 }

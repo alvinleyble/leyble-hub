@@ -34,17 +34,17 @@ const STATEMENT_SCRIPT = readerScript({ statement: READER_SPECS.statement });
 const OFFSETTING_SCRIPT = readerScript({ offsetting: READER_SPECS.offsetting });
 
 const LOAD_ERRORS = {
-  tls: 'PartnerKonnect could not be opened safely.',
-  network: 'PartnerKonnect could not be opened. Check the internet connection.',
-  http: 'PartnerKonnect is not answering right now.',
-  crashed: 'PartnerKonnect stopped. Close this screen and open it again.',
+  tls: 'The AR could not be opened safely.',
+  network: 'The AR could not be opened. Check the internet connection.',
+  http: 'The AR is not answering right now.',
+  crashed: 'The AR stopped. Close this screen and open it again.',
 };
 
 const OFFSETTING_FAILURES = {
-  'signed-out': 'PartnerKonnect asked to sign in again',
-  timeout: 'PartnerKonnect took too long',
-  network: 'PartnerKonnect could not be reached',
-  tls: 'PartnerKonnect could not be opened safely',
+  'signed-out': 'The AR asked to sign in again',
+  timeout: 'The AR took too long',
+  network: 'The AR could not be reached',
+  tls: 'The AR could not be opened safely',
 };
 
 const SIGNED_IN_KINDS = new Set(['portal_home', 'statement', 'offsetting', 'signed_in']);
@@ -398,7 +398,7 @@ export default function PartnerKonnectScreen({ onClose, onOpenSiv, covered = fal
   } else if (signedIn) {
     bottom = (
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-base text-slate-900">Signed in to PartnerKonnect.</p>
+        <p className="text-base text-slate-900">Signed in to the AR.</p>
         <Button variant="secondary" onClick={() => openStatement().catch(() => {})} data-testid="pk-open-statement">
           Open the statement
         </Button>
@@ -409,17 +409,17 @@ export default function PartnerKonnectScreen({ onClose, onOpenSiv, covered = fal
       <div className="space-y-2">
         {notice === 'saved-failed' && (
           <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-base text-amber-950" data-testid="pk-saved-failed">
-            The saved login did not work and was forgotten. Type the login on the PartnerKonnect page above.
+            The saved login did not work and was forgotten. Type the login on the AR page above.
           </p>
         )}
         {notice === 'saved-unreached' && (
           <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-base text-amber-950" data-testid="pk-saved-unreached">
-            Couldn't reach PartnerKonnect. Your saved login is kept; tap Sign in to try again.
+            Couldn't reach the AR. Your saved login is kept; tap Sign in to try again.
           </p>
         )}
         {notice === 'unusable' && (
           <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-base text-amber-950" data-testid="pk-saved-unusable">
-            The saved login can no longer be unlocked on this phone. Type the login on the PartnerKonnect page above.
+            The saved login can no longer be unlocked on this phone. Type the login on the AR page above.
           </p>
         )}
         {saved && !typingOther ? (
@@ -427,14 +427,14 @@ export default function PartnerKonnectScreen({ onClose, onOpenSiv, covered = fal
             <Button onClick={tapSignIn} loading={signingIn} size="lg" className="w-full sm:w-auto sm:min-w-[320px]"
                     data-testid="pk-sign-in">
               {!signingIn && <NavIcon name="fingerprint" className="h-6 w-6" />}
-              {signingIn ? 'Signing in…' : 'Sign in to PartnerKonnect'}
+              {signingIn ? 'Signing in…' : 'Sign in to the AR'}
             </Button>
             <p className="mt-1 text-sm text-slate-600">Uses your fingerprint or screen lock</p>
             <SmallLink onClick={tapTypeOther} data-testid="pk-type-different">Type a different login</SmallLink>
           </div>
         ) : !notice && (
           <p className="text-base text-slate-800" data-testid="pk-type-hint">
-            Type your PartnerKonnect login on the page above.
+            Type your AR login on the page above.
             {!saved && ' Once it works, you can save it for one-tap sign-in.'}
           </p>
         )}
@@ -446,9 +446,9 @@ export default function PartnerKonnectScreen({ onClose, onOpenSiv, covered = fal
     <div className="fixed inset-0 z-50 bg-white flex flex-col" role="dialog" aria-modal="true"
          aria-labelledby="pk-title" data-testid="pk-screen">
       <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-2 border-b border-slate-400 bg-white shrink-0">
-        <h2 id="pk-title" className="text-xl font-bold text-slate-900 min-w-0">PartnerKonnect</h2>
+        <h2 id="pk-title" className="text-xl font-bold text-slate-900 min-w-0">AR</h2>
         <button
-          onClick={onClose} aria-label="Close PartnerKonnect"
+          onClick={onClose} aria-label="Close the AR"
           className="w-12 h-12 shrink-0 flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-800
                      hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
           data-testid="pk-close"
@@ -461,7 +461,7 @@ export default function PartnerKonnectScreen({ onClose, onOpenSiv, covered = fal
         {/* The site is laid over this space by the native screen. */}
         <div ref={slotRef} className="absolute inset-0 flex items-center justify-center bg-slate-100 p-6" data-testid="pk-site-slot">
           <p className="text-base text-slate-700 text-center">
-            {available ? 'Opening PartnerKonnect…' : 'PartnerKonnect opens here only in the Leyble Hub Android app.'}
+            {available ? 'Opening the AR…' : 'The AR opens here only in the Leyble Hub Android app.'}
           </p>
         </div>
         {view?.kind === 'check' && check && (

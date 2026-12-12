@@ -1,59 +1,52 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import NavIcon from '../../../components/layout/NavIcon';
 import Button from '../../../components/ui/Button';
-import FormField from '../../../components/ui/FormField';
 import Spinner from '../../../components/ui/Spinner';
 import { api } from '../../../api/client';
 import { useToast } from '../../../components/ui/Toast';
 import { checkIsOnline } from '../../../offline/status.js';
 import { getCachedProducts } from '../../../offline/catalogue.js';
-import { loadArticleMatches, matchFor } from '../../../offline/articleMatches.js';
-import {
-  heldTruckloadDetail, logManifestLocalFirst, logSivIntoTruckload, papersFor, queuedPapers,
-} from '../../../offline/truckloads.js';
+import { loadArticleMatches } from '../../../offline/articleMatches.js';
+import { changeTruckloadDay, logSivIntoTruckload, queuedPapers } from '../../../offline/truckloads.js';
 import { keepPhotos, loadSession, removeSession, saveSession } from '../../../offline/paperPhotos.js';
 import { drainOutbox } from '../../../offline/outbox.js';
-import { dayOf } from '../../../utils/priceHistory.js';
 import { paperNumberKey } from '../../../utils/sivTotals.js';
-import { describeCheckRow } from '../../../utils/truckloadCheck.js';
 import { applyMatches } from '../DeliveryFormModal.jsx';
 import ArticleMatchModal from '../ArticleMatchModal';
 import { loadEmptySizes } from '../../../offline/emptySizes.js';
-import { MoveDialog, fmtDay } from '../TruckloadDialogs.jsx';
-import { plural, statusLabel, truckloadNumber } from '../truckloadStatus.js';
+import { TruckloadDayDialog, fmtDay } from '../TruckloadDialogs.jsx';
+import { plural, truckloadNumber } from '../truckloadStatus.js';
 import {
-  addPhotos, applyAnswers, confirmSession, finished, matchQuestions, newSession, pagesToDiscard,
+  addPhotos, answerDay, applyAnswers, confirmSession, finished, matchQuestions, newSession, pagesToDiscard,
   readWaiting, removePage, resumeSession, reviewState,
 } from './photoSession.js';
 import { isSmallPhoto, pickPhotos, photoSrc, readerAvailable, removePhoto, screenTurn, takePhoto } from './textReader.js';
-import { ManifestReviewCard, SivReviewCard } from './ReviewPaperCard.jsx';
+import { SivReviewCard } from './ReviewPaperCard.jsx';
 import PhotoViewer from './PhotoViewer.jsx';
 
-// A truckload's papers by photo: take or choose photos of every page, in any order;
-// each is read on the device; then ONE review screen lists the load manifest and each
-// SIV as read, with every value editable and every doubt marked; ONE Confirm enters
-// them all. Nothing is entered and no stock moves until Confirm. The logic is in
-// photoSession.js; this file is the screen.
+// Papers by photo: take or choose photos of every page, in any order; each is read on
+// the device; then ONE review screen lists each SIV as read, every doubt marked; ONE
+// Confirm enters them all, each into the truckload of its Load No. A load manifest
+// page is set aside in one line. Nothing is entered and no stock moves until Confirm.
+// The logic is in photoSession.js; this file is the screen.
 
 const SECTION = 'px-4 sm:px-6 py-5 border-b border-slate-300 bg-white';
 const SECTION_TITLE = 'text-sm font-bold text-slate-600 uppercase tracking-widest';
-const INPUT = `w-full h-12 px-3 border border-slate-300 rounded-lg text-base text-slate-900 bg-white
-               focus:outline-none focus:ring-2 focus:ring-blue-600`;
 
 const REFUSAL = {
   'not-paper': 'This is not an SIV or a load manifest. Take it again, straight on, with the whole page in the photo.',
   failed: 'This photo could not be read. Take it again.',
 };
 
-function pageCaption(page, view) {
+function pageCaption(page, view, setAside = []) {
   if (page.state === 'waiting') return { text: 'Waiting to be read', tone: 'text-slate-700' };
   if (page.state === 'reading') return { text: 'Reading…', tone: 'text-blue-800 font-semibold' };
   if (page.state === 'refused' || page.state === 'failed') return { text: REFUSAL[page.refusal] || REFUSAL.failed, tone: 'text-red-800 font-semibold' };
+  if (setAside.some((m) => m.pageIds.includes(page.id))) return { text: 'Load manifest — set aside', tone: 'text-slate-700' };
   const paper = view.find((v) => v.paper.pageIds.includes(page.id))?.paper;
   const counter = (paper?.pages || []).find((p) => p.id === page.id);
   const pg = counter?.of > 1 ? ` · page ${counter.n ?? '?'} of ${counter.of}` : '';
   if (!paper) return { text: 'Photographed twice — counted once', tone: 'text-slate-700' };
-  if (paper.kind === 'manifest') return { text: `Load manifest${pg}`, tone: 'text-slate-800' };
   return { text: `SIV ${paper.form.delivery_no || '(Delivery No not read)'}${pg}`, tone: 'text-slate-800' };
 }
 
@@ -61,11 +54,10 @@ function pageCaption(page, view) {
  * @param {string}   [sessionId]   an unfinished session to resume
  * @param {object}   [target]      the truckload, when opened inside one
  * @param {object[]} truckloads    the Incoming list (merged with waiting papers)
- * @param {object}   queued        this device's waiting papers ({ sivs, manifests })
  * @param {Function} findDuplicate (exceptId) → (deliveryNoKey) → SIV already holding it
  */
-export default function PhotoFillScreen({ sessionId = null, target = null, truckloads = [], queued = { sivs: [], manifests: [] },
-  findDuplicate, onClose, onChanged, start = null }) {
+export default function PhotoFillScreen({ sessionId = null, target = null, truckloads = [],
+  findDuplicate, onClose, onChanged }) {
   const { addToast } = useToast();
   const [session, setSessionState] = useState(null);
   const ref = useRef(null);
@@ -73,9 +65,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const readingRun = useRef(false);
   const [products, setProducts] = useState([]);
   const [matches, setMatches] = useState(new Map());
-  const [detail, setDetail] = useState(null);
   const [question, setQuestion] = useState(null);
-  const [moveFor, setMoveFor] = useState(null);
+  const [askDay, setAskDay] = useState(null); // 'session' | a day question
   const [viewer, setViewer] = useState(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
@@ -165,30 +156,9 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     if (changed) update((s) => ({ ...s, papers }));
   }, [paperIds, matches, update]);
 
-  // ── Where the papers go, and what is already on that truckload ──
-  const prelim = useMemo(() => (session ? reviewState(session, { truckloads }) : null), [session, truckloads]);
-  const targetId = prelim?.target.kind === 'existing' ? prelim.target.id : null;
-  useEffect(() => {
-    if (!targetId) { setDetail(null); return; }
-    let alive = true;
-    api.get(`/incoming/truckloads/${targetId}`)
-      .catch(async () => (await heldTruckloadDetail(targetId))?.value || null)
-      .then((d) => { if (alive) setDetail(d); });
-    return () => { alive = false; };
-  }, [targetId]);
-  const existing = useMemo(() => {
-    if (!prelim) return null;
-    const row = prelim.row;
-    if (!row && !detail) return null;
-    const waiting = papersFor(row ? { ...row, client_keys: detail?.client_keys || row.client_keys } : null, queued);
-    return {
-      manifest: detail?.manifest || waiting.manifests[0] || null,
-      sivs: [...(detail?.sivs || []), ...waiting.sivs],
-    };
-  }, [prelim, detail, queued]);
   const dupFinder = useMemo(() => (findDuplicate ? findDuplicate(null) : null), [findDuplicate]);
-  const state = useMemo(() => (session ? reviewState(session, { truckloads, existing, findDuplicate: dupFinder }) : null),
-    [session, truckloads, existing, dupFinder]);
+  const state = useMemo(() => (session ? reviewState(session, { truckloads, findDuplicate: dupFinder }) : null),
+    [session, truckloads, dupFinder]);
 
   if (!session || !state) {
     return (
@@ -202,15 +172,17 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const readingIndex = readingNow ? pages.indexOf(readingNow) + 1 : 0;
   const view = state.view;
   const hasPapers = view.length > 0;
-  // The truckload by its number, or — before it has one — by the day the truck came.
-  const numbered = state.target.kind === 'existing'
-    ? (state.row || { shipment_no: existing?.manifest?.shipment_no, sivs: existing?.sivs })
-    : state.row;
-  const hasNumber = Boolean(numbered && (numbered.shipment_no || numbered.number_key
-    || (numbered.sivs || []).some((x) => x.load_no)));
-  const truckName = hasNumber
-    ? truckloadNumber(numbered)
-    : (state.target.kind === 'new' ? 'A new truckload' : `The truckload of ${fmtDay(state.row?.received_at || session.day)}`);
+  const setAside = state.setAside;
+  // Opened inside a truckload: named by its number and day. From the list: the day a new
+  // truckload of these papers came, as a value with a way to change it.
+  const targetRow = session.target
+    ? truckloads.find((t) => (session.target.kind === 'existing' ? !t._local && String(t.id) === String(session.target.id)
+      : t._local && t.client_key === session.target.client_key)) || null
+    : null;
+  const heading = session.target
+    ? `${truckloadNumber(targetRow || {})} · came ${fmtDay(targetRow?.received_at || session.target.received_at)}`
+    : `Truck came ${fmtDay(session.day)}`;
+  const dayOfPaper = (p) => state.dests.get(state.destOf.get(p.id))?.day || session.day;
 
   // ── Photos in ──
   const addFrom = async (source) => {
@@ -250,6 +222,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     papers: s.papers.map((p) => (p.id === id ? { ...p, accepted: { ...p.accepted, [markId]: on } } : p)),
   }));
   const setTarget = (id, t) => update((s) => ({ ...s, papers: s.papers.map((p) => (p.id === id ? { ...p, target: t } : p)) }));
+  const chooseDay = (q, day) => update((s) => answerDay(s, q.destKey, day), { now: true });
 
   // ── The match question ──
   const askMatches = (thenConfirm) => {
@@ -293,51 +266,28 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     }
   };
 
-  const complete = async (here, { acceptGaps }) => {
-    if (!checkIsOnline()) return { complete: false, reason: 'offline' };
-    await settleSync();
-    let id = here.id;
-    const rows = await api.get('/incoming/truckloads').catch(() => null);
-    if (!rows) return { complete: false, reason: 'offline' };
-    if (!id) id = rows.find((r) => (r.client_keys || []).includes(here.client_key))?.id;
-    if (!id) return { complete: false, reason: 'waiting' };
-    const row = rows.find((r) => String(r.id) === String(id));
-    const waiting = papersFor(row || { id, client_keys: [here.client_key].filter(Boolean) }, await queuedPapers());
-    if (waiting.sivs.length || waiting.manifests.length) return { complete: false, reason: 'waiting' };
-    try {
-      await api.post(`/incoming/truckloads/${id}/confirm`, { accept_gaps: acceptGaps });
-      return { complete: true, id };
-    } catch (err) {
-      return { complete: false, reason: err?.data?.code === 'check_gaps' ? 'gaps-changed' : (err?.message || 'not-confirmed') };
-    }
-  };
-
   const doConfirm = async (s = ref.current) => {
-    const st = reviewState(s, { truckloads, existing, findDuplicate: dupFinder });
+    const st = reviewState(s, { truckloads, findDuplicate: dupFinder });
     if (!st.canConfirm) return;
     setBusy(true);
     try {
       const profileKey = await api.getActiveProfile();
       const out = await confirmSession(s, st, {
         profileKey,
-        logManifest: logManifestLocalFirst,
         logSiv: logSivIntoTruckload,
         save: (next) => update(() => next, { now: true }),
         keepPhotos,
-        complete,
+        setDay: (t, day) => changeTruckloadDay(t, day, { patch: (u, b) => api.patch(u, b) }),
       });
-      const after = reviewState(out.session, { truckloads, existing, findDuplicate: null });
+      const after = reviewState(out.session, { truckloads, findDuplicate: null });
       const done = finished(out.session, after) && !out.refused.length;
       if (done) {
         for (const pg of pagesToDiscard(out.session)) await removePhoto(pg.photo?.path);
         ref.current = { ...out.session, _done: true };
         await removeSession(out.session.id);
       }
-      if (!out.complete) await settleSync();
-      setResult({
-        ...out, done, waiting: (await papersWaiting()) > 0, gaps: st.gaps, wantedComplete: st.check.allAgree || s.acceptGaps,
-        gapsAccepted: !st.check.allAgree && Boolean(s.acceptGaps),
-      });
+      await settleSync();
+      setResult({ ...out, done, waiting: (await papersWaiting()) > 0 });
       await onChanged?.();
     } catch (err) {
       addToast(err?.message || 'That did not save.', 'error');
@@ -360,51 +310,32 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
 
   const photosOf = (paper) => {
     const items = paper.pageIds.map((id) => pages.find((p) => p.id === id)).filter(Boolean).map((p, i) => ({
-      photo: p.photo, label: `${paper.kind === 'siv' ? `SIV ${paper.form.delivery_no || ''}` : 'Load manifest'} · photo ${i + 1}`,
+      photo: p.photo, label: `SIV ${paper.form.delivery_no || ''} · photo ${i + 1}`,
     }));
     setViewer({ items, start: 0 });
   };
 
   const smallPhotoOf = (paper) => paper.pageIds.some((id) => isSmallPhoto(pages.find((p) => p.id === id)?.photo));
 
-  const actionsFor = (v) => {
-    const p = v.paper;
-    const loadMark = v.marks.find((m) => m.type === 'load-no');
-    const moved = p.target && p.target !== 'this' && p.target !== 'skip';
-    return (
-      <>
-        {moved && (
-          <span className="self-center text-base text-slate-800" data-testid="review-moved-to">
-            Goes into: <span className="font-semibold">{p.target.label}</span>
-          </span>
-        )}
-        {(loadMark || moved) && (moved
-          ? <Button size="sm" variant="secondary" onClick={() => setTarget(p.id, 'this')}>Keep it on this truckload</Button>
-          : <Button size="sm" variant="secondary" onClick={() => setMoveFor(p)} data-testid="review-move">Move to another truckload</Button>)}
-        {p.target === 'skip'
-          ? <Button size="sm" variant="secondary" onClick={() => setTarget(p.id, 'this')}>Put it back</Button>
-          : !v.leftOut && <Button size="sm" variant="ghost" onClick={() => setTarget(p.id, 'skip')} data-testid="review-leave-out">Leave it out</Button>}
-      </>
-    );
-  };
+  const actionsFor = (v) => (v.paper.target === 'skip'
+    ? <Button size="sm" variant="secondary" onClick={() => setTarget(v.paper.id, 'this')}>Put it back</Button>
+    : !v.leftOut && <Button size="sm" variant="ghost" onClick={() => setTarget(v.paper.id, 'skip')} data-testid="review-leave-out">Leave it out</Button>);
 
   // A paper left out of Confirm shows only why it is left out; its other marks wait
   // until it is put back.
-  const card = (shown) => { const v = shown.leftOut ? { ...shown, marks: shown.marks.filter((m) => m.type === 'duplicate') } : shown; return (v.paper.kind === 'siv' ? (
-    <SivReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
-                   productById={productById} onAnswer={() => askMatches(false)} onChangeMatch={changeMatch}
-                   onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)} smallPhoto={smallPhotoOf(v.paper)}
-                   sizes={sizes} onSizes={setSizes} truckDay={dayOf(state.row?.received_at) || session?.day} />
-  ) : (
-    <ManifestReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
-                        productNameFor={(a) => { const m = matchFor(matches, a); return m?.product_name ? `${m.sku ? `${m.sku} · ` : ''}${m.product_name}` : null; }}
-                        onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)} smallPhoto={smallPhotoOf(v.paper)} />
-  )); };
+  const card = (shown) => {
+    const v = shown.leftOut ? { ...shown, marks: shown.marks.filter((m) => m.type === 'duplicate') } : shown;
+    return (
+      <SivReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
+                     productById={productById} onAnswer={() => askMatches(false)} onChangeMatch={changeMatch}
+                     onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)} smallPhoto={smallPhotoOf(v.paper)}
+                     sizes={sizes} onSizes={setSizes} truckDay={dayOfPaper(v.paper)} />
+    );
+  };
 
-  const isApart = (v) => v.marks.some((m) => m.type === 'load-no' && !m.accepted) || (v.paper.target && v.paper.target !== 'this' && v.paper.target !== 'skip');
-  const here = view.filter((v) => !v.leftOut && !isApart(v));
-  const apart = view.filter((v) => !v.leftOut && isApart(v));
+  const here = view.filter((v) => !v.leftOut);
   const out = view.filter((v) => v.leftOut);
+  const manyTrucks = state.dests.size > 1;
   const questionsLeft = matchQuestions(state).length;
 
   return (
@@ -414,9 +345,15 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       <div className="flex items-start justify-between gap-3 px-4 sm:px-6 py-3 border-b border-slate-400 bg-white shrink-0">
         <div className="min-w-0">
           <h2 id="photofill-title" className="text-xl font-bold text-slate-900">Papers by photo</h2>
-          <p className="text-base text-slate-700 break-words" data-testid="photofill-target">
-            {state.joined && !result ? `Joins ${truckName}, already on the list` : truckName}{hasNumber || state.target.kind === 'new' ? ` · came ${fmtDay(session.day)}` : ''}
-          </p>
+          <div className="flex flex-wrap items-center gap-x-3">
+            <p className="text-base text-slate-700 break-words" data-testid="photofill-target">{heading}</p>
+            {!session.target && !result && (
+              <Button size="sm" variant="ghost" className="text-blue-800 underline" onClick={() => setAskDay('session')}
+                      data-testid="photofill-change-day">
+                Change day
+              </Button>
+            )}
+          </div>
         </div>
         <button onClick={onClose} aria-label="Close" data-testid="photofill-close"
                 className="w-12 h-12 shrink-0 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-700
@@ -426,7 +363,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       </div>
 
       {result ? (
-        <ResultView result={result} truckName={truckName} onClose={onClose} onBack={() => setResult(null)} />
+        <ResultView result={result} onClose={onClose} onBack={() => setResult(null)} />
       ) : (
         <>
           <div className="flex-1 overflow-y-auto">
@@ -443,15 +380,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                   </Button>
                 </div>
               </div>
-              {!readerAvailable() && (
-                <p className="mb-3 text-base text-amber-900" role="status">Photos are read in the app on a device.</p>
-              )}
-              {!pages.length ? (
-                <p className="text-base text-slate-700">
-                  Photograph every page of this truck's papers — the load manifest and each SIV — in any order.
-                  Hold the device close so the page fills the photo.
-                </p>
-              ) : (
+              {pages.length > 0 && (
                 <>
                   {toRead.length > 0 && (
                     <div className="mb-4 p-3 rounded-lg border border-blue-300 bg-blue-50" role="status" data-testid="photofill-progress">
@@ -462,12 +391,11 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                         <div className="h-full bg-blue-700 transition-all"
                              style={{ width: `${Math.round(((pages.length - toRead.length) / Math.max(1, pages.length)) * 100)}%` }} />
                       </div>
-                      <p className="mt-2 text-sm text-blue-950">Each photo takes a few seconds. You can keep taking photos meanwhile.</p>
                     </div>
                   )}
                   <ul className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
                     {pages.map((pg, i) => {
-                      const cap = pageCaption(pg, view);
+                      const cap = pageCaption(pg, view, setAside);
                       return (
                         <li key={pg.id} className={`rounded-lg border-2 overflow-hidden bg-white ${pg.state === 'refused' || pg.state === 'failed' ? 'border-red-400' : 'border-slate-300'}`}
                             data-testid="photofill-page" data-state={pg.state} data-refusal={pg.refusal || ''}>
@@ -494,11 +422,13 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                       );
                     })}
                   </ul>
-                  {session.repeats.length > 0 && (
+                  {/* A slip and what the app did about it. Only SIVs: a load manifest is
+                      set aside, so it is not counted at all. */}
+                  {(session.repeats || []).some((r) => r.kind === 'siv') && (
                     <ul className="mt-3 space-y-1" data-testid="photofill-repeats">
-                      {session.repeats.map((r) => (
+                      {session.repeats.filter((r) => r.kind === 'siv').map((r) => (
                         <li key={r.pageId} className="text-base text-slate-800">
-                          {r.kind === 'siv' ? `SIV ${r.number || ''}` : 'The load manifest'}{r.n ? `, page ${r.n},` : ''} was photographed twice. It is counted once.
+                          SIV {r.number || ''}{r.n ? `, page ${r.n},` : ''} was photographed twice. It is counted once.
                         </li>
                       ))}
                     </ul>
@@ -509,40 +439,21 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
 
             {hasPapers && toRead.length === 0 && (
               <>
-                {/* ── The truckload ── */}
-                <section className={SECTION} data-testid="photofill-truckload">
-                  <p className={`${SECTION_TITLE} mb-3`}>Truckload</p>
-                  {state.target.kind === 'new' ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                      <p className="text-base text-slate-800">These papers start a new truckload.</p>
-                      <FormField label="Day the truck came" required>
-                        <input type="date" value={session.day} className={INPUT} data-testid="photofill-day"
-                               onChange={(e) => update((s) => ({ ...s, day: e.target.value || s.day }))} />
-                      </FormField>
-                    </div>
-                  ) : (
-                    <p className="text-base text-slate-800">
-                      {state.joined ? 'These papers have the number of a truckload already on the list, so they are added to it: ' : 'Adding to '}
-                      <span className="font-semibold">{hasNumber ? truckName : truckName.replace(/^The /, 'the ')}</span>
-                      {state.row?.status ? ` (${statusLabel(state.row.status)})` : ''}.
-                    </p>
-                  )}
-                  <PapersCheck state={state} session={session} update={update} />
-                </section>
-
-                <section className="px-4 sm:px-6 py-5 space-y-4" data-testid="photofill-papers">
-                  {here.map(card)}
-                </section>
-
-                {apart.length > 0 && (
-                  <section className="px-4 sm:px-6 pb-5 space-y-4" data-testid="photofill-apart">
-                    <p className={SECTION_TITLE}>Load No differs — another truck?</p>
-                    <p className="text-base text-slate-700">
-                      Keep each on this truckload, or move it to the truckload it came on.
-                    </p>
-                    {apart.map(card)}
+                {state.dayQuestions.length > 0 && (
+                  <section className="px-4 sm:px-6 pt-5 space-y-3">
+                    {state.dayQuestions.map((q) => (
+                      <DayQuestion key={q.destKey} question={q} named={manyTrucks}
+                                   onChoose={(day) => chooseDay(q, day)} onOther={() => setAskDay(q)} />
+                    ))}
                   </section>
                 )}
+
+                <section className="px-4 sm:px-6 py-5 space-y-4" data-testid="photofill-papers">
+                  {setAside.length > 0 && (
+                    <p className="text-base text-slate-800" data-testid="photofill-set-aside">Load manifest set aside — not entered.</p>
+                  )}
+                  {here.map(card)}
+                </section>
 
                 {out.length > 0 && (
                   <section className="px-4 sm:px-6 pb-5 space-y-4" data-testid="photofill-left-out">
@@ -555,6 +466,10 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
             )}
 
             {/* Offered for any set holding a photo, read into a paper or not. */}
+            {!hasPapers && toRead.length === 0 && setAside.length > 0 && (
+              <p className="px-4 sm:px-6 pt-5 text-base text-slate-800" data-testid="photofill-set-aside">Load manifest set aside — not entered.</p>
+            )}
+
             {pages.length > 0 && (
               <section className={`px-4 sm:px-6 pb-8${hasPapers && toRead.length === 0 ? '' : ' pt-5'}`} data-testid="photofill-discard">
                 {!discarding ? (
@@ -584,8 +499,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                     : state.toEnter.length === 0
                       ? 'Nothing left to enter.'
                       : <>
-                          {plural(state.toEnter.filter((v) => v.paper.kind === 'siv').length, 'SIV')}
-                          {state.toEnter.some((v) => v.paper.kind === 'manifest') ? ' and the load manifest' : ''} ready
+                          {plural(state.toEnter.length, 'SIV')} ready
                           {questionsLeft > 0 ? ` · ${plural(questionsLeft, 'product question')} first` : ''}
                         </>}
               </p>
@@ -605,18 +519,15 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
           onAnswer={onAnswer} onClose={() => setQuestion(null)}
         />
       )}
-      {moveFor && (
-        <MoveDialog
-          what={moveFor.kind === 'siv' ? `SIV ${moveFor.form.delivery_no || ''}`.trim() : 'the load manifest'}
-          truckloads={truckloads} currentId={state.target.kind === 'existing' ? state.target.id : null}
-          forManifest={moveFor.kind === 'manifest'}
-          onClose={() => setMoveFor(null)}
-          onMove={(where) => {
-            const t = where.new_truckload
-              ? { new: true, label: 'A new truckload' }
-              : { truckload_id: where.truckload_id, label: truckloadNumber(truckloads.find((x) => String(x.id) === String(where.truckload_id)) || {}) };
-            setTarget(moveFor.id, t);
-            setMoveFor(null);
+      {askDay && (
+        <TruckloadDayDialog
+          title="Day the truck came" confirmLabel="Use this day"
+          initial={askDay === 'session' ? session.day : askDay.taken}
+          onClose={() => setAskDay(null)}
+          onSave={(day) => {
+            if (askDay === 'session') update((s) => ({ ...s, day }), { now: true });
+            else chooseDay(askDay, day);
+            setAskDay(null);
           }}
         />
       )}
@@ -625,96 +536,59 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   );
 }
 
-function PapersCheck({ state, session, update }) {
-  const { check, gaps } = state;
+/**
+ * The one question this screen adds: an SIV's printed date was read and the day taken
+ * is not the day before it. Tapping a day sets that truckload's day; nothing changes
+ * without a tap.
+ */
+function DayQuestion({ question: q, named, onChoose, onOther }) {
   return (
-    <div className="mt-4" data-testid="photofill-check">
-      <p className="text-base font-semibold text-slate-900 mb-2">Are all the papers in?</p>
-      {!check.hasManifest ? (
-        <p className="text-base text-slate-700">No load manifest among these papers or on the truckload, so the SIVs cannot be compared with it.</p>
-      ) : check.rows.length === 0 ? (
-        <p className="text-base text-slate-700">The load manifest has no product rows yet.</p>
-      ) : (
-        <>
-          {check.allAgree && (
-            <p className="mb-2 text-base font-semibold text-green-800 flex items-center gap-2" data-testid="photofill-check-agree">
-              <NavIcon name="check" className="w-5 h-5" /> The load manifest and the SIVs agree.
-            </p>
-          )}
-          <ul className="divide-y divide-slate-200 border border-slate-300 rounded-lg">
-            {check.rows.map((row) => (
-              <li key={row.article_key} className="flex items-start gap-3 px-3 py-2" data-testid="photofill-check-row" data-state={row.state}>
-                <NavIcon name={row.state === 'agree' ? 'check' : 'warning'} className={`w-5 h-5 mt-0.5 shrink-0 ${row.state === 'agree' ? 'text-green-700' : 'text-amber-700'}`} />
-                <div className="min-w-0">
-                  <p className="text-base text-slate-900 break-words">{row.article_no}{row.description ? ` · ${row.description}` : ''}</p>
-                  <p className={`text-base ${row.state === 'agree' ? 'text-slate-700' : 'text-amber-900 font-semibold'}`}>{describeCheckRow(row)}</p>
-                </div>
-              </li>
-            ))}
-          </ul>
-          {check.extra.map((e) => (
-            <p key={e.article_key} className="mt-2 text-base text-amber-900">{e.article_no}: on an SIV, not on the load manifest ({plural(e.sivs, 'case')})</p>
-          ))}
-        </>
-      )}
-      {gaps.length > 0 ? (
-        <label className="mt-3 flex items-start gap-3 min-h-[48px] p-3 rounded-lg border border-slate-300 cursor-pointer" data-testid="photofill-accept-gaps">
-          <input type="checkbox" className="mt-1 w-6 h-6 shrink-0" checked={Boolean(session.acceptGaps)}
-                 onChange={(e) => update((s) => ({ ...s, acceptGaps: e.target.checked }))} />
-          <span className="text-base text-slate-800">
-            This is how the truck really came: mark the truckload {statusLabel('complete')} anyway.
-            <span className="block text-sm text-slate-600">If you leave this off, everything is still entered and the truckload stays {statusLabel('incomplete')}.</span>
-          </span>
-        </label>
-      ) : check.allAgree ? (
-        <p className="mt-2 text-sm text-slate-600">Confirm marks the truckload {statusLabel('complete')}.</p>
-      ) : null}
+    <div className="p-4 rounded-xl border-2 border-amber-400 bg-amber-50" role="group" aria-label="Day the truck came"
+         data-testid="photofill-day-question">
+      <p className="text-base font-semibold text-amber-950">
+        {named ? `Load No ${q.number || '—'}: the SIV` : 'The SIV'} is dated {fmtDay(q.printed)}. When did the truck come?
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button variant="secondary" onClick={() => onChoose(q.expected)} data-testid="photofill-day-expected">{fmtDay(q.expected)}</Button>
+        <Button variant="secondary" onClick={() => onChoose(q.taken)} data-testid="photofill-day-taken">{fmtDay(q.taken)}</Button>
+        <Button variant="ghost" className="text-blue-800 underline" onClick={onOther} data-testid="photofill-day-other">Another day</Button>
+      </div>
     </div>
   );
 }
 
-function ResultView({ result, truckName, onClose, onBack }) {
-  const sivs = result.entered.filter((p) => p.kind === 'siv').length;
-  const manifest = result.entered.some((p) => p.kind === 'manifest');
+const whereWords = (w) => (w.kind === 'new'
+  ? `a new truckload${w.number ? `, Load No ${w.number}` : ''}, came ${fmtDay(w.day)}`
+  : `the truckload of Load No ${w.number || '—'}, came ${fmtDay(w.day)}`);
+
+function ResultView({ result, onClose, onBack }) {
+  const sivs = result.entered.length;
   const { waiting } = result;
   const todo = [];
-  if (result.refused.length) {
-    for (const r of result.refused) {
-      todo.push(`${r.paper.kind === 'siv' ? `SIV ${r.paper.form.delivery_no}` : 'The load manifest'} was not saved: ${r.reason}`);
-    }
-  }
-  if (!result.complete && result.wantedComplete && !result.refused.length) {
-    if (result.reason === 'offline' || result.reason === 'waiting') {
-      todo.push(`Marking the truckload ${statusLabel('complete')} needs a connection. When the papers have synced, open ${truckName} and tap “Confirm all papers are in”.`);
-    } else if (result.reason === 'gaps-changed') {
-      todo.push('The papers changed on another device. Open the truckload, look again, and confirm it there.');
-    } else if (result.reason) {
-      todo.push(`The truckload was not marked ${statusLabel('complete')}. Open it and tap “Confirm all papers are in”.`);
-    }
+  for (const r of result.refused) todo.push(`SIV ${r.paper.form.delivery_no} was not saved: ${r.reason}`);
+  for (const d of result.dayNotChanged || []) {
+    todo.push(`The day the truck came for Load No ${d.number || '—'} did not change: that needs a connection. Change it on the truckload.`);
   }
   return (
     <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6" data-testid="photofill-result">
       <div className="max-w-xl mx-auto bg-white rounded-xl border border-slate-300 p-5 space-y-4">
         <p className="text-xl font-bold text-slate-900 flex items-center gap-2">
           <NavIcon name={result.refused.length ? 'warning' : 'check'} className="w-6 h-6" />
-          {result.entered.length
-            ? `Entered: ${plural(sivs, 'SIV')}${manifest ? ' and the load manifest' : ''}.`
-            : 'Nothing was entered.'}
+          {sivs ? `Entered: ${plural(sivs, 'SIV')}.` : 'Nothing was entered.'}
         </p>
+        {result.where?.length > 0 && (
+          <ul className="space-y-2" data-testid="photofill-result-where">
+            {result.where.map((w) => (
+              <li key={`${w.kind}:${w.number}:${w.sivs.join(',')}`} className="text-base text-slate-800" data-testid="photofill-result-truckload">
+                <span className="font-semibold">SIV {w.sivs.join(', ')}</span> → {whereWords(w)}
+              </li>
+            ))}
+          </ul>
+        )}
         {sivs > 0 && (
           <p className="text-base text-slate-800">
             {waiting ? 'Saved on this device. They will sync, and stock will go up on every device, when connected.' : 'Stock is up.'}
           </p>
-        )}
-        {result.complete && (
-          <p className="text-base font-semibold text-green-800" data-testid="photofill-result-complete">
-            {result.gapsAccepted
-              ? `The truckload is ${statusLabel('complete')}, as the truck really came: the papers do not all agree, and you accepted that.`
-              : `The truckload is ${statusLabel('complete')}: all its papers are in.`}
-          </p>
-        )}
-        {!result.complete && !result.wantedComplete && result.entered.length > 0 && (
-          <p className="text-base text-slate-800">The truckload stays {statusLabel('incomplete')}: the papers do not all agree yet.</p>
         )}
         {todo.length > 0 && (
           <div>
@@ -724,7 +598,6 @@ function ResultView({ result, truckName, onClose, onBack }) {
             </ul>
           </div>
         )}
-        <p className="text-sm text-slate-600">The photos are kept on this device with their papers.</p>
         <div className="flex flex-wrap gap-2 justify-end">
           {!result.done && <Button variant="secondary" onClick={onBack}>Back to the papers</Button>}
           <Button onClick={onClose} data-testid="photofill-done">Done</Button>

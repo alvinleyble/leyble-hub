@@ -19,7 +19,6 @@ import {
   sivToFormState, formToPayload, validateSivForm, stockedCases, formTotals,
   deliveryToSiv, unmatchedLines, hasHalfCases, unitLabel,
 } from '../src/pages/incoming/sivForm.js';
-import { filterTruckloads } from '../src/pages/incoming/IncomingPage.jsx';
 
 const DeliveryFormModal = (await import('../src/pages/incoming/DeliveryFormModal.jsx')).default;
 
@@ -104,7 +103,7 @@ test('BO and Cancelled stay out of stock; a free-goods line is valid', () => {
   assert.equal(payload.containers_amount, '0.00', 'Containers defaults to 0.00');
 });
 
-test('validation: whole cases, BO + Cancelled within the cases, a reason for Cancelled', () => {
+test('validation: whole cases, BO + Cancelled within the cases, no reason asked for Cancelled', () => {
   const form = sivToFormState({
     delivery_no: '1',
     lines: [
@@ -115,11 +114,17 @@ test('validation: whole cases, BO + Cancelled within the cases, a reason for Can
     ],
   });
   const e = validateSivForm(form);
-  const errs = form.lines.map((l) => e.lineErrors[l._key]);
+  const errs = form.lines.map((l) => e.lineErrors?.[l._key]);
   assert.match(errs[0].cases, /Whole cases/);
-  assert.match(errs[1].bo_cases, /cannot be more than the 3 cases/);
-  assert.match(errs[2].cancel_reason, /why/i);
+  // B's BO and Cancelled rows together are more than it delivered: each of its rows says so.
+  const bRows = form.full_rows.filter((r) => r.line_key === form.lines[1]._key);
+  assert.equal(bRows.length, 2);
+  for (const r of bRows) assert.match(e.fullErrors[r._key].cases, /More than the 3 cases delivered/);
+  // C: a Cancelled case with no reason is fine.
+  assert.equal(errs[2], undefined);
+  assert.ok(form.full_rows.every((r) => r.line_key !== form.lines[2]._key || !e.fullErrors[r._key]));
   assert.match(errs[3].unit_price, /0\.00 for free goods/);
+  assert.equal(formToPayload(form).items[2].cancel_reason, null);
 });
 
 test('the Delivery No is required and checked against SIVs already entered, ignoring leading zeros', () => {
@@ -161,19 +166,6 @@ test('the stock unit reads naturally for one and for many', () => {
   assert.equal(unitLabel(3, null), 'cases');
   assert.equal(unitLabel(3, 'box'), 'boxes');
   assert.equal(unitLabel(3, 'pcs'), 'pcs');
-});
-
-test('the list search finds a truckload by a Delivery No, Load No or Shipment Number, leading zeros ignored', () => {
-  const rows = [
-    { id: 1, received_at: '2026-12-09', status: 'incomplete', shipment_no: '9001',
-      sivs: [{ id: 11, supplier_name: 'Coca-Cola', delivery_no: '0042001', load_no: '0009001' }] },
-    { id: 2, received_at: '2026-12-09', status: 'complete',
-      sivs: [{ id: 12, supplier_name: 'Other', delivery_no: '5' }] },
-  ];
-  assert.deepEqual(filterTruckloads(rows, { query: '42001' }).map((t) => t.id), [1]);
-  assert.deepEqual(filterTruckloads(rows, { query: '009001' }).map((t) => t.id), [1]);
-  assert.deepEqual(filterTruckloads(rows, { query: 'other' }).map((t) => t.id), [2]);
-  assert.deepEqual(filterTruckloads(rows, { status: 'complete' }).map((t) => t.id), [2]);
 });
 
 // ── Offline ───────────────────────────────────────────────────────────────────
@@ -299,7 +291,7 @@ test('confirming an SIV with a new article asks which product it is, then saves 
   let saved_ = false;
   const r = mountForm({ prefill: PAPER, onSaved: () => { saved_ = true; } });
   await settle();
-  assert.match(r.text(), /New article — you will be asked/);
+  assert.match(r.text(), /New article/);
 
   r.click(r.container.querySelector('[data-testid="siv-confirm"]'));
   await settle();

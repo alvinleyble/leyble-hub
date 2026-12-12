@@ -25,6 +25,8 @@ import { statusLabel, truckloadNumber, TRUCKLOAD_STATUS } from '../src/pages/inc
 
 const TruckloadPanel = (await import('../src/pages/incoming/TruckloadPanel.jsx')).default;
 const DeliveryFormModal = (await import('../src/pages/incoming/DeliveryFormModal.jsx')).default;
+const { followLoadNo } = await import('../src/pages/incoming/DeliveryFormModal.jsx');
+const { sheetLines } = await import('../src/pages/incoming/SivSheet.jsx');
 
 const settle = (ms = 40) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 const offline = () => new Error('Failed to fetch');
@@ -93,14 +95,14 @@ test('manifest validation: Shipment Number required, whole cases above 0, printe
   assert.match(validateManifestForm(manifestToFormState({ shipment_no: '1' })).lines, /at least one/);
 });
 
-test('the status words live in one place', () => {
+test('the status words live in one place; a truckload is named by its Load No', () => {
   assert.deepEqual(Object.keys(TRUCKLOAD_STATUS), ['incomplete', 'complete', 'voided']);
-  assert.equal(statusLabel('incomplete'), 'Papers incomplete');
-  assert.equal(statusLabel('complete'), 'Complete');
   assert.equal(statusLabel('voided'), 'Voided');
-  assert.equal(truckloadNumber({ shipment_no: '51001', sivs: [{ load_no: '0051001' }] }), 'Shipment 51001');
+  assert.equal(truckloadNumber({ shipment_no: '51001', sivs: [{ load_no: '0051001' }] }), 'Load No 0051001',
+    'a load manifest stored by an older build no longer names it');
   assert.equal(truckloadNumber({ sivs: [{ load_no: null }, { load_no: '0051001' }] }), 'Load No 0051001');
-  assert.equal(truckloadNumber({ sivs: [] }), 'No number yet');
+  assert.equal(truckloadNumber({ sivs: [], number_hint: '0051002' }), 'Load No 0051002', 'waiting to sync');
+  assert.equal(truckloadNumber({ sivs: [] }), 'No Load No');
 });
 
 // ── Entered without a connection ──────────────────────────────────────────────
@@ -221,25 +223,24 @@ function mountPanel(detail = DETAIL, props = {}) {
   })));
 }
 
-test('an opened truckload shows its manifest, one product agreeing and one short, and marks', async () => {
+test('an opened truckload: its day and SIVs, a Total differs mark; no load manifest, no papers check, no status to confirm', async () => {
   const view = mountPanel();
   await settle();
   const text = view.text();
-  assert.match(text, /Shipment 51001/);
-  assert.match(text, /Papers incomplete/);
-  const rows = view.all('[data-testid="check-row"]');
-  assert.equal(rows.length, 2);
-  assert.equal(rows[0].dataset.state, 'agree');
-  assert.match(rows[0].textContent, /Manifest 120 · SIVs 120/);
-  assert.equal(rows[1].dataset.state, 'short');
-  assert.match(rows[1].textContent, /Manifest 40 · SIVs 30 · 10 short/);
+  assert.match(text, /Load No 0051001/);
+  assert.doesNotMatch(text, /Shipment|Load manifest|Papers incomplete|Complete|Are all the papers in/);
+  assert.equal(view.all('[data-testid="check-row"]').length, 0, 'no papers check');
+  assert.equal(view.container.querySelector('[data-testid="truckload-confirm"]'), null, 'no Confirm all papers are in');
+  assert.equal(view.container.querySelector('[data-testid="truckload-reopen"]'), null);
+  assert.equal(view.container.querySelector('[data-testid="truckload-status"]'), null, 'no status pill unless voided');
+  assert.equal(view.container.querySelector('[data-testid="truckload-add-manifest"]'), null);
   assert.match(text, /Total differs/, 'an SIV that matched neither Total rule marks the truckload');
-  assert.equal(view.all('[data-testid="siv-load-differs"]').length, 1, 'the SIV whose Load No differs is marked');
-  assert.match(text, /Our product: TC-1L · Test Cola 1L/, 'a remembered match is shown beside its manifest row');
+  assert.equal(view.all('[data-testid="siv-load-differs"]').length, 0, 'no Load No differs mark');
+  assert.ok(view.container.querySelector('[data-testid="truckload-change-day"]'), 'the day is a value with a way to change it');
   view.unmount();
 });
 
-test('SIVs open in place, more than one at once, with their items, Total check and history', async () => {
+test('SIVs open in place, more than one at once, with their items, Total check and history; nothing to move by hand', async () => {
   const view = mountPanel();
   await settle();
   const toggles = view.all('[data-testid="truckload-siv-toggle"]');
@@ -249,29 +250,10 @@ test('SIVs open in place, more than one at once, with their items, Total check a
   assert.equal(view.all('[data-testid="siv-detail"]').length, 2);
   assert.match(view.text(), /SIV 61001 entered/);
   assert.equal(view.all('[data-testid="siv-correct"]').length, 2, 'Correct SIV is reached from the opened SIV');
-  assert.equal(view.all('[data-testid="siv-move"]').length, 2);
+  assert.equal(view.all('[data-testid="siv-move"]').length, 0, 'no Move to another truckload');
   view.click(toggles[0]);
   await settle();
   assert.equal(view.all('[data-testid="siv-detail"]').length, 1);
-  view.unmount();
-});
-
-test('confirming with gaps shows them and asks once more; confirming anyway sends accept_gaps', async () => {
-  const view = mountPanel();
-  await settle();
-  const sent = [];
-  api.post = async (path, body) => { sent.push({ path, body }); return { ...DETAIL, status: 'complete' }; };
-  view.click(view.container.querySelector('[data-testid="truckload-confirm"]'));
-  await settle();
-  const gaps = document.querySelector('[data-testid="confirm-papers-gaps"]');
-  assert.ok(gaps, 'the gaps are listed');
-  assert.match(gaps.textContent, /900002: Manifest 40 · SIVs 30 · 10 short/);
-  assert.match(gaps.textContent, /SIV 61002: Load No 0059999 differs/);
-  const yes = document.querySelector('[data-testid="confirm-papers-yes"]');
-  assert.equal(yes.textContent, 'Confirm anyway');
-  view.click(yes);
-  await settle();
-  assert.deepEqual(sent, [{ path: '/incoming/truckloads/7/confirm', body: { accept_gaps: true } }]);
   view.unmount();
 });
 
@@ -283,37 +265,49 @@ test('only a truckload with no SIVs can be voided', async () => {
   view.unmount();
 });
 
-test('moving an SIV picks another truckload from a searchable list, or a new one', async () => {
-  const other = { id: 9, received_at: '2026-12-10T00:00:00Z', status: 'incomplete', shipment_no: null,
+test('correcting an SIV’s Load No moves it to the truckload with that number, or a new one; alone it stays', async () => {
+  const other = { id: 9, received_at: '2026-12-10T00:00:00Z', status: 'incomplete',
     sivs: [{ load_no: '0059999', delivery_no: '61009' }], siv_count: 1, cases_total: 5, client_keys: [] };
-  const row = { id: 7, received_at: DETAIL.received_at, status: 'incomplete', shipment_no: '51001', sivs: [], client_keys: [] };
-  const view = mountPanel(DETAIL, { truckloads: [row, other], target: row });
-  await settle();
-  view.click(view.all('[data-testid="truckload-siv-toggle"]')[1]);
-  await settle();
-  view.click(view.all('[data-testid="siv-move"]')[0]);
-  await settle();
-  const candidates = [...document.querySelectorAll('[data-testid="move-candidate"]')];
-  assert.equal(candidates.length, 1, 'the truckload it is on is not offered');
-  assert.match(candidates[0].textContent, /Load No 0059999/);
-  const sent = [];
-  api.post = async (path, body) => { sent.push({ path, body }); return {}; };
-  view.click(candidates[0]);
-  view.click(document.querySelector('[data-testid="move-confirm"]'));
-  await settle();
-  assert.deepEqual(sent, [{ path: '/incoming/71/move', body: { truckload_id: 9 } }]);
-  view.unmount();
+  const here = { id: 7, sivs: [{ id: 70 }, { id: 71 }] };
+  const calls = [];
+  const post = async (url, body) => { calls.push({ url, body }); return { to_truckload_id: body.truckload_id ?? 12 }; };
+  // To the truckload that carries the number, leading zeros ignored.
+  assert.equal(await followLoadNo({ delivery: { id: 71, truckload_id: 7 }, loadNo: '59999', truckloads: [other], current: here, post }), 9);
+  // No truckload has it, and others stay behind: a new one.
+  assert.equal(await followLoadNo({ delivery: { id: 71, truckload_id: 7 }, loadNo: '0051234', truckloads: [other], current: here, post }), 12);
+  // No truckload has it, and it was the only SIV there: it stays, and its truckload now carries the new number.
+  assert.equal(await followLoadNo({ delivery: { id: 70, truckload_id: 7 }, loadNo: '0051234', truckloads: [other],
+    current: { id: 7, sivs: [{ id: 70 }], manifest: { id: 3 } }, post }), null);
+  assert.deepEqual(calls, [
+    { url: '/incoming/71/move', body: { truckload_id: 9 } },
+    { url: '/incoming/71/move', body: { new_truckload: true } },
+  ]);
 });
 
-test('the SIV form inside a truckload shows the truckload day and does not let one SIV change it', async () => {
+test('the sheet: a truckload left with no live SIV is no line; a voided one is, and so is an entry from before SIVs', () => {
+  const lines = sheetLines([], [
+    { id: 1, received_at: '2026-12-01', siv_count: 0, status: 'incomplete', sivs: [] }, // emptied by a move
+    { id: 2, received_at: '2026-12-02', siv_count: 0, status: 'complete', shipment_no: '51001', sivs: [] }, // an old load manifest only
+    { id: 3, received_at: '2026-12-03', siv_count: 0, status: 'voided', number_key: '51003', sivs: [] },
+    { id: 4, received_at: '2026-12-04', siv_count: 1, status: 'incomplete', sivs: [{ id: 40, delivery_no: null, supplier_name: 'Old supplier' }] },
+    // An SIV's own line comes from the list by SIV, not from here.
+    { id: 5, received_at: '2026-12-05', siv_count: 1, status: 'incomplete', sivs: [{ id: 50, delivery_no: '800000150' }] },
+  ]);
+  assert.deepEqual(lines.map((l) => [l.kind, l.truckload.id]), [['voided', 3], ['entry', 4]]);
+});
+
+test('the SIV form inside a truckload shows its day as a value with a way to change it', async () => {
   api.get = async (path) => (path === '/products' ? PRODUCTS : []);
   const view = render(React.createElement(ToastProvider, null, React.createElement(DeliveryFormModal, {
-    onClose: () => {}, onSaved: () => {}, truckload: { id: 7, received_at: '2026-12-05' },
+    onClose: () => {}, onSaved: () => {}, truckload: { id: 7, received_at: '2026-12-05', sivs: [{ load_no: '0051001' }] },
   })));
   await settle();
-  const day = view.container.querySelector('[data-testid="siv-received-at"]');
-  assert.equal(day.value, '2026-12-05');
-  assert.equal(day.disabled, true);
-  assert.match(view.text(), /Change it on the truckload/);
+  assert.match(view.container.querySelector('[data-testid="siv-received-at"]').textContent, /5, 2026/);
+  assert.equal(view.container.querySelector('[data-testid="siv-load-no"]').value, '0051001', 'it starts with the truckload’s Load No');
+  assert.ok(view.container.querySelector('[data-testid="siv-change-day"]'));
+  for (const id of ['siv-order-no', 'siv-invoice-date', 'siv-supplier', 'siv-notes', 'siv-description', 'siv-bo', 'siv-cancelled', 'siv-cancel-reason', 'siv-empties']) {
+    assert.equal(view.container.querySelector(`[data-testid="${id}"]`), null, id);
+  }
   view.unmount();
+
 });

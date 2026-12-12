@@ -79,8 +79,8 @@ beforeEach(async () => {
   api.get = async (path) => {
     if (path === '/products') return PRODUCTS;
     if (path === '/incoming/article-matches') return MATCHES;
-    if (path === '/incoming/truckloads') return [{ id: 41, status: 'incomplete', client_keys: [], sivs: [] }];
-    if (path === '/incoming/truckloads/41') return { id: 41, received_at: '2026-12-03', status: 'incomplete', manifest: null, sivs: [], voided_sivs: [], history: [], client_keys: [] };
+    if (path === '/incoming/truckloads') return [{ id: 41, received_at: '2026-12-02', status: 'incomplete', client_keys: [], siv_count: 1, sivs: [{ id: 69, delivery_no: '800000100', load_no: '5550001' }] }];
+    if (path === '/incoming/truckloads/41') return { id: 41, received_at: '2026-12-02', status: 'incomplete', manifest: null, sivs: [], voided_sivs: [], history: [], client_keys: [] };
     return [];
   };
   api.request = async (path, opts = {}) => {
@@ -99,11 +99,11 @@ afterEach(() => {
 });
 
 function mount(props = {}) {
-  const truckloads = [{ id: 41, received_at: '2026-12-03', status: 'incomplete', sivs: [], client_keys: [] }];
+  const truckloads = props.truckloads || [{ id: 41, received_at: '2026-12-02', status: 'incomplete', sivs: [], client_keys: [] }];
   const closed = { n: 0 };
   const view = render(React.createElement(ToastProvider, null, React.createElement(PhotoFillScreen, {
-    truckloads, queued: { sivs: [], manifests: [] }, findDuplicate: () => () => null,
-    onClose: () => { closed.n += 1; }, onChanged: async () => {}, ...props,
+    findDuplicate: () => () => null, ...props, truckloads,
+    onClose: () => { closed.n += 1; }, onChanged: async () => {},
   })));
   view.closed = closed;
   view.$ = (id) => view.container.querySelector(`[data-testid="${id}"]`);
@@ -126,10 +126,30 @@ async function pick(view, photos) {
 }
 const readingDone = (view) => () => view.$$('photofill-page').every((p) => !['waiting', 'reading'].includes(p.dataset.state));
 
-test('photos are taken or chosen and every one is read, whatever its size; a page that is not a paper is refused plainly', async () => {
-  const view = mount({ target: { id: 41, received_at: '2026-12-03' } });
+// Under Returns: one Full row for an item of the SIV, its cases, BO or Cancelled.
+async function addFull(view, card, { item, cases, cancelled = false }) {
+  view.click(card.querySelector('[data-testid="returns-full-add"]'));
   await settle();
-  assert.match(view.text(), /Photograph every page of this truck's papers/);
+  const rows = card.querySelectorAll('[data-testid="returns-full-row"]');
+  const row = rows[rows.length - 1];
+  const select = row.querySelector('[data-testid="returns-full-item"]');
+  const option = [...select.options].find((o) => o.textContent.includes(item));
+  input(select, option.value);
+  await settle();
+  input(row.querySelector('[data-testid="returns-full-cases"]'), String(cases));
+  if (cancelled) view.click(row.querySelector('[data-testid="returns-full-cancelled"]'));
+  await settle();
+  return row;
+}
+const openCard = async (view, card) => {
+  if (!card.querySelector('[data-testid="review-cases"]')) view.click(card.querySelector('[data-testid="review-siv-toggle"]'));
+  await settle();
+};
+
+test('photos are taken or chosen and every one is read, whatever its size; a page that is not a paper is refused plainly', async () => {
+  const view = mount({ target: { id: 41, received_at: '2026-12-02' } });
+  await settle();
+  assert.doesNotMatch(view.text(), /Photograph every page|Hold the device close/, 'no explaining text');
   assert.ok(view.$('photofill-take'), 'take a photo with the camera');
   assert.equal(view.$('photofill-confirm'), null, 'nothing to confirm yet');
 
@@ -168,12 +188,13 @@ test('photos are taken or chosen and every one is read, whatever its size; a pag
   await until(() => view.$$('photofill-page').length === 5);
   await until(readingDone(view));
   assert.equal(view.$$('photofill-page').length, 5);
-  assert.match(view.text(), /Load manifest/);
+  assert.match(view.$$('photofill-page-caption')[4].textContent, /Load manifest — set aside/);
+  assert.match(view.$('photofill-set-aside').textContent, /Load manifest set aside — not entered\./);
   view.unmount();
 });
 
-test('the review: each SIV’s Delivery No large, a clean paper ready, the papers check on the same screen', async () => {
-  const view = mount({ target: { id: 41, received_at: '2026-12-03' } });
+test('the review: each SIV’s Delivery No large, a clean paper ready, the load manifest set aside in one line', async () => {
+  const view = mount({ target: { id: 41, received_at: '2026-12-02' } });
   await settle();
   await pick(view, [
     photo('m', paperRead(manifestPage(TRUCK.manifest))),
@@ -186,16 +207,42 @@ test('the review: each SIV’s Delivery No large, a clean paper ready, the paper
   assert.equal(sivs.length, 2);
   assert.deepEqual(view.$$('review-delivery-no').map((i) => i.value).sort(), ['800000101', '800000102']);
   assert.ok(view.$$('review-delivery-no').every((i) => /text-3xl/.test(i.className)), 'shown large');
-  assert.ok(view.$('review-manifest'));
-  assert.ok(view.$('photofill-check-agree'), 'the load manifest and the SIVs agree');
-  assert.deepEqual(view.$$('review-paper-status').map((s) => s.textContent), ['Ready', 'Ready', 'Ready']);
-  assert.match(view.$('photofill-summary').textContent, /2 SIVs and the load manifest ready · 1 product question first/);
+  assert.equal(view.$('review-manifest'), null, 'no load manifest card');
+  assert.equal(view.$('photofill-check'), null, 'no “Are all the papers in?”');
+  assert.equal(view.$$('photofill-set-aside').length, 1);
+  assert.deepEqual(view.$$('review-paper-status').map((s) => s.textContent), ['Ready', 'Ready']);
+  assert.equal(view.$$('review-mark').length, 0, 'a clean read raises nothing');
+  assert.match(view.$('photofill-summary').textContent, /2 SIVs ready · 1 product question first/);
   assert.equal(view.$('photofill-confirm').disabled, false);
+  // Closed, a card shows no box; opened, no box for what nothing uses.
+  for (const id of ['review-order-no', 'review-invoice-date', 'review-supplier', 'review-notes', 'review-bo', 'review-cancelled', 'review-cancel-reason', 'review-empties']) {
+    assert.equal(view.$(id), null, id);
+  }
+  view.click(sivs[0].querySelector('[data-testid="review-siv-toggle"]'));
+  await settle();
+  for (const id of ['review-order-no', 'review-invoice-date', 'review-supplier', 'review-notes', 'review-bo', 'review-cancelled', 'review-cancel-reason', 'review-empties', 'review-line-amount', 'review-subtotal']) {
+    assert.equal(sivs[0].querySelector(`[data-testid="${id}"]`), null, `${id} when open`);
+  }
+  assert.ok(sivs[0].querySelector('[data-testid="review-description"]').tagName !== 'INPUT', 'the description is plain text');
+  view.unmount();
+});
+
+test('an SIV photographed twice is counted once, and the screen says so', async () => {
+  const view = mount({ target: { id: 41, received_at: '2026-12-02' } });
+  await settle();
+  assert.equal(view.$('photofill-repeats'), null, 'nothing to say before a repeat');
+  const b = sivDocs(TRUCK.sivB)[0];
+  await pick(view, [photo('b1', b), photo('b2', b)]);
+  await until(readingDone(view));
+  await settle();
+  assert.equal(view.$$('review-siv').length, 1, 'counted once');
+  assert.match(view.$('photofill-repeats').textContent,
+    /^SIV 800000102(, page \d+,)? was photographed twice\. It is counted once\.$/);
   view.unmount();
 });
 
 test('each kind of mark is shown in plain words; Confirm waits until each is fixed or accepted', async () => {
-  const view = mount({ target: { id: 41, received_at: '2026-12-03' } });
+  const view = mount({ target: { id: 41, received_at: '2026-12-02' } });
   await settle();
   await pick(view, [
     photo('m', paperRead(manifestPage(TRUCK.manifest))),
@@ -203,7 +250,7 @@ test('each kind of mark is shown in plain words; Confirm waits until each is fix
     photo('a2', sivDocs(TRUCK.sivA)[1]),
     // SIV B with a total that does not add up and a cases value spoiled by a pen mark.
     photo('b', sivDocs({ ...TRUCK.sivB, printed: { total: 999999 } }, { spoil: { 'cases:900104': '8?' } })[0]),
-    // Another truck's SIV.
+    // Another truck's SIV: it goes to its own truckload, with no mark.
     photo('o', sivDocs(TRUCK.sivOther)[0]),
     // A Delivery No not shaped like the others.
     photo('w', sivDocs({ ...TRUCK.sivB, delivery_no: '700000103', items: [TRUCK.sivB.items[1]] })[0]),
@@ -215,17 +262,17 @@ test('each kind of mark is shown in plain words; Confirm waits until each is fix
   assert.match(text, /Page 1 of 2 is not here\. Add a photo of it, or enter this SIV without it\. Its sums are checked once every page is here\./);
   assert.ok(!/Sub Total reads/.test(text), 'with a page missing, the paper’s own sums wait for it');
   assert.match(text, /Could not be read: cases, item 2\. Type it from the paper\./);
-  assert.match(text, /Load No 5550009 differs from this truckload's number/);
+  assert.doesNotMatch(text, /Load No differs|another truck/);
   assert.match(text, /Delivery No 700000103 is not 9 digits starting with 80/);
-  assert.ok(view.$('photofill-apart'), 'the SIV of another truck is shown apart');
-  assert.match(view.$('photofill-apart').textContent, /Load No differs/);
+  assert.equal(view.$('photofill-apart'), null);
+  assert.equal(view.$('review-move'), null, 'no “Move to another truckload”');
   assert.ok(marks().includes('shape/warn/yes'), 'the shape warning never blocks');
   assert.equal(view.$('photofill-confirm').disabled, true);
   assert.match(view.$('photofill-summary').textContent, /things? to check before Confirm/);
 
   // Fix: type the spoiled cases.
   const bCard = view.$$('review-siv').find((c) => c.dataset.deliveryNo === '800000102');
-  if (!bCard.querySelector('[data-testid="review-cases"]')) view.click(bCard.querySelector('[data-testid="review-siv-toggle"]'));
+  await openCard(view, bCard);
   const cases = bCard.querySelectorAll('[data-testid="review-cases"]')[1];
   assert.equal(cases.value, '');
   input(cases, '8');
@@ -233,8 +280,9 @@ test('each kind of mark is shown in plain words; Confirm waits until each is fix
   assert.ok(!/Could not be read: cases, item 2/.test(view.text()), 'the mark goes as it is typed');
   assert.match(view.text(), /The Total does not add up: printed ₱9,999\.99; worked out ₱3,500\.00/,
     'with every value in, the Total is checked — and rechecked as it is typed');
+  assert.ok(bCard.querySelector('[data-testid="review-line-amount"]'), 'the Total does not add up: the extra sums show');
 
-  // Accept the rest: the Total (Total differs), the missing page, keep the other truck's SIV.
+  // Accept the rest: the Total (Total differs), the missing page.
   const acceptAll = async () => {
     for (;;) {
       const btn = view.$$('review-mark-accept').find((b) => !/Undo/.test(b.textContent));
@@ -245,12 +293,18 @@ test('each kind of mark is shown in plain words; Confirm waits until each is fix
   };
   await acceptAll();
   assert.ok(marks().every((m) => m.endsWith('/yes')), marks().join(' '));
+  // The other truck's SIV starts a truckload dated today, which is not the day before its
+  // printed date: its day is the one question left, answered by a tap.
+  assert.equal(view.$('photofill-confirm').disabled, true);
+  assert.equal(view.$$('photofill-day-question').length, 1);
+  view.click(view.$('photofill-day-expected'));
+  await settle();
   assert.equal(view.$('photofill-confirm').disabled, false);
   view.unmount();
 });
 
-test('the match question is asked on this screen before Confirm; then Confirm enters everything and the truckload is Complete', async () => {
-  const view = mount({ target: { id: 41, received_at: '2026-12-03' } });
+test('the match question is asked on this screen before Confirm; then Confirm enters every SIV, and what went back with it', async () => {
+  const view = mount({ target: { id: 41, received_at: '2026-12-02' } });
   await settle();
   await pick(view, [
     photo('m', paperRead(manifestPage(TRUCK.manifest))),
@@ -259,12 +313,11 @@ test('the match question is asked on this screen before Confirm; then Confirm en
   ]);
   await until(readingDone(view));
   await settle();
-  // Type a BO on the water line: 2 cases went back.
+  // Under Returns: 2 cases of water back as BO, 1 of lemon Cancelled.
   const bCard = view.$$('review-siv').find((c) => c.dataset.deliveryNo === '800000102');
-  view.click(bCard.querySelector('[data-testid="review-siv-toggle"]'));
-  await settle();
-  input(bCard.querySelectorAll('[data-testid="review-bo"]')[1], '2');
-  await settle();
+  await openCard(view, bCard);
+  await addFull(view, bCard, { item: '900104', cases: 2 });
+  await addFull(view, bCard, { item: '900103', cases: 1, cancelled: true });
 
   view.click(view.$('photofill-confirm'));
   await settle();
@@ -285,47 +338,95 @@ test('the match question is asked on this screen before Confirm; then Confirm en
   await until(() => view.$('photofill-result'));
 
   const posts = sent.filter((s) => s.method === 'POST');
-  const order = posts.map((s) => s.path);
-  assert.equal(order[0], '/incoming/manifests', 'the load manifest first');
-  assert.deepEqual(order.slice(1, 3), ['/incoming', '/incoming']);
-  assert.equal(order[3], '/incoming/truckloads/41/confirm');
-  assert.deepEqual(posts[3].body, { accept_gaps: false });
-  const b = posts.find((s) => s.path === '/incoming' && s.body.delivery_no === '800000102').body;
+  assert.deepEqual(posts.map((s) => s.path), ['/incoming', '/incoming'], 'two SIVs; no load manifest, no confirming of papers');
+  const b = posts.find((s) => s.body.delivery_no === '800000102').body;
   assert.equal(b.truckload_id, 41);
-  assert.deepEqual(b.items.map((i) => [i.product_id, i.cases, i.bo_cases, i.quantity_received, i.match_source]),
-    [[3, 4, 0, 4, null], [4, 8, 2, 6, 'asked']]);
-  assert.match(view.$('photofill-result').textContent, /Entered: 2 SIVs and the load manifest\./);
+  assert.equal(b.supplier_name, 'Coca-Cola');
+  assert.deepEqual(b.items.map((i) => [i.product_id, i.cases, i.bo_cases, i.cancelled_cases, i.cancel_reason ?? null, i.quantity_received, i.match_source]),
+    [[3, 4, 0, 1, null, 3, null], [4, 8, 2, 0, null, 6, 'asked']]);
+  assert.match(view.$('photofill-result').textContent, /Entered: 2 SIVs\./);
   assert.match(view.$('photofill-result').textContent, /Stock is up\./);
-  assert.ok(view.$('photofill-result-complete'));
-  // The photos are kept, tied to their papers; the session is gone.
+  assert.equal(view.$('photofill-result-complete'), null);
+  // The photos are kept, tied to their papers — the set-aside load manifest’s too; the session is gone.
   const kept = await listKeptPhotos();
   assert.equal(kept.length, 4);
   assert.deepEqual(kept.filter((k) => k.paper.kind === 'siv' && k.paper.number === '800000101').map((k) => k.page.n).sort(), [1, 2]);
+  assert.deepEqual(kept.filter((k) => k.paper.kind === 'manifest').map((k) => k.truckload.id), [41]);
   assert.equal((await listSessions()).length, 0);
   assert.equal((await listRecords()).length, 0);
   view.unmount();
 });
 
-test('accepting the gaps marks the truckload Complete and the result says the papers do not all agree', async () => {
-  const view = mount({ target: { id: 41, received_at: '2026-12-03' } });
+test('one photo set with two Load Nos goes to two truckloads, and the result says where each went', async () => {
+  // From the list: nothing on it has either Load No, so each starts a truckload dated the day taken.
+  const view = mount({ truckloads: [] });
   await settle();
-  // The load manifest and SIV A only: SIV B's lemon and water are missing against it.
-  await pick(view, [photo('m', paperRead(manifestPage(TRUCK.manifest))), ...sivDocs(TRUCK.sivA).map((d, i) => photo(`a${i}`, d))]);
+  act(() => { view.click(view.$('photofill-change-day')); });
+  await settle();
+  input(document.querySelector('[data-testid="truckload-day"] input[type="date"]'), '2026-12-02');
+  view.click(document.querySelector('[data-testid="truckload-day-save"]'));
+  await settle();
+  assert.match(view.$('photofill-target').textContent, /Truck came .*2, 2026/);
+  await pick(view, [photo('b', sivDocs(TRUCK.sivB)[0]), photo('o', sivDocs({ ...TRUCK.sivOther, items: [TRUCK.sivB.items[1]] })[0])]);
   await until(readingDone(view));
   await settle();
-  assert.ok(!view.$('photofill-check-agree'));
-  view.click(view.$('photofill-accept-gaps'));
+  assert.equal(view.$('photofill-day-question'), null, 'printed the day after the day taken: nothing asked');
+  view.click(view.$('photofill-confirm'));
   await settle();
+  const q = view.$('siv-match-question');
+  if (q) {
+    const box = q.querySelector('input[role="combobox"]');
+    act(() => { box.focus(); });
+    input(box, 'TW-5');
+    await settle();
+    const option = [...q.querySelectorAll('li[role="option"] button')].find((o) => /TW-5/.test(o.textContent));
+    act(() => { option.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true })); });
+    await settle();
+    view.click([...q.querySelectorAll('button')].find((b) => /Remember and confirm/.test(b.textContent)));
+  }
+  await until(() => view.$('photofill-result'));
+  const where = view.$$('photofill-result-truckload').map((li) => li.textContent);
+  assert.equal(where.length, 2);
+  assert.match(where[0], /SIV 800000102 → a new truckload, Load No 5550001, came .*2, 2026/);
+  assert.match(where[1], /SIV 800000199 → a new truckload, Load No 5550009, came .*2, 2026/);
+  const posts = sent.filter((s) => s.path === '/incoming');
+  assert.equal(posts.length, 2);
+  assert.notEqual(posts[0].body.truckload_key, posts[1].body.truckload_key, 'two truckloads');
+  assert.deepEqual(posts.map((p) => p.body.truckload_number).sort(), ['5550001', '5550009']);
+  view.unmount();
+});
+
+test('papers entered a day late: the one day question, answered by a tap, sets the truckload’s day', async () => {
+  const view = mount({ truckloads: [] });
+  await settle();
+  act(() => { view.click(view.$('photofill-change-day')); });
+  await settle();
+  input(document.querySelector('[data-testid="truckload-day"] input[type="date"]'), '2026-12-04');
+  view.click(document.querySelector('[data-testid="truckload-day-save"]'));
+  await settle();
+  await pick(view, sivDocs(TRUCK.sivA).map((d, i) => photo(`a${i}`, d)));
+  await until(readingDone(view));
+  await settle();
+  const q = view.$$('photofill-day-question');
+  assert.equal(q.length, 1, 'once for the truck');
+  assert.match(q[0].textContent, /^The SIV is dated .*3, 2026\. When did the truck come\?/);
+  assert.match(view.$('photofill-day-expected').textContent, /2, 2026/);
+  assert.match(view.$('photofill-day-taken').textContent, /4, 2026/);
+  assert.ok(view.$('photofill-day-other'), 'and a way to pick another day');
+  assert.equal(view.$('photofill-confirm').disabled, true, 'answered before Confirm');
+  view.click(view.$('photofill-day-expected'));
+  await settle();
+  assert.equal(view.$('photofill-day-question'), null);
+  assert.equal(view.$('photofill-confirm').disabled, false);
   view.click(view.$('photofill-confirm'));
   await until(() => view.$('photofill-result'));
-  const confirm = sent.find((x) => x.path === '/incoming/truckloads/41/confirm');
-  assert.deepEqual(confirm.body, { accept_gaps: true });
-  assert.match(view.$('photofill-result-complete').textContent, /Complete, as the truck really came: the papers do not all agree, and you accepted that\./);
+  const post = sent.find((s) => s.path === '/incoming');
+  assert.equal(post.body.received_at.slice(0, 10), '2026-12-02', 'the chosen day goes with the SIV');
   view.unmount();
 });
 
 test('remembered matches reach the lines a later page adds to an SIV already on screen', async () => {
-  const view = mount({ target: { id: 41, received_at: '2026-12-03' } });
+  const view = mount({ target: { id: 41, received_at: '2026-12-02' } });
   await settle();
   const [p1, p2] = sivDocs(TRUCK.sivA);
   await pick(view, [photo('a2', p2)]);
@@ -359,16 +460,15 @@ test('leaving the screen loses nothing: the photos, what was read and what was t
   await until(readingDone(view));
   await settle();
   const card = view.$$('review-siv')[0];
-  view.click(card.querySelector('[data-testid="review-siv-toggle"]'));
-  await settle();
-  input(card.querySelectorAll('[data-testid="review-bo"]')[0], '1');
+  await openCard(view, card);
+  await addFull(view, card, { item: '900103', cases: 1 });
   await settle(400); // past the save debounce
   view.unmount();
 
   const [held] = await listSessions();
   assert.ok(held, 'the unfinished session is kept on the device');
   assert.equal(held.pages.length, 1);
-  assert.equal(held.papers[0].form.lines[0].bo_cases, '1');
+  assert.equal(held.papers[0].form.full_rows[0].cases, '1');
 
   // A page left mid-read by a closed app is read again on return.
   await saveSession({ ...held, pages: [...held.pages, { ...held.pages[0], id: 'pg-again', state: 'reading', photo: photo('b2', sivDocs(TRUCK.sivA)[0]) }] });
@@ -377,21 +477,20 @@ test('leaving the screen loses nothing: the photos, what was read and what was t
   await until(readingDone(again));
   await settle();
   const bo = again.$$('review-siv').find((c) => c.dataset.deliveryNo === '800000102');
-  again.click(bo.querySelector('[data-testid="review-siv-toggle"]'));
-  await settle();
-  assert.equal(bo.querySelectorAll('[data-testid="review-bo"]')[0].value, '1');
+  await openCard(again, bo);
+  assert.equal(bo.querySelector('[data-testid="returns-full-cases"]').value, '1');
   assert.equal(again.$$('review-siv').length, 2);
   again.unmount();
 });
 
 test('the truckload shows its photos on the device that took them, and says so plainly elsewhere', async () => {
   const DETAIL = {
-    id: 41, received_at: '2026-12-03', status: 'complete', client_keys: [], history: [], voided_sivs: [],
+    id: 41, received_at: '2026-12-02', status: 'complete', client_keys: [], history: [], voided_sivs: [],
     manifest: { id: 9, shipment_no: '5550001', delivery_date: '2026-12-03', printed_total_cases: 12, lines: [{ id: 1, article_no: '900104', cases: 12 }] },
     sivs: [{ id: 70, delivery_no: '800000102', load_no: '5550001', supplier_name: 'Coca-Cola', items: [{ id: 1, article_no: '900104', cases: 12, quantity_received: '12' }], history: [] }],
   };
   api.get = async (path) => (path === '/incoming/truckloads/41' ? DETAIL : []);
-  const row = { id: 41, received_at: '2026-12-03', status: 'complete', shipment_no: '5550001', sivs: [], client_keys: [] };
+  const row = { id: 41, received_at: '2026-12-02', status: 'complete', shipment_no: '5550001', sivs: [], client_keys: [] };
   const panel = () => render(React.createElement(ToastProvider, null, React.createElement(TruckloadPanel, {
     target: row, truckloads: [row], queued: { sivs: [], manifests: [] }, findDuplicate: () => () => null,
     onClose: () => {}, onChanged: async () => {}, onPhotos: () => {},
@@ -414,7 +513,11 @@ test('the truckload shows its photos on the device that took them, and says so p
   view = panel();
   await settle(60);
   assert.equal(view.container.querySelector('[data-testid="truckload-photos-none"]'), null);
-  assert.ok(view.container.querySelector('[data-testid="manifest-photos"]'), 'the load manifest’s photo, by its Shipment Number');
+  const strip = view.container.querySelector('[data-testid="truckload-photo-strip"]');
+  assert.ok(strip, 'the photos kept with this truckload');
+  assert.ok([...strip.querySelectorAll('[data-testid="paper-photo-thumb"]')].some((b) => /Load manifest/.test(b.getAttribute('aria-label'))),
+    'the set-aside load manifest’s photo stays with the truckload');
+  assert.equal(view.container.querySelector('[data-testid="manifest-photos"]'), null, 'no load manifest section');
   view.click(view.container.querySelector('[data-testid="truckload-siv-toggle"]'));
   await settle();
   const thumb = view.container.querySelector('[data-testid="siv-photos"] [data-testid="paper-photo-thumb"]');
@@ -437,12 +540,15 @@ test('inside an open truckload, Add papers by photo lies on top of it, and closi
   let detailReads = 0;
   api.get = async (path) => {
     if (path === '/incoming/truckloads/41') detailReads += 1;
+    if (path === '/incoming/sivs') {
+      return [{ id: 69, delivery_no: '800000100', load_no: '5550001', truckload_id: 41, truck_day: '2026-12-02', amount: 100000, missing: [] }];
+    }
     return base(path);
   };
   const view = render(React.createElement(ToastProvider, null, React.createElement(IncomingPage)));
   const $ = (id) => document.querySelector(`[data-testid="${id}"]`);
-  await until(() => view.all('[data-testid="truckload-row"]').length > 0);
-  view.click(view.all('[data-testid="truckload-row"]')[0]);
+  await until(() => view.all('[data-testid="siv-list-row"]').length > 0);
+  view.click(view.all('[data-testid="siv-list-row"]')[0]);
   await until(() => $('truckload-add-photo'));
   const readsBefore = detailReads;
 

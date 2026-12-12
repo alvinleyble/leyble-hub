@@ -6,7 +6,7 @@ import Button from '../../components/ui/Button';
 import FormField from '../../components/ui/FormField';
 import Spinner from '../../components/ui/Spinner';
 import { getCachedProducts } from '../../offline/catalogue.js';
-import { logSivIntoTruckload } from '../../offline/truckloads.js';
+import { changeTruckloadDay, logSivIntoTruckload } from '../../offline/truckloads.js';
 import { loadArticleMatches, matchFor } from '../../offline/articleMatches.js';
 import { paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
 import { formatPeso } from '../../utils/money';
@@ -18,9 +18,11 @@ import AmountToPay from './AmountToPay';
 import PriceMark from '../../components/priceHistory/PriceMark.jsx';
 import useMarkHistory from '../../components/priceHistory/useMarkHistory.js';
 import { lineMark } from '../../utils/priceHistory.js';
+import { TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
+import { joinedTruckload, loadNoOf, placeSiv, truckloadForLoadNo } from './truckloadTarget.js';
 import {
-  CANCEL_REASONS, deliveryToSiv, emptyEmptiesLine, emptyLine, filledLines, formAmount, formToPayload,
-  formTotals, stockedCases, sivToFormState, unmatchedLines, validateSivForm,
+  deliveryToSiv, emptyLine, filledLines, formAmount, formToPayload, formTotals, removeLine as removeFormLine,
+  stockedCases, sivToFormState, unmatchedLines, validateSivForm, withFullRows,
 } from './sivForm.js';
 
 const INPUT = `w-full h-12 px-3 border border-slate-300 rounded-lg text-base text-slate-900 bg-white
@@ -31,6 +33,32 @@ const SECTION_TITLE = 'text-sm font-bold text-slate-600 uppercase tracking-wides
 const peso = (cents) => formatPeso(cents / 100);
 // The day as a date input holds it; a stored TIMESTAMPTZ read in the tablet's own zone.
 const dayOf = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v) : new Date(v).toLocaleDateString('en-CA'));
+
+/**
+ * After a correction changed an SIV's Load No: move it to the truckload with that
+ * number, or to a new one when its truckload still holds other SIVs. Alone on its
+ * truckload with no other truckload holding the number, it stays, and the truckload
+ * carries the new number. A truckload a move leaves with no live SIV is not shown on
+ * the list (IncomingPage shownOnList); a load manifest stored by an older build does
+ * not keep it there. Stock never changes on a move. Returns the truckload id it ended
+ * on, or null when it stayed.
+ */
+export async function followLoadNo({ delivery, loadNo, truckloads = [], current = null, post }) {
+  const from = { id: delivery.truckload_id };
+  const dest = truckloadForLoadNo(truckloads, loadNo, { except: from });
+  const others = (current?.sivs || []).filter((d) => String(d.id) !== String(delivery.id) && !d.voided_at).length;
+  let body = null;
+  if (dest && !dest._local && dest.id && !String(dest.id).startsWith('local-')) body = { truckload_id: Number(dest.id) };
+  else if (others > 0) body = { new_truckload: true };
+  if (!body) return null;
+  try {
+    const res = await post(`/incoming/${delivery.id}/move`, body);
+    return res?.to_truckload_id ?? null;
+  } catch (err) {
+    if (/already on that truckload/i.test(err?.message || '')) return null;
+    throw err;
+  }
+}
 const centsOf = (v) => { try { return toCentavos(v) ?? 0; } catch { return 0; } };
 
 // Apply remembered matches to the lines: a line takes the product its article number is
@@ -56,12 +84,14 @@ export function applyMatches(lines, matches) {
  * @param {object}  [prefill]   a plain SIV object to start from — see sivForm.js; the one
  *                              place a later photo reading fills this form
  * @param {(key:string)=>object|null} [findDuplicate]  live SIV already holding a Delivery No
- * @param {object}  [truckload] the truckload this SIV is entered into (migration 054). The
- *                              day the truck came is the truckload's: the field shows it
- *                              and is changed on the truckload, not here.
+ * @param {object[]} [truckloads] the Incoming list: a new SIV goes to the live truckload
+ *                              with its Load No, else starts one (truckloadTarget.js)
+ * @param {object}  [truckload] the truckload it was opened from (or, correcting, the one
+ *                              it is on, with its `sivs` and `manifest`). A new SIV starts
+ *                              with its Load No, and one with no Load No stays on it.
  */
 export default function DeliveryFormModal({
-  onClose, onSaved, delivery = null, prefill = null, findDuplicate, truckload = null,
+  onClose, onSaved, delivery = null, prefill = null, findDuplicate, truckload = null, truckloads = [],
 }) {
   const { addToast } = useToast();
   const isEdit = !!delivery;
@@ -75,8 +105,13 @@ export default function DeliveryFormModal({
   const truckDay = truckload?.received_at ? dayOf(truckload.received_at) : null;
   const [form, setForm]         = useState(() => {
     const state = sivToFormState(isEdit ? deliveryToSiv(delivery) : (prefill || {}));
-    return truckDay ? { ...state, received_at: truckDay } : state;
+    if (!isEdit && truckload && !String(state.load_no).trim()) state.load_no = String(loadNoOf(truckload) || '');
+    return isEdit && truckDay ? { ...state, received_at: truckDay } : state;
   });
+  // The day the truck came: the truckload's own when the SIV joins one, else today. It
+  // shows as a value; "Change day" changes it for the whole truckload.
+  const [dayChanged, setDayChanged] = useState(null);
+  const [askDay, setAskDay]         = useState(false);
   const [errors, setErrors]     = useState({});
   const [question, setQuestion] = useState(null); // { mode: 'confirm'|'change', questions }
   // The remembered sizes of empties that go back (migration 055).
@@ -110,8 +145,11 @@ export default function DeliveryFormModal({
   }, []); // eslint-disable-line
 
   const productById = useMemo(() => new Map(products.map((p) => [String(p.id), p])), [products]);
+  const joins = isEdit ? null : joinedTruckload(truckloads, form.load_no, { openedFrom: truckload });
+  const ownDay = isEdit ? (truckDay || dayOf(form.received_at)) : (joins?.received_at ? dayOf(joins.received_at) : form.received_at);
+  const day = dayChanged || ownDay;
   const totals = formTotals(form);
-  const amount = formAmount(form, truckDay || form.received_at);
+  const amount = formAmount(form, day);
   const lineErrors = errors.lineErrors || {};
 
   const setField = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
@@ -120,17 +158,7 @@ export default function DeliveryFormModal({
     return { ...f, lines: field === 'article_no' ? applyMatches(lines, matches) : lines };
   });
   const addLine = () => setForm((f) => ({ ...f, lines: [...f.lines, emptyLine()] }));
-  const removeLine = (key) => setForm((f) => {
-    const lines = f.lines.filter((l) => l._key !== key);
-    return { ...f, lines: lines.length ? lines : [emptyLine()] };
-  });
-
-  const updateEmpties = (key, field, value) => setForm((f) => ({
-    ...f,
-    empties: f.empties.map((e) => (e._key === key ? { ...e, [field]: value } : e)),
-  }));
-  const addEmpties = () => setForm((f) => ({ ...f, empties: [...f.empties, emptyEmptiesLine()] }));
-  const removeEmpties = (key) => setForm((f) => ({ ...f, empties: f.empties.filter((e) => e._key !== key) }));
+  const removeLine = (key) => setForm((f) => removeFormLine(f, key));
 
   // Answers from the match question go onto every line with that article number.
   const applyAnswers = (answers, source) => {
@@ -157,34 +185,51 @@ export default function DeliveryFormModal({
 
   const save = async (state) => {
     setSaving(true);
-    const payload = formToPayload(state);
+    const payload = formToPayload({ ...state, received_at: day });
     try {
       if (isEdit) {
         // Correcting an SIV already entered re-reconciles stock on a record every device
         // shares, so it needs a connection (ADR 0015 §8), exactly as editing did before.
         await api.patch(`/incoming/${delivery.id}`, payload);
-        addToast(`${payload.delivery_no ? `SIV ${payload.delivery_no}` : 'Entry'} corrected; stock updated.`, 'success');
-      } else {
-        // One code path online and blind: issue this device's delivery reference,
-        // queue it, drain. Connected, that lands in about a second.
-        const profileKey = await api.getActiveProfile();
-        const result = await logSivIntoTruckload(payload, truckload, { profileKey });
-        const { synced, deliveryRef, refused } = result;
-        if (refused) {
-          setErrors({ form: refused, ...(/Delivery No/.test(refused) ? { delivery_no: refused } : {}) });
-          addToast(refused, 'error');
-          return;
+        let movedTo = null;
+        if (paperNumberKey(delivery.load_no) !== paperNumberKey(payload.load_no)) {
+          movedTo = await followLoadNo({
+            delivery, loadNo: payload.load_no, truckloads, current: truckload, post: (u, b) => api.post(u, b),
+          });
         }
-        addToast(
-          synced
-            ? `SIV ${payload.delivery_no} confirmed. Stock is up.`
-            : `SIV ${payload.delivery_no} saved on this device (${deliveryRef}) · will sync when connected.`,
-          'success'
-        );
-        onSaved(result);
+        if (dayChanged && dayChanged !== ownDay) {
+          await changeTruckloadDay({ id: movedTo || delivery.truckload_id }, dayChanged, { patch: (u, b) => api.patch(u, b) });
+        }
+        const name = payload.delivery_no ? `SIV ${payload.delivery_no}` : 'Entry';
+        addToast(movedTo
+          ? `${name} corrected and moved to the truckload of Load No ${payload.load_no || '—'}.`
+          : `${name} corrected; stock updated.`, 'success');
+        onSaved({ movedTo });
         return;
       }
-      onSaved();
+      // One code path online and blind: issue this device's delivery reference, queue
+      // it, drain. Connected, that lands in about a second.
+      const profileKey = await api.getActiveProfile();
+      const target = placeSiv(truckloads, payload.load_no, { openedFrom: truckload, day });
+      if (!target._new && dayChanged && dayChanged !== ownDay) {
+        await changeTruckloadDay(target, dayChanged, { patch: (u, b) => api.patch(u, b) }).catch(() => {
+          addToast('The day the truck came did not change: that needs a connection.', 'error');
+        });
+      }
+      const result = await logSivIntoTruckload(payload, { ...target, ...(target._local ? { received_at: day } : {}) }, { profileKey });
+      const { synced, deliveryRef, refused } = result;
+      if (refused) {
+        setErrors({ form: refused, ...(/Delivery No/.test(refused) ? { delivery_no: refused } : {}) });
+        addToast(refused, 'error');
+        return;
+      }
+      addToast(
+        synced
+          ? `SIV ${payload.delivery_no} confirmed. Stock is up.`
+          : `SIV ${payload.delivery_no} saved on this device (${deliveryRef}) · will sync when connected.`,
+        'success'
+      );
+      onSaved({ ...result, target });
     } catch (err) {
       if (err?.data?.code === 'duplicate_delivery_no') setErrors({ delivery_no: err.message });
       addToast(err.message || `Failed to ${isEdit ? 'correct' : 'confirm'} the SIV.`, 'error');
@@ -250,39 +295,28 @@ export default function DeliveryFormModal({
 
               {/* ── Top of the paper ─────────────────────────────────── */}
               <section className="px-4 sm:px-6 py-5 border-b border-slate-400 space-y-4">
-                <p className={SECTION_TITLE}>From the top of the SIV</p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <FormField label="Delivery No" required={deliveryNoRequired} error={errors.delivery_no}>
                     <input type="text" inputMode="numeric" value={form.delivery_no} onChange={setField('delivery_no')}
                            className={`${INPUT} ${errors.delivery_no ? INPUT_ERR : ''}`} autoFocus={!isEdit}
                            data-testid="siv-delivery-no" />
                   </FormField>
-                  <FormField label="Ord.No" hint="Optional">
-                    <input type="text" inputMode="numeric" value={form.order_no} onChange={setField('order_no')} className={INPUT} />
-                  </FormField>
-                  <FormField label="Load No" hint="SIVs with the same Load No came on one truck">
+                  <FormField label="Load No">
                     <input type="text" inputMode="numeric" value={form.load_no} onChange={setField('load_no')} className={INPUT}
                            data-testid="siv-load-no" />
                   </FormField>
-                  <FormField label="Payment terms (days)" hint={'"7 day from billing day" → 7'} error={errors.payment_terms_days}>
+                  <FormField label="Payment terms (days)" error={errors.payment_terms_days}>
                     <input type="number" min="1" step="1" inputMode="numeric" value={form.payment_terms_days}
-                           onChange={setField('payment_terms_days')} className={INPUT} />
+                           onChange={setField('payment_terms_days')} className={INPUT} data-testid="siv-terms" />
                   </FormField>
-                  <FormField label="Date on the paper" hint="As printed">
-                    <input type="date" value={form.invoice_date} onChange={setField('invoice_date')} className={INPUT} />
-                  </FormField>
-                  <FormField label="Day the truck came" required error={errors.received_at}
-                             hint={truckDay ? 'Same for every SIV on this truckload. Change it on the truckload.' : undefined}>
-                    <input type="date" value={form.received_at} onChange={setField('received_at')}
-                           className={`${INPUT} ${truckDay ? 'bg-slate-100 text-slate-700' : ''}`}
-                           disabled={Boolean(truckDay)} data-testid="siv-received-at" />
-                  </FormField>
-                  <FormField label="Supplier" required error={errors.supplier_name}>
-                    <input type="text" value={form.supplier_name} onChange={setField('supplier_name')} className={INPUT} />
-                  </FormField>
-                  <FormField label="Notes" hint="Optional">
-                    <input type="text" value={form.notes} onChange={setField('notes')} className={INPUT} />
-                  </FormField>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3" data-testid="siv-truck-day">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-700">Day the truck came</p>
+                    <p className="text-lg font-semibold text-slate-900" data-testid="siv-received-at">{fmtDay(day)}</p>
+                    {errors.received_at && <p role="alert" className="text-sm text-red-600 font-medium">{errors.received_at}</p>}
+                  </div>
+                  <Button variant="secondary" onClick={() => setAskDay(true)} data-testid="siv-change-day">Change day</Button>
                 </div>
               </section>
 
@@ -297,7 +331,7 @@ export default function DeliveryFormModal({
                 {errors.lines && <p role="alert" className="text-sm text-red-600 font-medium mb-3">{errors.lines}</p>}
 
                 <div className="space-y-4">
-                  {form.lines.map((line, i) => (
+                  {withFullRows(form).lines.map((line, i) => (
                     <SivLine
                       key={line._key}
                       index={i}
@@ -308,7 +342,7 @@ export default function DeliveryFormModal({
                       onChange={(field, value) => updateLine(line._key, field, value)}
                       onRemove={() => removeLine(line._key)}
                       onChangeMatch={() => askChange(line)}
-                      priceMark={lineMark(markHistory?.history, line, form.received_at, markHistory?.unknownKeys)}
+                      priceMark={lineMark(markHistory?.history, line, day, markHistory?.unknownKeys)}
                     />
                   ))}
                 </div>
@@ -317,30 +351,9 @@ export default function DeliveryFormModal({
                 </Button>
               </section>
 
-              {/* ── Empties ─────────────────────────────────────────── */}
-              <section className="px-4 sm:px-6 py-5 border-b border-slate-400">
-                <p className={SECTION_TITLE}>Empties</p>
-                <p className="text-sm text-slate-600 mt-1 mb-3">
-                  Optional — the EMPTIES block, as printed. Saved for the record; it does not change stock.
-                </p>
-                <div className="space-y-3">
-                  {form.empties.map((e) => (
-                    <EmptiesLine key={e._key} line={e}
-                                 onChange={(field, value) => updateEmpties(e._key, field, value)}
-                                 onRemove={() => removeEmpties(e._key)} />
-                  ))}
-                </div>
-                <Button variant="secondary" className="mt-3 w-full sm:w-auto" onClick={addEmpties}>
-                  + Add empties line
-                </Button>
-              </section>
-
               {/* ── Returns: what went back on the truck ─────────────── */}
               <section className="px-4 sm:px-6 py-5 border-b border-slate-400">
-                <p className={SECTION_TITLE}>Returns — what went back on the truck</p>
-                <p className="text-sm text-slate-600 mt-1 mb-4">
-                  From the RETURNS box, written by hand after unloading. Leave it empty if nothing went back.
-                </p>
+                <p className={`${SECTION_TITLE} mb-3`}>Returns — what went back on the truck</p>
                 <ReturnsSection form={form} onForm={setForm} sizes={sizes} onSizes={setSizes} errors={errors} />
               </section>
 
@@ -365,10 +378,10 @@ export default function DeliveryFormModal({
                 />
               </section>
 
-              {/* ── What PartnerKonnect should ask ──────────────────── */}
+              {/* ── What the AR should ask ────────────────────────── */}
               <section className="px-4 sm:px-6 py-5 border-t border-slate-400" data-testid="siv-form-amount">
-                <p className={`${SECTION_TITLE} mb-3`}>What PartnerKonnect should ask</p>
-                <AmountToPay result={amount} truckDay={truckDay || form.received_at} terms={form.payment_terms_days} />
+                <p className={`${SECTION_TITLE} mb-3`}>What the AR should ask</p>
+                <AmountToPay result={amount} truckDay={day} terms={form.payment_terms_days} />
               </section>
             </div>
 
@@ -382,6 +395,14 @@ export default function DeliveryFormModal({
           </>
         )}
       </div>
+
+      {askDay && (
+        <TruckloadDayDialog
+          title="Day the truck came" initial={day} confirmLabel="Use this day"
+          onClose={() => setAskDay(false)}
+          onSave={(d) => { setDayChanged(d); setAskDay(false); }}
+        />
+      )}
 
       {question && (
         <ArticleMatchModal
@@ -398,6 +419,7 @@ export default function DeliveryFormModal({
 }
 
 function SivLine({ index, line, errors, product, matched, onChange, onRemove, onChangeMatch, priceMark = null }) {
+  // The printed description is kept and shown beside the article number, never typed.
   const set = (field) => (e) => onChange(field, e.target.value);
   const cases = Number(line.cases);
   const validCases = Number.isInteger(cases) && cases > 0;
@@ -405,22 +427,21 @@ function SivLine({ index, line, errors, product, matched, onChange, onRemove, on
   const free = priceTyped && centsOf(line.unit_price) === 0;
   const amount = validCases ? cases * centsOf(line.unit_price) : 0;
   const discount = validCases ? cases * Math.abs(centsOf(line.discount_per_case)) : 0;
-  const cancelled = Number(line.cancelled_cases) || 0;
   const into = stockedCases(line);
   const label = `item ${index + 1}`;
 
   return (
     <div className="p-3 sm:p-4 rounded-lg border border-slate-300 bg-slate-50" data-testid="siv-line">
       <div className="flex items-start gap-2">
-        <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)] gap-3 flex-1 min-w-0">
-          <FormField label="Article No" error={errors.article_no}>
+        <div className="flex flex-wrap items-end gap-x-3 gap-y-1 flex-1 min-w-0">
+          <FormField label="Article No" error={errors.article_no} className="w-full sm:w-40">
             <input type="text" inputMode="numeric" value={line.article_no} onChange={set('article_no')}
                    className={`${INPUT} ${errors.article_no ? INPUT_ERR : ''}`} aria-label={`Article No, ${label}`}
                    data-testid="siv-article-no" />
           </FormField>
-          <FormField label="Description" hint="As printed">
-            <input type="text" value={line.description} onChange={set('description')} className={INPUT} />
-          </FormField>
+          {String(line.description || '').trim() && (
+            <p className="text-base text-slate-800 pb-3 min-w-0 break-words" data-testid="siv-description">{line.description}</p>
+          )}
         </div>
         <button
           type="button" onClick={onRemove} aria-label={`Remove ${label}`}
@@ -448,9 +469,7 @@ function SivLine({ index, line, errors, product, matched, onChange, onRemove, on
             )}
           </>
         ) : line.article_no.trim() ? (
-          <p className="text-base text-amber-800">
-            New article — you will be asked which of our products it is when you confirm.
-          </p>
+          <p className="text-base text-amber-800">New article</p>
         ) : null}
       </div>
 
@@ -475,26 +494,6 @@ function SivLine({ index, line, errors, product, matched, onChange, onRemove, on
                    aria-label={`Cash discount per case, ${label}`} data-testid="siv-discount" />
           </div>
         </FormField>
-        <FormField label="BO (cases)" error={errors.bo_cases}>
-          <input type="number" min="0" step="1" inputMode="numeric" value={line.bo_cases} onChange={set('bo_cases')}
-                 className={`${INPUT} ${errors.bo_cases ? INPUT_ERR : ''}`} aria-label={`BO cases, ${label}`}
-                 data-testid="siv-bo" />
-        </FormField>
-        <FormField label="Cancelled (cases)" error={errors.cancelled_cases}>
-          <input type="number" min="0" step="1" inputMode="numeric" value={line.cancelled_cases} onChange={set('cancelled_cases')}
-                 className={`${INPUT} ${errors.cancelled_cases ? INPUT_ERR : ''}`} aria-label={`Cancelled cases, ${label}`}
-                 data-testid="siv-cancelled" />
-        </FormField>
-        {cancelled > 0 && (
-          <FormField label="Why cancelled" required error={errors.cancel_reason} className="col-span-2 sm:col-span-1">
-            <select value={line.cancel_reason} onChange={set('cancel_reason')}
-                    className={`${INPUT} ${errors.cancel_reason ? INPUT_ERR : ''}`} aria-label={`Why cancelled, ${label}`}
-                    data-testid="siv-cancel-reason">
-              <option value="">Choose…</option>
-              {CANCEL_REASONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
-            </select>
-          </FormField>
-        )}
       </div>
 
       {priceMark && <div className="mt-3"><PriceMark change={priceMark} testId="siv-price-mark" /></div>}
@@ -517,52 +516,6 @@ function SivLine({ index, line, errors, product, matched, onChange, onRemove, on
             {peso(amount)}{discount ? <span className="text-slate-600"> · {peso(-discount)}</span> : null}
           </span>
         )}
-      </div>
-    </div>
-  );
-}
-
-function EmptiesLine({ line, onChange, onRemove }) {
-  const set = (field) => (e) => onChange(field, e.target.value);
-  const delivered = Number(line.delivered);
-  const returned = Number(line.returned) || 0;
-  const netHint = String(line.delivered).trim() !== '' && Number.isFinite(delivered) ? String(delivered - returned) : '';
-  return (
-    <div className="p-3 rounded-lg border border-slate-300 bg-white" data-testid="siv-empties-line">
-      <div className="flex items-start gap-2">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 flex-1 min-w-0">
-          <FormField label="Code">
-            <input type="text" value={line.code} onChange={set('code')} className={INPUT} />
-          </FormField>
-          <FormField label="Description" className="col-span-1 sm:col-span-3">
-            <input type="text" value={line.description} onChange={set('description')} className={INPUT} />
-          </FormField>
-          <FormField label="Delivered">
-            <input type="number" step="1" inputMode="numeric" value={line.delivered} onChange={set('delivered')} className={INPUT} />
-          </FormField>
-          <FormField label="Returned">
-            <input type="number" step="1" inputMode="numeric" value={line.returned} onChange={set('returned')} className={INPUT} />
-          </FormField>
-          <FormField label="Net">
-            <input type="number" step="1" inputMode="numeric" value={line.net} onChange={set('net')}
-                   placeholder={netHint} className={INPUT} />
-          </FormField>
-          <FormField label="Deposit / case (₱)">
-            <input type="text" inputMode="decimal" value={line.deposit_per_case} onChange={set('deposit_per_case')}
-                   className={`${INPUT} text-right tabular-nums`} />
-          </FormField>
-          <FormField label="Amount (₱)" className="col-span-2 sm:col-span-1">
-            <input type="text" inputMode="decimal" value={line.amount} onChange={set('amount')}
-                   className={`${INPUT} text-right tabular-nums`} />
-          </FormField>
-        </div>
-        <button
-          type="button" onClick={onRemove} aria-label="Remove empties line"
-          className="mt-7 w-12 h-12 shrink-0 flex items-center justify-center rounded-lg text-slate-500
-                     hover:text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-        >
-          <NavIcon name="close" className="w-6 h-6" />
-        </button>
       </div>
     </div>
   );

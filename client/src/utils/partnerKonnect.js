@@ -96,6 +96,15 @@ export function deliveryNoFrom(assignmentNo) {
   return /^0\d{9}$/.test(t) ? t.slice(1) : null;
 }
 
+/**
+ * The other way round: the Assignment No. the AR files an SIV's line under, by the same
+ * rule. A Delivery No. that rule would not read back is shown as it is.
+ */
+export function assignmentNoFor(deliveryNo) {
+  const d = String(deliveryNo ?? '').trim();
+  return deliveryNoFrom(`0${d}`) === d ? `0${d}` : d;
+}
+
 const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
 // A cell's figure: the value of the read-only box inside it when it holds one, its

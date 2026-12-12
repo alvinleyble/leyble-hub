@@ -23,14 +23,14 @@ export default function PartnerKonnectLoginRow({ userId, check = hasSavedLogin, 
     try {
       await forget(userId);
       setSaved(false);
-      addToast('The saved PartnerKonnect login was forgotten.', 'success');
+      addToast('The saved AR login was forgotten.', 'success');
     } catch {
-      addToast("The saved PartnerKonnect login couldn't be forgotten.", 'error');
+      addToast("The saved AR login couldn't be forgotten.", 'error');
     }
   };
 
   return (
-    <section className="mt-4 max-w-3xl md:mt-6" aria-label="PartnerKonnect login">
+    <section className="mt-4 max-w-3xl md:mt-6" aria-label="AR login">
       <button
         type="button"
         onClick={tap}
@@ -43,9 +43,9 @@ export default function PartnerKonnectLoginRow({ userId, check = hasSavedLogin, 
           <NavIcon name="fingerprint" className="h-6 w-6" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-lg font-semibold text-red-800">Forget the saved PartnerKonnect login</span>
+          <span className="block text-lg font-semibold text-red-800">Forget the saved AR login</span>
           <span className="block break-words text-base text-slate-600">
-            Saved on this phone for one-tap sign-in. After this, type it on PartnerKonnect's page.
+            Saved on this phone for one-tap sign-in. After this, type it on the AR page.
           </span>
         </span>
       </button>

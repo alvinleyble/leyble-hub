@@ -73,10 +73,9 @@ async function run() {
     await loginAs(driver, { email: 'josie@leyblestore.com', password });
     await showEverything(driver);
     await navigateTo(driver, 'incoming');
-    await clickTestId(driver, 'truckload-new');
-    await clickTestId(driver, 'truckload-day-save');
-    await waitForTestId(driver, 'truckload-panel');
-    await clickTestId(driver, 'truckload-add-siv');
+    // Typed from the list: no truckload is started first.
+    await clickTestId(driver, 'siv-type');
+    await waitForTestId(driver, 'siv-form');
 
     // The printed part. 40 cases at 300.00 less 10.00; Containers 6,000.00 with no
     // EMPTIES block typed; Total by the 1% rule: 11,600.00 − 103.57 + 6,000.00 = 17,496.43.
@@ -100,9 +99,13 @@ async function run() {
     assert((await textOf(driver, '[data-testid="siv-form-amount"] [data-testid="amount-result"]')).includes('₱17,496.43'),
       'nothing went back yet: PartnerKonnect should ask the printed Total');
 
-    // What went back: 1 BO, its deposit typed (the paper does not tell it), and 30 cases
-    // of a size never used before.
-    await setInputValue(driver, 'siv-bo', '1');
+    // What went back, all typed under Returns: a Full row of 1 case (BO unless changed;
+    // its item is the SIV's only one), its deposit typed (the paper does not tell it), and
+    // 30 cases of a size never used before.
+    await clickTestId(driver, 'returns-full-add');
+    await setInputValue(driver, 'returns-full-cases', '1');
+    assert(await driver.execute(() => document.querySelector('[data-testid="returns-full-bo"]')?.getAttribute('aria-checked')) === 'true',
+      'the Full row is BO unless changed');
     await waitForTestId(driver, 'returns-deposit-input');
     assert((await textOf(driver, '[data-testid="amount-missing"]')).includes('deposit per case is needed'),
       'a deposit it cannot tell is asked for, not taken as zero');
@@ -137,16 +140,27 @@ async function run() {
     const sizes = await api('/incoming/empty-sizes');
     assert(sizes.some((s) => s.name === sizeName), 'the new size is remembered for every device');
 
-    // The list by SIV, found with PartnerKonnect's leading zero.
-    await driver.execute(() => document.querySelector('[aria-label="Close truckload"]').click());
-    await clickTestId(driver, 'siv-list-open');
-    await waitForTestId(driver, 'siv-list-screen');
+    // The sheet, Incoming Supplies' first screen, which the form closed back to: found
+    // with the AR's leading zero. A phone shows cards, a tablet a table; read the one shown.
+    await waitForTestId(driver, 'siv-sheet');
     await setInputValue(driver, 'siv-list-search', `0${deliveryNo}`);
     await driver.waitUntil(async () => driver.execute(() => [...document.querySelectorAll('[data-testid="siv-list-row"]')]
       .filter((r) => r.getBoundingClientRect().height > 0).length === 1), { timeout: 15000, interval: 500, timeoutMsg: 'the search did not find exactly one SIV' });
-    assert((await textOf(driver, '[data-testid="siv-list-row"]')).includes(deliveryNo), 'found by its Delivery No with a leading zero');
-    assert((await textOf(driver, '[data-testid="siv-list-amount"]')).includes('₱12,559.02'), 'the list shows what PartnerKonnect should ask');
-    assert((await textOf(driver, '[data-testid="siv-list-due"]')) === expectedDue, 'and the due date');
+    const shown = (id) => driver.execute((tid) => {
+      const row = [...document.querySelectorAll('[data-testid="siv-list-row"]')].find((r) => r.getBoundingClientRect().height > 0);
+      return tid ? row?.querySelector(`[data-testid="${tid}"]`)?.textContent.trim() : row?.dataset.deliveryNo;
+    }, id);
+    assert((await shown()) === deliveryNo, 'found by its Delivery No with a leading zero');
+    // The AR writes a 9-digit Delivery No with a leading zero; this run's may be shorter.
+    const assignmentNo = /^\d{9}$/.test(deliveryNo) ? `0${deliveryNo}` : deliveryNo;
+    assert((await shown('siv-list-assignment')) === assignmentNo, `its Assignment No., as the AR writes it (${assignmentNo})`);
+    assert((await shown('siv-list-amount')) === '12,559.02', 'the sheet shows what the AR should ask, as the AR writes it');
+    const expectedDueAr = await driver.execute(() => {
+      const d = new Date();
+      const due = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7);
+      return `${String(due.getMonth() + 1).padStart(2, '0')}/${String(due.getDate()).padStart(2, '0')}/${String(due.getFullYear()).slice(-2)}`;
+    });
+    assert((await shown('siv-list-due')) === expectedDueAr, `and the due date, MM/DD/YY (${expectedDueAr})`);
     await driver.saveScreenshot(`${output}/screenshots/device-siv-list-found.png`);
   } finally {
     await driver.deleteSession().catch(() => {});

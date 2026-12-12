@@ -147,7 +147,7 @@ export default function PartnerKonnectReadingView({ reading, onBack }) {
           data-testid="pk-read-back"
         >
           <NavIcon name="chevronLeft" className="h-5 w-5" />
-          PartnerKonnect
+          AR
         </button>
       </div>
       <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-5">

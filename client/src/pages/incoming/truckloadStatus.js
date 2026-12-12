@@ -17,7 +17,6 @@ export const statusTone = (code) => TRUCKLOAD_STATUS[code]?.tone ?? TRUCKLOAD_ST
 export const MARKS = {
   totalDiffers: { label: 'Total differs',   tone: 'bg-amber-50 text-amber-900 border-amber-400' },
   waiting:      { label: 'Waiting to sync', tone: 'bg-amber-50 text-amber-900 border-amber-400' },
-  loadNoDiffers: { label: 'Load No differs', tone: 'bg-amber-50 text-amber-900 border-amber-400' },
 };
 
 // The truckload's own history (activity_logs, entity 'truckload').
@@ -44,13 +43,13 @@ export const historyLabel = (action) => HISTORY_ACTION[action] || action;
 // The SIV's own history (piece 1), with the one action this piece adds.
 export const SIV_HISTORY_ACTION = { created: 'Entered', edited: 'Corrected', voided: 'Voided', moved: 'Moved' };
 
-/** "Shipment 51001" / "Load No 0051001" / "No number yet" — how a truckload is named. */
+/** "Load No 0051001" / "No Load No" — how a truckload is named: by the Load No its SIVs carry. */
 export function truckloadNumber(t) {
-  if (t?.shipment_no) return `Shipment ${t.shipment_no}`;
   const load = (t?.sivs || []).find((s) => s.load_no)?.load_no;
   if (load) return `Load No ${load}`;
-  // A voided truckload has no live SIV left to read it from; its stored number remains.
-  return t?.number_key ? `Load No ${t.number_key}` : 'No number yet';
+  // Waiting to sync: the Load No it was entered with. Voided: its stored number remains.
+  if (t?.number_hint) return `Load No ${t.number_hint}`;
+  return t?.number_key ? `Load No ${t.number_key}` : 'No Load No';
 }
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${Number(n) === 1 ? one : many}`;

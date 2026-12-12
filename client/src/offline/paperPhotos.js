@@ -101,16 +101,20 @@ export async function listKeptPhotos() {
 const byPage = (a, b) => (a.page?.n ?? 99) - (b.page?.n ?? 99);
 
 /**
- * This device's photos of one truckload's papers: the load manifest's by its Shipment
- * Number, each SIV's by its Delivery No.
+ * This device's photos of one truckload's papers: each SIV's by its Delivery No, and a
+ * load manifest's — set aside, never entered — by the truckload it was kept with, or by
+ * its Shipment Number being this truckload's Load No (or a stored manifest's number).
  * @returns {Promise<{ manifest: object[], sivs: Map<string, object[]>, count: number }>}
  */
-export async function photosForTruckload({ shipment_no = null, sivs = [] } = {}) {
+export async function photosForTruckload({ shipment_no = null, sivs = [], truckload = null } = {}) {
   const all = await listKeptPhotos();
-  const shipmentKey = paperNumberKey(shipment_no);
-  const manifest = shipmentKey
-    ? all.filter((p) => p.paper?.kind === 'manifest' && p.paper.number_key === shipmentKey).sort(byPage)
-    : [];
+  const numberKeys = new Set([shipment_no, ...sivs.map((s) => s.load_no)].map(paperNumberKey).filter(Boolean));
+  const id = truckload?.id ? String(truckload.id) : null;
+  const clientKeys = new Set((truckload?.client_keys || []).filter(Boolean));
+  const keptHere = (p) => (id && p.truckload?.id != null && String(p.truckload.id) === id)
+    || (p.truckload?.client_key && clientKeys.has(p.truckload.client_key));
+  const manifest = all.filter((p) => p.paper?.kind === 'manifest'
+    && (numberKeys.has(p.paper.number_key) || keptHere(p))).sort(byPage);
   const bySiv = new Map();
   for (const s of sivs) {
     const k = paperNumberKey(s.delivery_no);

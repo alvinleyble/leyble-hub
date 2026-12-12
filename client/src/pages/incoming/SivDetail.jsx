@@ -10,8 +10,9 @@ import { computeAmountToPay, dueDate } from '../../utils/sivReturns.js';
 import { cancelReasonLabel, hasHalfCases, unitLabel } from './sivForm.js';
 import { SIV_HISTORY_ACTION, plural } from './truckloadStatus.js';
 
-// One SIV's detail: the paper, its items, EMPTIES, the Total check and its history,
-// with Correct / Move / Void. Piece 1 showed this in a side panel of its own; since the
+// One SIV's detail: the paper, its items, the Total check, what went back and its
+// history, with Correct / Void. Supplier, Ord.No, the date on the paper and the printed
+// EMPTIES block are kept but not shown; a note entered by an older build still shows. Piece 1 showed this in a side panel of its own; since the
 // truckload became the entry it opens in place inside its truckload
 // (TruckloadPanel.jsx), several at once.
 
@@ -76,12 +77,11 @@ export function savedAmount(d) {
 
 /**
  * @param {object}   delivery      the SIV (GET /incoming/:id shape, or a waiting one)
- * @param {boolean} [blocked]      no connection: correcting, moving and voiding need one
+ * @param {boolean} [blocked]      no connection: correcting and voiding need one
  * @param {Function}[onCorrect]    (delivery) → open piece 1's correction form
- * @param {Function}[onMove]       (delivery) → choose another truckload
  * @param {Function}[onVoided]     after a successful void
  */
-export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoided }) {
+export function SivDetail({ delivery, blocked = false, onCorrect, onVoided }) {
   const { addToast } = useToast();
   const [confirming, setConfirming] = useState(false);
   const [voiding, setVoiding] = useState(false);
@@ -110,32 +110,23 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoid
       {/* ── The paper ─────────────────────────────────────────── */}
       <div className="px-4 py-4 space-y-4">
         <div className="grid grid-cols-2 gap-4">
-          <div className="min-w-0">
-            <p className={LABEL}>Supplier</p>
-            <p className="text-base font-semibold text-slate-900 break-words">{delivery.supplier_name}</p>
-          </div>
+          {/* An entry from before SIVs has no Delivery No: its supplier is what names it. */}
+          {!delivery.delivery_no && delivery.supplier_name && (
+            <div className="col-span-2">
+              <p className={LABEL}>Supplier</p>
+              <p className="text-base font-semibold text-slate-900 break-words">{delivery.supplier_name}</p>
+            </div>
+          )}
           {delivery.delivery_no && (
             <div>
               <p className={LABEL}>Delivery No</p>
               <p className="text-base text-slate-900 tabular-nums break-all">{delivery.delivery_no}</p>
             </div>
           )}
-          {delivery.order_no && (
-            <div>
-              <p className={LABEL}>Ord.No</p>
-              <p className="text-base text-slate-900 tabular-nums break-all">{delivery.order_no}</p>
-            </div>
-          )}
           {delivery.load_no && (
             <div>
               <p className={LABEL}>Load No</p>
               <p className="text-base text-slate-900 tabular-nums break-all">{delivery.load_no}</p>
-            </div>
-          )}
-          {delivery.invoice_date && (
-            <div>
-              <p className={LABEL}>Date on the paper</p>
-              <p className="text-base text-slate-800">{fmtDate(delivery.invoice_date)}</p>
             </div>
           )}
           {delivery.payment_terms_days != null && (
@@ -209,7 +200,7 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoid
                     {item.bo_cases > 0 && <span className="px-2.5 py-0.5 rounded-full font-semibold border bg-amber-50 text-amber-900 border-amber-400">BO {item.bo_cases}</span>}
                     {item.cancelled_cases > 0 && (
                       <span className="px-2.5 py-0.5 rounded-full font-semibold border bg-slate-100 text-slate-800 border-slate-300">
-                        Cancelled {item.cancelled_cases} · {cancelReasonLabel(item.cancel_reason)}
+                        Cancelled {item.cancelled_cases}{item.cancel_reason ? ` · ${cancelReasonLabel(item.cancel_reason)}` : ''}
                       </span>
                     )}
                     <span className="text-slate-700">Into stock: <span className="font-semibold">{Number(item.quantity_received)}</span> {unitLabel(item.quantity_received, item.unit)}</span>
@@ -221,27 +212,6 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoid
           </ul>
         )}
       </div>
-
-      {delivery.empties?.length > 0 && (
-        <div className={SECTION}>
-          <p className="text-sm font-bold text-slate-600 uppercase tracking-widest mb-1">Empties</p>
-          <p className="text-sm text-slate-600 mb-3">As printed. Not counted as stock.</p>
-          <ul className="space-y-2">
-            {delivery.empties.map((e, i) => (
-              <li key={e.id ?? i} className="text-base text-slate-800 flex justify-between gap-3">
-                <span className="min-w-0 break-words">
-                  {[e.code, e.description].filter(Boolean).join(' · ') || 'Empties'}
-                  <span className="block text-sm text-slate-600">
-                    Delivered {e.delivered ?? '—'} · Returned {e.returned ?? '—'} · Net {e.net ?? '—'}
-                    {e.deposit_per_case != null ? ` · ${PHP(e.deposit_per_case)}/cs` : ''}
-                  </span>
-                </span>
-                <span className="tabular-nums whitespace-nowrap">{e.amount != null ? PHP(e.amount) : '—'}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
 
       {delivery.delivery_no && delivery.items && (
         <div className={SECTION}>
@@ -297,7 +267,7 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoid
               )}
             </div>
             <div className={SECTION}>
-              <p className={SECTION_TITLE}>What PartnerKonnect should ask</p>
+              <p className={SECTION_TITLE}>What the AR should ask</p>
               <AmountToPay result={amount} truckDay={truckDayOf(delivery.received_at)} terms={delivery.payment_terms_days} />
             </div>
           </>
@@ -332,7 +302,7 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoid
       {waiting ? (
         <div className={SECTION}>
           <p className="text-sm text-slate-700">
-            Waiting to sync. It can be corrected, moved or voided once it has reached the server.
+            Waiting to sync. It can be corrected or voided once it has reached the server.
           </p>
         </div>
       ) : !delivery.voided_at && (
@@ -342,12 +312,6 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoid
                     title={blockedTip} data-testid="siv-correct">
               {delivery.delivery_no ? 'Correct SIV' : 'Correct entry'}
             </Button>
-            {onMove && (
-              <Button variant="secondary" onClick={() => onMove(delivery)} disabled={blocked}
-                      title={blockedTip} data-testid="siv-move">
-                Move to another truckload
-              </Button>
-            )}
             {!confirming && (
               <Button variant="danger" onClick={() => setConfirming(true)} disabled={blocked}
                       title={blockedTip} data-testid="siv-void">
@@ -357,7 +321,7 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoid
           </div>
           {blocked && (
             <p className="text-sm text-slate-600 mt-2">
-              Correcting, moving or voiding an SIV changes a record every tablet shares, so it needs a connection.
+              Correcting or voiding an SIV needs a connection.
             </p>
           )}
           {halfCases && (

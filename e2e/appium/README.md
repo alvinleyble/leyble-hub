@@ -28,10 +28,10 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
 - `tests/concurrency.test.mjs` — two-device ADR 0019 coverage: one device saves an order
   edit while the other still holds its revision, then verifies the second device sees the
   stale-write message instead of silently overwriting the first change.
-- `tests/truckload.test.mjs` — two devices, one throwaway local backend: the phone enters a
-  truck's load manifest and the tablet one of its SIVs, both with no connection and each in a
-  truckload it started itself; after both sync they are one truckload (joined by number,
-  leading zeros ignored) and the SIV's stock went up once. Same recipe and env as the
+- `tests/truckload.test.mjs` — two devices, one throwaway local backend: the phone and the
+  tablet each type one SIV of the same truck from the Incoming list, both with no connection;
+  each SIV starts the truckload of its Load No on its own device, and after both sync they are
+  one truckload (joined by Load No, leading zeros ignored) with each SIV's stock added once. Same recipe and env as the
   product-code clash run below, plus `TEST_ARTICLE_NO` (an article number with a remembered
   match) and `LOGIN_PASSWORD` if the throwaway accounts do not use the default.
 - `tests/photofill.test.mjs` — Incoming papers by photo on one device (`DEVICE_UDID`,
@@ -39,7 +39,8 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   `TEST_OUTPUT_DIR`): one photo from the device camera (the emulator's made-up scene comes
   back and is refused), then invented papers of one truck picked in the system photo
   picker — rendered by `fixtures/make-photofill-papers.mjs`, pushed to the device and
-  removed again afterwards — read, reviewed, confirmed; checks the truckload is Complete,
+  removed again afterwards — read, reviewed (the load manifest set aside, the one day
+  question answered), confirmed; checks both SIVs are on the truckload of their Load No,
   stock went up by each article's cases, and the photos reopen full screen. It creates
   four throwaway products for the match question, so never point it at a shared database.
 - `tests/siv-returns.test.mjs` — what went back on the truck, on one device (`DEVICE_UDID`,
@@ -66,7 +67,7 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   invented SIVs through the API (it creates a product only if none exists, and voids the
   SIVs a run before left) and checks the bar's counts and pesos, the full list with "Not
   entered" and "Others" unfolded, a differing bill's working and reason, and each SIV's
-  outcome in List by SIV. Never point it at a shared database. See
+  outcome on Incoming Supplies' first screen, the sheet. Never point it at a shared database. See
   [PartnerKonnect](#partnerkonnect-made-up-site-one-device) below for the build it needs.
 - `helpers/driver.js` — connects to Appium, switches into the Capacitor WebView context, and
   `withSession(fn)` wraps both plus session teardown around a test body.

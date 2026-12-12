@@ -1,7 +1,8 @@
 // Incoming truckloads on two real devices against one throwaway LOCAL backend: the phone
-// enters a truck's load manifest and the tablet one of its SIVs, both with no connection,
-// each starting its own truckload. Once both sync they must be ONE truckload (joined by
-// number, leading zeros ignored) with the SIV's stock added once.
+// and the tablet each type one SIV of the same truck from the Incoming list, both with no
+// connection. Neither starts a truckload: each SIV starts the truckload of its Load No on
+// its own device. Once both sync they must be ONE truckload (joined by its Load No,
+// leading zeros ignored) with each SIV's stock added once.
 //
 // Needs: an invented article match already remembered for TEST_ARTICLE_NO (any SIV
 // entered with it once) and the Incoming screen (Show everything). Never point this at
@@ -25,9 +26,8 @@ const adb = process.env.ANDROID_HOME ? `${process.env.ANDROID_HOME}/platform-too
 
 // Invented numbers, different on every run.
 const seq = String(Date.now()).slice(-5);
-const shipment = `9${seq}`;
-const loadNo = `000${shipment}`;
-const deliveryNo = `8${seq}`;
+const loadNo = `9${seq}`;
+const deliveryNos = [`8${seq}1`, `8${seq}2`];
 let token;
 
 function connection(index, enabled) {
@@ -58,13 +58,21 @@ async function waitQueueEmpty(driver, label) {
   }, { timeout: 90000, interval: 2000, timeoutMsg: `${label}: device outbox did not empty` });
   assert(true, `${label}: its papers synced with nothing in Needs attention`);
 }
-async function startTruckload(driver) {
-  await clickTestId(driver, 'truckload-new');
-  await clickTestId(driver, 'truckload-day-save');
-  await waitForTestId(driver, 'truckload-panel');
-}
-async function closePanel(driver) {
-  await driver.execute(() => document.querySelector('[aria-label="Close truckload"]').click());
+// One SIV typed from the Incoming list, blind: it goes to the truckload of its Load No.
+async function typeSiv(driver, { deliveryNo, load }) {
+  await clickTestId(driver, 'siv-type');
+  await setInputValue(driver, 'siv-delivery-no', deliveryNo);
+  await setInputValue(driver, 'siv-load-no', load);
+  await setInputValue(driver, 'siv-article-no', article);
+  await setInputValue(driver, 'siv-cases', '7');
+  await setInputValue(driver, 'siv-unit-price', '100.00');
+  await setInputValue(driver, 'siv-printed-total', '700.00');
+  await clickTestId(driver, 'siv-confirm');
+  await driver.waitUntil(async () => !await (await driver.$('[data-testid="siv-form"]')).isExisting(),
+    { timeout: 20000, interval: 1000, timeoutMsg: 'the SIV form did not close (a question or an error is showing)' });
+  const queued = await deviceRecords(driver);
+  assert(queued.some(r => r.entity_type === 'delivery' && r.payload.delivery_no === deliveryNo && r.status === 'queued'
+    && r.payload.truckload_number === load), `${deliveryNo} saved with no connection, carrying its Load No`);
 }
 
 async function run() {
@@ -90,40 +98,17 @@ async function run() {
       await showEverything(driver);
       // Online once, so the device holds the list and the remembered matches.
       await navigateTo(driver, 'incoming');
-      await waitForTestId(driver, 'truckload-new');
+      await waitForTestId(driver, 'siv-type');
     }
     const [phone, tablet] = drivers;
 
-    // Phone: the load manifest, blind, in a truckload it starts itself.
+    // Phone and tablet: one SIV each of the same truck, blind — the tablet types the Load
+    // No with its leading zeros. Neither can know the other's.
     connection(0, false);
-    await startTruckload(phone);
-    await clickTestId(phone, 'manifest-add');
-    await setInputValue(phone, 'manifest-shipment-no', shipment);
-    await setInputValue(phone, 'manifest-article-no', article);
-    await setInputValue(phone, 'manifest-cases', '7');
-    await clickTestId(phone, 'manifest-save');
-    await phone.waitUntil(async () => !await (await phone.$('[data-testid="manifest-form"]')).isExisting(), { timeout: 20000, interval: 1000 });
-    let queued = await deviceRecords(phone);
-    assert(queued.some(r => r.entity_type === 'load_manifest' && r.payload.shipment_no === shipment && r.status === 'queued'), 'phone saved the load manifest with no connection');
-    await phone.saveScreenshot(`${output}/screenshots/device-phone-manifest-waiting.png`);
-    await closePanel(phone);
-
-    // Tablet: an SIV of the same truck (Load No with its leading zeros), blind, in a
-    // truckload it starts itself — it cannot know the phone's.
+    await typeSiv(phone, { deliveryNo: deliveryNos[0], load: loadNo });
+    await phone.saveScreenshot(`${output}/screenshots/device-phone-siv-waiting.png`);
     connection(1, false);
-    await startTruckload(tablet);
-    await clickTestId(tablet, 'truckload-add-siv');
-    await setInputValue(tablet, 'siv-delivery-no', deliveryNo);
-    await setInputValue(tablet, 'siv-load-no', loadNo);
-    await setInputValue(tablet, 'siv-article-no', article);
-    await setInputValue(tablet, 'siv-cases', '7');
-    await setInputValue(tablet, 'siv-unit-price', '100.00');
-    await setInputValue(tablet, 'siv-printed-total', '700.00');
-    await clickTestId(tablet, 'siv-confirm');
-    await tablet.waitUntil(async () => !await (await tablet.$('[data-testid="siv-form"]')).isExisting(), { timeout: 20000, interval: 1000, timeoutMsg: 'the SIV form did not close (a question or an error is showing)' });
-    queued = await deviceRecords(tablet);
-    assert(queued.some(r => r.entity_type === 'delivery' && r.payload.delivery_no === deliveryNo && r.status === 'queued'), 'tablet saved the SIV with no connection');
-    await closePanel(tablet);
+    await typeSiv(tablet, { deliveryNo: deliveryNos[1], load: `000${loadNo}` });
 
     // Back online, phone first.
     connection(0, true);
@@ -131,26 +116,27 @@ async function run() {
     connection(1, true);
     await waitQueueEmpty(tablet, 'tablet');
 
-    const found = await api(`/incoming/truckloads?q=${encodeURIComponent(deliveryNo)}`);
-    assert(found.length === 1, `the SIV is on exactly one truckload (found ${found.length})`);
-    const byShipment = await api(`/incoming/truckloads?q=${encodeURIComponent(shipment)}`);
-    assert(byShipment.length === 1 && byShipment[0].id === found[0].id, 'the load manifest and the SIV ended on the same truckload');
+    const found = await api(`/incoming/truckloads?q=${encodeURIComponent(loadNo)}`);
+    assert(found.length === 1, `the Load No is on exactly one truckload (found ${found.length})`);
     const detail = await api(`/incoming/truckloads/${found[0].id}`);
-    assert(detail.manifest?.shipment_no === shipment && detail.sivs.length === 1, 'one truckload: its load manifest and its one SIV');
-    assert(detail.check.rows.length === 1 && detail.check.rows[0].state === 'agree', 'the papers check agrees: Manifest 7 · SIVs 7');
+    assert(detail.sivs.length === 2 && deliveryNos.every((d) => detail.sivs.some((x) => x.delivery_no === d)),
+      'one truckload holds both SIVs');
     const stockAfter = Number((await api('/products?include_inactive=true')).find((p) => p.id === product.product_id).current_stock);
-    assert(stockAfter === stockBefore + 7, `stock went up by the SIV's 7 cases once (${stockBefore} → ${stockAfter})`);
+    assert(stockAfter === stockBefore + 14, `stock went up by each SIV's 7 cases once (${stockBefore} → ${stockAfter})`);
 
-    // With no refresh by hand, the tablet's list swaps its waiting row for the synced
-    // truckload; open it.
-    await tablet.waitUntil(async () => tablet.execute((s) => [...document.querySelectorAll('[data-testid="truckload-row"]')]
-      .some((r) => r.textContent.includes(`Shipment ${s}`) && r.getBoundingClientRect().height > 0), shipment),
-      { timeout: 60000, interval: 2000, timeoutMsg: 'the tablet list never showed the joined truckload' });
-    await tablet.execute((s) => [...document.querySelectorAll('[data-testid="truckload-row"]')]
-      .find((r) => r.textContent.includes(`Shipment ${s}`) && r.getBoundingClientRect().height > 0).click(), shipment);
-    await waitForTestId(tablet, 'truckload-check');
+    // With no refresh by hand, the tablet's sheet shows both SIVs, each once and neither
+    // waiting any more; a line opens the one truckload they share.
+    await tablet.waitUntil(async () => tablet.execute((nos) => {
+      const rows = [...document.querySelectorAll('[data-testid="siv-list-row"]')]
+        .filter((r) => nos.includes(r.dataset.deliveryNo) && r.getBoundingClientRect().height > 0);
+      return rows.length === 2 && rows.every((r) => !r.textContent.includes('Waiting to sync'));
+    }, deliveryNos), { timeout: 60000, interval: 2000, timeoutMsg: 'the tablet sheet never showed both synced SIVs' });
+    await tablet.execute((no) => [...document.querySelectorAll('[data-testid="siv-list-row"]')]
+      .find((r) => r.dataset.deliveryNo === no && r.getBoundingClientRect().height > 0).click(), deliveryNos[0]);
+    await waitForTestId(tablet, 'truckload-panel');
     await tablet.saveScreenshot(`${output}/screenshots/device-tablet-joined-truckload.png`);
-    assert(true, 'tablet shows the joined truckload');
+    assert(await tablet.execute(() => document.querySelectorAll('[data-testid="truckload-siv"]').length) === 2,
+      'tablet shows the joined truckload with both SIVs');
   } finally {
     connection(0, true);
     connection(1, true);
