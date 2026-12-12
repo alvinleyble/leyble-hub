@@ -490,14 +490,13 @@ test('an SIV opened from the check: no papers by photo there, and once corrected
   };
   let check = CHECK;
   let checksAsked = 0;
+  let sheetRow = { id: 6, delivery_no: '819000188', truckload_id: 906, truck_day: '2026-12-10', amount: null, missing: ['printed_total'] };
   api.get = async (path) => {
     if (path === '/auth/me') return me;
     if (path === '/partnerkonnect/check') { checksAsked += 1; return check; }
     if (path === '/incoming/truckloads') return [truckload];
     if (path === '/incoming/truckloads/906') return detail;
-    if (path === '/incoming/sivs') {
-      return [{ id: 6, delivery_no: '819000188', truckload_id: 906, truck_day: '2026-12-10', amount: null, missing: ['printed_total'] }];
-    }
+    if (path === '/incoming/sivs') return [sheetRow];
     return [];
   };
   const portal = fakePortal();
@@ -544,5 +543,13 @@ test('an SIV opened from the check: no papers by photo there, and once corrected
   view.click(q(view, 'pk-check-back'));
   await settle();
   assert.equal(q(view, 'pk-check-counts').textContent, 'Checked 6 of 8 bills: 3 match, 3 differ', 'and so does the bar');
+
+  // Closing the AR reads the sheet again, so each line's Result follows the reading.
+  sheetRow = { ...sheetRow, amount: 1248000, missing: [], pk_check: { outcome: 'matches', pk_total: 1248000 } };
+  view.click(q(view, 'pk-close'));
+  await settle();
+  assert.equal(q(view, 'pk-screen'), null);
+  const line = view.all('[data-testid="siv-list-row"]').find((r) => r.tagName === 'TR');
+  assert.equal(line.querySelector('[data-testid="siv-list-pk-outcome"]')?.textContent, 'Matches', 'the sheet shows the new Result');
   view.unmount();
 });

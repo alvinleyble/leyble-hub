@@ -237,7 +237,8 @@ export default function IncomingPage() {
 
       {partnerKonnect && (
         <PartnerKonnectScreen
-          onClose={() => setPartnerKonnect(false)}
+          // A reading made there changes every line's Result: read the sheet again.
+          onClose={() => { setPartnerKonnect(false); load({ silent: true }); }}
           onOpenSiv={(bill) => setOpened(all.find((t) => String(t.id) === String(bill.truckload_id)) || { id: bill.truckload_id })}
           covered={Boolean(opened)}
         />
