@@ -9,15 +9,12 @@ import { TagBadge } from '../../components/ui/Badge';
 import { checkIsOnline } from '../../offline/status.js';
 import { patchQueuedPayload } from '../../offline/outbox.js';
 import { heldTruckloadDetail, papersFor, rememberTruckloadDetail } from '../../offline/truckloads.js';
-import { loadArticleMatches, matchFor } from '../../offline/articleMatches.js';
 import { formatPeso } from '../../utils/money';
 import { paperNumberKey } from '../../utils/sivTotals.js';
-import { computeTruckloadCheck, describeCheckRow, describeGaps } from '../../utils/truckloadCheck.js';
 import { SivDetail, fmtWhen, savedAmount } from './SivDetail.jsx';
 import { NOT_ON_THIS_DEVICE, PaperPhotoStrip, usePaperPhotos } from './photo/PaperPhotos.jsx';
 import DeliveryFormModal from './DeliveryFormModal';
-import ManifestFormModal from './ManifestFormModal';
-import { ConfirmPapersDialog, MoveDialog, TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
+import { TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
 import {
   MARKS, historyLabel, plural, statusLabel, statusTone, truckloadNumber,
 } from './truckloadStatus.js';
@@ -36,13 +33,14 @@ const sivCases = (d) => (d.items
   : Number(d.cases_total || 0));
 
 /**
- * One truckload, opened: its load manifest, the papers check, its SIVs (each opening in
- * place, several at once), its history, and what can be done to it.
+ * One truckload, opened: its day, the photos of its papers, its SIVs (each opening in
+ * place, several at once), its history, and voiding it. A load manifest stored by an
+ * older build stays in the database and in the history, unshown.
  *
- * @param {object}   target        a row of the Incoming list (server or `local-…`), or a
- *                                 truckload just started on this device
- * @param {object[]} truckloads    the whole list, for moving a paper and for finding this
- *                                 truckload's server row once a paper started blind syncs
+ * @param {object}   target        a row of the Incoming list (server or `local-…`)
+ * @param {object[]} truckloads    the whole list, for where a corrected Load No goes and
+ *                                 for finding this truckload's server row once a paper
+ *                                 started blind syncs
  * @param {object}   queued        this device's waiting papers ({ sivs, manifests })
  * @param {Function} findDuplicate (exceptId) → (deliveryNoKey) → SIV already holding it
  * @param {Function} onChanged     something was saved; reload the list
@@ -71,11 +69,8 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt]   = useState(null);
   const [open, setOpen]           = useState(() => new Set());
-  const [matches, setMatches]     = useState(new Map());
   const [dialog, setDialog]       = useState(null); // see the bottom of this component
   const [busy, setBusy]           = useState(false);
-  const [moveError, setMoveError] = useState(null);
-  const [confirmRemove, setConfirmRemove] = useState(false);
   const [confirmVoid, setConfirmVoid]     = useState(false);
   const [showVoided, setShowVoided]       = useState(false);
 
@@ -105,7 +100,6 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (reloadKey) load({ quiet: true }); }, [reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { loadArticleMatches().then(setMatches).catch(() => {}); }, []);
 
   const base = detail || localRow || {};
   const waiting = papersFor(serverRow ? { ...serverRow, client_keys: detail?.client_keys || serverRow.client_keys } : localRow, queued);
@@ -114,19 +108,19 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
   const isLocal = !serverId;
 
   // What is on the truckload as far as this device knows: the server's papers and the
-  // ones still waiting here.
+  // ones still waiting here. A stored load manifest is kept, unshown.
   const manifest = detail?.manifest || waiting.manifests[0] || null;
-  const extraManifests = (detail?.manifest ? waiting.manifests : waiting.manifests.slice(1));
   const sivs = [...(detail?.sivs || []), ...waiting.sivs];
-  const check = computeTruckloadCheck({ manifest, sivs });
-  const gaps = describeGaps(check);
   const totalDiffers = sivs.some((d) => d.delivery_no && d.printed_total != null && !d.total_rule);
   const waitingCount = waiting.sivs.length + waiting.manifests.length;
-  const shipmentKey = paperNumberKey(manifest?.shipment_no);
-  const title = truckloadNumber({ shipment_no: manifest?.shipment_no, sivs, number_key: base.number_key });
-  // Photos of its papers are kept only on the device that took them.
-  const photos = usePaperPhotos({ shipment_no: manifest?.shipment_no, sivs });
-  const hasPapers = Boolean(manifest) || sivs.length > 0;
+  const title = truckloadNumber({ sivs, number_key: base.number_key, number_hint: base.number_hint });
+  // Photos of its papers are kept only on the device that took them — a load manifest
+  // photographed with the SIVs is kept with them, never entered.
+  const photos = usePaperPhotos({
+    shipment_no: manifest?.shipment_no, sivs,
+    truckload: { id: serverId, client_keys: [localRow?.client_key, target?.client_key, ...(detail?.client_keys || serverRow?.client_keys || [])].filter(Boolean) },
+  });
+  const hasPapers = sivs.length > 0;
   const photoTarget = serverId
     ? { id: serverId, received_at: base.received_at }
     : { _local: true, client_key: localRow?.client_key || target?.client_key, received_at: base.received_at };
@@ -168,53 +162,18 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
     await run(() => api.patch(`/incoming/truckloads/${serverId}`, { received_at: day }), 'Day the truck came changed for every SIV on this truckload.');
   };
 
-  const confirmPapers = () => run(async () => {
-    try {
-      await api.post(`/incoming/truckloads/${serverId}/confirm`, { accept_gaps: gaps.length > 0 });
-    } catch (err) {
-      // Another tablet changed the papers since this screen read them: show what the
-      // server found and ask again.
-      if (err?.data?.code === 'check_gaps') {
-        setDialog({ kind: 'confirm', gaps: err.data.gaps });
-        const e = new Error('The papers changed on another device. Look again before confirming.');
-        throw e;
-      }
-      throw err;
-    }
-  }, `Truckload confirmed: ${statusLabel('complete')}.`);
-
-  const reopen = () => run(() => api.post(`/incoming/truckloads/${serverId}/reopen`, {}), `Reopened: ${statusLabel('incomplete')}.`);
-
   const voidTruckload = () => run(() => api.post(`/incoming/truckloads/${serverId}/void`, {}), 'Truckload voided.')
     .then((ok) => { if (ok) setConfirmVoid(false); });
 
-  const removeManifest = () => run(() => api.del(`/incoming/manifests/${manifest.id}`), 'Load manifest removed from this truckload.')
-    .then((ok) => { if (ok) setConfirmRemove(false); });
-
-  const move = async (where) => {
-    setMoveError(null);
-    const { kind, paper } = dialog;
-    const url = kind === 'move-manifest' ? `/incoming/manifests/${paper.id}/move` : `/incoming/${paper.id}/move`;
-    setBusy(true);
-    try {
-      await api.post(url, where);
-      addToast(kind === 'move-manifest' ? 'Load manifest moved.' : `SIV ${paper.delivery_no || ''} moved. Stock did not change.`, 'success');
-      setDialog(null);
-      await changed();
-    } catch (err) {
-      setMoveError(err.message || 'It was not moved.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const savedPaper = async () => {
+  const savedPaper = async (result) => {
     setDialog(null);
     await changed();
+    // A corrected Load No moved the SIV to another truckload: follow it to the list.
+    if (result?.movedTo) onClose();
   };
 
   const canEdit = !voided;
-  const connectionNote = 'Moving, removing, correcting, confirming and voiding need a connection.';
+  const connectionNote = 'Correcting and voiding need a connection.';
 
   return (
     <>
@@ -229,7 +188,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
             <p className="text-sm font-semibold text-slate-600 uppercase tracking-widest">Truckload</p>
             <h2 id="truckload-panel-title" className="text-xl font-bold text-slate-900 break-words">{title}</h2>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <Pill tone={statusTone(base.status)} testId="truckload-status">{statusLabel(base.status)}</Pill>
+              {voided && <Pill tone={statusTone(base.status)} testId="truckload-status">{statusLabel(base.status)}</Pill>}
               {totalDiffers && <Pill tone={MARKS.totalDiffers.tone}>{MARKS.totalDiffers.label}</Pill>}
               {waitingCount > 0 && <TagBadge kind="unsynced" />}
             </div>
@@ -250,7 +209,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
             {fromCache && (
               <div className="px-4 sm:px-6 pt-4">
                 <OfflineBanner className="mb-0" cachedAt={cachedAt}
-                               message={`Viewing offline data · ${connectionNote} Adding papers works offline.`} />
+                               message={`Viewing offline data · ${connectionNote}`} />
               </div>
             )}
 
@@ -262,7 +221,6 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                   <p className="text-lg font-semibold text-slate-900" data-testid="truckload-day">{fmtDay(base.received_at)}</p>
                   <p className="text-base text-slate-700 mt-1">
                     {plural(sivs.length, 'SIV')} · {plural(sivs.reduce((n, d) => n + sivCases(d), 0), 'case')}
-                    {' · '}{manifest ? 'load manifest in' : 'no load manifest'}
                   </p>
                 </div>
                 {canEdit && (
@@ -273,11 +231,6 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                   </Button>
                 )}
               </div>
-              {isLocal && (
-                <p className="mt-3 text-sm text-slate-700">
-                  Started on this device. It is saved with its first paper and syncs when connected.
-                </p>
-              )}
               {voided && (
                 <p className="mt-3 text-base text-slate-700">
                   Voided {base.voided_at ? fmtDay(base.voided_at) : ''}{base.voided_by_name ? ` by ${base.voided_by_name}` : ''}.
@@ -302,11 +255,11 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                 {photos.count > 0 && (
                   <>
                     <p className="mt-2 mb-3 text-base text-slate-700">
-                      {photos.count === 1 ? '1 photo' : `${photos.count} photos`} on this device. Tap one to see it full size.
+                      {photos.count === 1 ? '1 photo' : `${photos.count} photos`} on this device
                     </p>
                     <PaperPhotoStrip
                       photos={[
-                        ...photos.manifest.map((p) => ({ ...p, paperName: `Load manifest ${manifest?.shipment_no || ''}`.trim() })),
+                        ...photos.manifest.map((p) => ({ ...p, paperName: 'Load manifest' })),
                         ...sivs.filter((d, i) => sivs.findIndex((x) => paperNumberKey(x.delivery_no) === paperNumberKey(d.delivery_no)) === i)
                           .flatMap((d) => (photos.sivs.get(paperNumberKey(d.delivery_no)) || [])
                           .map((p) => ({ ...p, paperName: `SIV ${d.delivery_no}` }))),
@@ -317,160 +270,6 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                 )}
               </div>
             )}
-
-            {/* ── Status ───────────────────────────────────────── */}
-            {!voided && !isLocal && (
-              <div className={SECTION}>
-                {base.status === 'complete' ? (
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <p className="text-base text-slate-800">
-                      All papers confirmed in{base.confirmed_by_name ? ` by ${base.confirmed_by_name}` : ''}
-                      {base.confirmed_at ? `, ${fmtWhen(base.confirmed_at)}` : ''}.
-                    </p>
-                    <Button variant="secondary" onClick={reopen} disabled={blocked || busy} data-testid="truckload-reopen">
-                      Reopen
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <p className="text-base text-slate-800">When every paper of this truck is entered, confirm it.</p>
-                    <Button onClick={() => setDialog({ kind: 'confirm', gaps })}
-                            disabled={blocked || busy || waitingCount > 0} data-testid="truckload-confirm">
-                      Confirm all papers are in
-                    </Button>
-                  </div>
-                )}
-                {!blocked && waitingCount > 0 && base.status !== 'complete' && (
-                  <p className="text-sm text-slate-600 mt-2">Some papers are still waiting to sync. Confirm once they have.</p>
-                )}
-                {blocked && <p className="text-sm text-slate-600 mt-2">Confirming and reopening need a connection.</p>}
-              </div>
-            )}
-
-            {/* ── Are all the papers in? ───────────────────────── */}
-            <div className={SECTION} data-testid="truckload-check">
-              <p className={`${SECTION_TITLE} mb-3`}>Are all the papers in?</p>
-              {!manifest ? (
-                <p className="text-base text-slate-700">No load manifest yet. Add it to compare its cases with the SIVs.</p>
-              ) : check.rows.length === 0 ? (
-                <p className="text-base text-slate-700">The load manifest has no product rows.</p>
-              ) : (
-                <>
-                  {check.allAgree && (
-                    <p className="mb-3 text-base font-semibold text-green-800 flex items-center gap-2">
-                      <NavIcon name="check" className="w-5 h-5" /> The load manifest and the SIVs agree.
-                    </p>
-                  )}
-                  <ul className="divide-y divide-slate-200 border border-slate-300 rounded-lg">
-                    {check.rows.map((row) => {
-                      const ours = matchFor(matches, row.article_no);
-                      return (
-                        <li key={row.article_key} className="flex items-start gap-3 px-3 py-3" data-testid="check-row" data-state={row.state}>
-                          <span className={`mt-0.5 w-6 h-6 shrink-0 flex items-center justify-center rounded-full
-                                            ${row.state === 'agree' ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-900'}`}>
-                            <NavIcon name={row.state === 'agree' ? 'check' : 'warning'} className="w-4 h-4" />
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <p className="text-base font-semibold text-slate-900 break-words">
-                              {row.article_no}{row.description ? ` · ${row.description}` : ''}
-                            </p>
-                            {ours?.product_name && <p className="text-sm text-slate-600 break-words">Our product: {ours.sku ? `${ours.sku} · ` : ''}{ours.product_name}</p>}
-                            <p className={`text-base ${row.state === 'agree' ? 'text-slate-700' : 'text-amber-900 font-semibold'}`}>
-                              {describeCheckRow(row)}
-                            </p>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </>
-              )}
-              {check.extra.length > 0 && (
-                <div className="mt-4">
-                  <p className="text-base font-semibold text-amber-900">On an SIV, not on the load manifest</p>
-                  <ul className="mt-1 space-y-1">
-                    {check.extra.map((e) => (
-                      <li key={e.article_key} className="text-base text-slate-800 break-words" data-testid="check-extra">
-                        {e.article_no}{e.description ? ` · ${e.description}` : ''} — {plural(e.sivs, 'case')}
-                        {e.delivery_nos.length ? <span className="text-slate-600"> (SIV {e.delivery_nos.join(', ')})</span> : null}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {check.loadNoDiffers.length > 0 && (
-                <p className="mt-3 text-base text-amber-900">
-                  {plural(check.loadNoDiffers.length, 'SIV has', 'SIVs have')} a Load No that differs from the Shipment Number. Marked below.
-                </p>
-              )}
-              {check.unnumberedLines > 0 && (
-                <p className="mt-3 text-sm text-slate-600">
-                  {plural(check.unnumberedLines, 'line has', 'lines have')} no article number (entered before SIV entry) and {check.unnumberedLines === 1 ? 'is' : 'are'} not compared.
-                </p>
-              )}
-            </div>
-
-            {/* ── Load manifest ─────────────────────────────────── */}
-            <div className={SECTION} data-testid="truckload-manifest">
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-                <p className={SECTION_TITLE}>Load manifest</p>
-                {!manifest && canEdit && (
-                  <Button variant="secondary" size="sm" onClick={() => setDialog({ kind: 'manifest' })} data-testid="manifest-add">
-                    + Add load manifest
-                  </Button>
-                )}
-              </div>
-              {!manifest ? (
-                <p className="text-base text-slate-700">None yet.</p>
-              ) : (
-                <ManifestView
-                  manifest={manifest} matches={matches}
-                  photos={photos.manifest.length > 0 && (
-                    <PaperPhotoStrip photos={photos.manifest} name={`Load manifest ${manifest.shipment_no || ''}`.trim()} testId="manifest-photos" />
-                  )}
-                  actions={!manifest._unsynced && canEdit && (
-                    <>
-                      <div className="flex flex-wrap gap-2">
-                        <Button variant="secondary" size="sm" disabled={blocked}
-                                onClick={() => setDialog({ kind: 'manifest', manifest })} data-testid="manifest-correct">
-                          Correct
-                        </Button>
-                        <Button variant="secondary" size="sm" disabled={blocked}
-                                onClick={() => { setMoveError(null); setDialog({ kind: 'move-manifest', paper: manifest }); }}
-                                data-testid="manifest-move">
-                          Move to another truckload
-                        </Button>
-                        {!confirmRemove && (
-                          <Button variant="secondary" size="sm" disabled={blocked} onClick={() => setConfirmRemove(true)}
-                                  className="text-red-700" data-testid="manifest-remove">
-                            Remove
-                          </Button>
-                        )}
-                      </div>
-                      {confirmRemove && (
-                        <div className="mt-3 p-4 bg-red-50 rounded-lg border border-red-200">
-                          <p className="text-base font-semibold text-red-900 mb-1">Remove this load manifest from the truckload?</p>
-                          <p className="text-sm text-red-800 mb-3">It stays in the history. Stock is not affected.</p>
-                          <div className="flex gap-2">
-                            <Button variant="secondary" onClick={() => setConfirmRemove(false)} disabled={busy}>Cancel</Button>
-                            <Button variant="danger" onClick={removeManifest} loading={busy}>Yes, remove it</Button>
-                          </div>
-                        </div>
-                      )}
-                      {blocked && <p className="text-sm text-slate-600 mt-2">Correcting, moving or removing it needs a connection.</p>}
-                    </>
-                  )}
-                />
-              )}
-              {extraManifests.map((m) => (
-                <div key={m.id} className="mt-4 p-3 rounded-lg border border-amber-400 bg-amber-50">
-                  <p className="text-base text-amber-900">
-                    Another load manifest (Shipment {m.shipment_no}) is waiting to sync for this truckload. A truckload has one;
-                    if it is still here after syncing, look in Needs attention.
-                  </p>
-                </div>
-              ))}
-            </div>
 
             {/* ── SIVs ──────────────────────────────────────────── */}
             <div className={SECTION} data-testid="truckload-sivs">
@@ -488,7 +287,6 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                 <ul className="space-y-3">
                   {sivs.map((d) => {
                     const isOpen = open.has(String(d.id));
-                    const loadDiffers = shipmentKey && paperNumberKey(d.load_no) && paperNumberKey(d.load_no) !== shipmentKey;
                     const total = sivTotal(d);
                     const check_ = d.delivery_no && d.printed_total != null
                       ? (d.total_rule ? 'match' : 'differs') : null;
@@ -524,11 +322,10 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                                 </p>
                               );
                             })()}
-                            {(check_ || loadDiffers || d._unsynced) && (
+                            {(check_ || d._unsynced) && (
                               <div className="mt-2 flex flex-wrap gap-1.5">
                                 {check_ === 'match' && <Pill tone="bg-emerald-50 text-emerald-800 border-emerald-300">Total matches</Pill>}
                                 {check_ === 'differs' && <Pill tone={MARKS.totalDiffers.tone}>{MARKS.totalDiffers.label}</Pill>}
-                                {loadDiffers && <Pill tone={MARKS.loadNoDiffers.tone} testId="siv-load-differs">{MARKS.loadNoDiffers.label}</Pill>}
                                 {d._unsynced && <TagBadge kind="unsynced" />}
                               </div>
                             )}
@@ -545,7 +342,6 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                               delivery={d}
                               blocked={blocked || voided}
                               onCorrect={(siv) => setDialog({ kind: 'siv', delivery: siv })}
-                              onMove={(siv) => { setMoveError(null); setDialog({ kind: 'move-siv', paper: siv }); }}
                               onVoided={changed}
                             />
                           </div>
@@ -600,10 +396,10 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                             disabled={blocked || sivs.length > 0} data-testid="truckload-void">
                       Void this truckload
                     </Button>
-                    <p className="text-sm text-slate-600 mt-2">
+                    <p className="text-sm text-slate-600 mt-2 empty:hidden">
                       {sivs.length > 0
-                        ? `Only a truckload with no SIVs can be voided. Void its ${plural(sivs.length, 'SIV')} or move ${sivs.length === 1 ? 'it' : 'them'} to another truckload first.`
-                        : blocked ? 'Voiding needs a connection.' : 'Use this for a truckload entered by mistake.'}
+                        ? `Only a truckload with no SIVs can be voided. Void its ${plural(sivs.length, 'SIV')} first.`
+                        : blocked ? 'Voiding needs a connection.' : null}
                     </p>
                   </>
                 ) : (
@@ -625,89 +421,22 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
       {dialog?.kind === 'day' && (
         <TruckloadDayDialog
           title="Change the day the truck came" initial={base.received_at} confirmLabel="Save day"
-          note="Every SIV on this truckload follows it." saving={busy}
+          saving={busy}
           onClose={() => setDialog(null)} onSave={changeDay}
         />
       )}
       {dialog?.kind === 'siv' && (
         <DeliveryFormModal
           delivery={dialog.delivery || null}
-          truckload={serverRow ? { ...serverRow, received_at: base.received_at } : localRow}
+          truckloads={truckloads}
+          truckload={serverRow
+            ? { ...serverRow, received_at: base.received_at, sivs, manifest: detail?.manifest || null }
+            : { ...localRow, sivs }}
           findDuplicate={findDuplicate(dialog.delivery?.id ?? null)}
           onClose={() => setDialog(null)}
           onSaved={savedPaper}
         />
       )}
-      {dialog?.kind === 'manifest' && (
-        <ManifestFormModal
-          manifest={dialog.manifest || null}
-          truckload={serverRow ? { ...serverRow, received_at: base.received_at } : localRow}
-          onClose={() => setDialog(null)}
-          onSaved={savedPaper}
-        />
-      )}
-      {(dialog?.kind === 'move-siv' || dialog?.kind === 'move-manifest') && (
-        <MoveDialog
-          what={dialog.kind === 'move-manifest' ? `load manifest ${dialog.paper.shipment_no}` : `SIV ${dialog.paper.delivery_no || ''}`.trim()}
-          truckloads={truckloads} currentId={serverId} forManifest={dialog.kind === 'move-manifest'}
-          saving={busy} error={moveError}
-          onClose={() => setDialog(null)} onMove={move}
-        />
-      )}
-      {dialog?.kind === 'confirm' && (
-        <ConfirmPapersDialog gaps={dialog.gaps} saving={busy} onClose={() => setDialog(null)} onConfirm={confirmPapers} />
-      )}
     </>
-  );
-}
-
-function ManifestView({ manifest, matches, actions, photos = null }) {
-  const sum = (manifest.lines || []).reduce((n, l) => n + (Number(l.cases) || 0), 0);
-  const printed = manifest.printed_total_cases;
-  return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-2 gap-4">
-        <div>
-          <p className="text-sm font-semibold text-slate-600 uppercase tracking-widest mb-1">Shipment Number</p>
-          <p className="text-base text-slate-900 tabular-nums break-all" data-testid="manifest-shipment">{manifest.shipment_no}</p>
-        </div>
-        <div>
-          <p className="text-sm font-semibold text-slate-600 uppercase tracking-widest mb-1">Delivery Date</p>
-          <p className="text-base text-slate-800">{fmtDay(manifest.delivery_date)}</p>
-        </div>
-      </div>
-      {manifest._unsynced && <TagBadge kind="unsynced" />}
-      {photos}
-      <ul className="divide-y divide-slate-200 border border-slate-300 rounded-lg">
-        {(manifest.lines || []).map((l) => {
-          const ours = l.match || matchFor(matches, l.article_no);
-          return (
-            <li key={l.id} className="flex items-start justify-between gap-3 px-3 py-2" data-testid="manifest-row">
-              <div className="min-w-0">
-                <p className="text-base text-slate-900 break-words">
-                  <span className="tabular-nums">{l.article_no}</span>{l.description ? ` · ${l.description}` : ''}
-                </p>
-                {ours?.product_name && (
-                  <p className="text-sm text-slate-600 break-words">Our product: {ours.sku ? `${ours.sku} · ` : ''}{ours.product_name}</p>
-                )}
-              </div>
-              <p className="text-base font-semibold text-slate-900 tabular-nums whitespace-nowrap">{plural(l.cases, 'case')}</p>
-            </li>
-          );
-        })}
-      </ul>
-      <div className="flex flex-wrap items-center gap-2 text-base">
-        <span className="text-slate-800">Total For Delivered Products: </span>
-        {printed != null ? (
-          <>
-            <span className="font-semibold tabular-nums">{plural(printed, 'case')}</span>
-            {Number(printed) === sum
-              ? <Pill tone="bg-emerald-50 text-emerald-800 border-emerald-300">Total matches</Pill>
-              : <Pill tone={MARKS.totalDiffers.tone}>Rows add up to {sum}</Pill>}
-          </>
-        ) : <span className="text-slate-600">not typed (rows add up to {plural(sum, 'case')})</span>}
-      </div>
-      {actions}
-    </div>
   );
 }

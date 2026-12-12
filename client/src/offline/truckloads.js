@@ -130,6 +130,28 @@ export async function logManifestLocalFirst(payload, target, { profileKey }) {
   return { record, synced: !after, truckloadFields: fields };
 }
 
+/**
+ * Change the day a truck came, for every SIV on it. A truckload on the server is changed
+ * there (it needs a connection); one this device started and has not synced yet carries
+ * the day on each of its waiting papers.
+ *
+ * @param {object} target  { id } on the server, or { client_key } for one started here
+ * @param {string} day     'YYYY-MM-DD'
+ * @param {object} io      { patch: (url, body) => Promise } — api.patch
+ */
+export async function changeTruckloadDay(target, day, { patch }) {
+  if (target && !target._local && target.id && !String(target.id).startsWith('local-')) {
+    return patch(`/incoming/truckloads/${target.id}`, { received_at: day });
+  }
+  const records = await listRecords().catch(() => []);
+  for (const r of records) {
+    if (r.status === QUEUED && target?.client_key && r.payload?.truckload_key === target.client_key) {
+      await patchQueuedPayload(r.id, { received_at: day });
+    }
+  }
+  return null;
+}
+
 /** Load manifests this device entered that have not reached the server yet. */
 export async function queuedManifestsFromOutbox() {
   try {
