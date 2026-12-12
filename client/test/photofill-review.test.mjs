@@ -395,7 +395,7 @@ test('papers entered a day late: the one day question, answered by a tap, sets t
   await settle();
   const q = view.$$('photofill-day-question');
   assert.equal(q.length, 1, 'once for the truck');
-  assert.match(q[0].textContent, /the SIV is dated .*3, 2026\. When did the truck come\?/);
+  assert.match(q[0].textContent, /^The SIV is dated .*3, 2026\. When did the truck come\?/);
   assert.match(view.$('photofill-day-expected').textContent, /2, 2026/);
   assert.match(view.$('photofill-day-taken').textContent, /4, 2026/);
   assert.ok(view.$('photofill-day-other'), 'and a way to pick another day');

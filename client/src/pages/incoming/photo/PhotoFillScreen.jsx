@@ -535,7 +535,7 @@ function DayQuestion({ question: q, named, onChoose, onOther }) {
     <div className="p-4 rounded-xl border-2 border-amber-400 bg-amber-50" role="group" aria-label="Day the truck came"
          data-testid="photofill-day-question">
       <p className="text-base font-semibold text-amber-950">
-        {named ? `Load No ${q.number || '—'}: ` : ''}the SIV is dated {fmtDay(q.printed)}. When did the truck come?
+        {named ? `Load No ${q.number || '—'}: the SIV` : 'The SIV'} is dated {fmtDay(q.printed)}. When did the truck come?
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         <Button variant="secondary" onClick={() => onChoose(q.expected)} data-testid="photofill-day-expected">{fmtDay(q.expected)}</Button>
