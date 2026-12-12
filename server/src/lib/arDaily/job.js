@@ -12,10 +12,11 @@
 //   - One sign-in, one try. Nothing retries by itself, for any reason.
 //   - After the login was posted, anything but a clear sign-in stops the job until a
 //     person types the login again: a refusal (the login is forgotten), an answer that
-//     cannot be told from one, or no answer at all. A login that can no longer be read
-//     (AR_LOGIN_SECRET changed) is forgotten and stops it too. A failure BEFORE the post
-//     (no connection, including one never made for the post itself; a changed sign-in
-//     page) leaves it for the next weekday.
+//     cannot be told from one, or no answer at all, including an attempt cut off from the
+//     sign-in on (its step is written just before the post). A login that can no longer
+//     be read (AR_LOGIN_SECRET changed) is forgotten and stops it too. A failure BEFORE
+//     the post (no connection, including one never made for the post itself; a changed
+//     sign-in page; an attempt cut off before it) leaves it for the next weekday.
 //   - A weekday whose window passed with no attempt is recorded as "did not run", for
 //     the latest such day only.
 //
@@ -31,7 +32,9 @@ const { readTheAr } = require('./flow');
 const { readingBody } = require('./readingBody');
 const { saveReading } = require('../partnerKonnectReadings');
 
-const STALE_ATTEMPT_MS = 15 * 60 * 1000;
+// Longer than any reading can take (every request of every step at its 30 s timeout), so
+// only an attempt whose server stopped is ever taken for one that never finished.
+const STALE_ATTEMPT_MS = 60 * 60 * 1000;
 const TICK_MS = 60 * 1000;
 const MAX_USER = 100;
 const MAX_PASSWORD = 200;
@@ -151,6 +154,11 @@ async function finish(runner, id, out) {
   );
 }
 
+/** The attempt is about to post the sign-in: from here on, a cut-off attempt stops the job. */
+async function markSigningIn(runner, id) {
+  await runner.query(`UPDATE ar_daily_attempts SET step = 'sign-in' WHERE id = $1`, [id]);
+}
+
 async function stopLogin(runner, generation, reason, { forget = false } = {}) {
   await runner.query(
     `UPDATE ar_daily_login
@@ -184,7 +192,9 @@ async function runClaimed(pool, { id, generation, env, fetch, now = () => new Da
       return out;
     }
     const site = siteFromEnv(env);
-    const read = await readTheAr({ site, http: createSession(site, { fetch }), login: opened });
+    const read = await readTheAr({
+      site, http: createSession(site, { fetch }), login: opened, beforePost: () => markSigningIn(pool, id),
+    });
     opened = null;
     Object.assign(out, { result: read.result, step: read.step, record: read.record, signedOut: read.signedOut });
     if (read.statement) {
@@ -275,15 +285,25 @@ async function removeLogin(pool) {
 async function tick(pool, { env = process.env, now = new Date(), fetch } = {}) {
   const cfg = settings(env);
   if (!cfg.available) return null;
-  const login = await loadLogin(pool);
+  let login = await loadLogin(pool);
   if (!login) return null;
 
-  // An attempt that never finished (the server stopped mid-reading) did not run.
-  await pool.query(
-    `UPDATE ar_daily_attempts SET result = 'did_not_run', finished_at = NOW()
-      WHERE result IS NULL AND started_at < $1`,
+  // An attempt that never finished (the server stopped mid-reading, or recording what
+  // happened failed). Before the sign-in it did not run; from the sign-in on, the login may
+  // have been sent with no answer, which stops the job as a live no-answer does.
+  const { rowCount: stopped } = await pool.query(
+    `WITH cut_off AS (
+       UPDATE ar_daily_attempts
+          SET result = CASE WHEN step IS NULL THEN 'did_not_run' ELSE 'no_connection' END, finished_at = NOW()
+        WHERE result IS NULL AND started_at < $1
+        RETURNING step, login_generation
+     )
+     UPDATE ar_daily_login SET stopped_at = NOW(), stop_reason = 'no_answer'
+      WHERE id = 1 AND stop_reason IS NULL
+        AND generation IN (SELECT login_generation FROM cut_off WHERE step IS NOT NULL)`,
     [new Date(now.getTime() - STALE_ATTEMPT_MS)]
   );
+  if (stopped) login = await loadLogin(pool);
   if (!usable(login)) return null;
 
   // The latest weekday whose window closed with no attempt at all, while this login was

@@ -332,6 +332,25 @@ describe('a connection that fails at the sign-in post', () => {
     });
   }
 
+  it('the job is told just before the sign-in leaves; when telling it fails, nothing is posted', async () => {
+    ar.reset();
+    const seen = [];
+    const out = await readTheAr({
+      site: site(), http: createSession(site()), login: login(),
+      beforePost: async () => { seen.push(ar.state.posts.length); },
+    });
+    assert.equal(out.result, 'read');
+    assert.deepEqual(seen, [0], 'once, with nothing posted yet');
+
+    ar.reset();
+    const failed = await readTheAr({
+      site: site(), http: createSession(site()), login: login(),
+      beforePost: async () => { throw new Error('the database is not answering'); },
+    });
+    assert.equal(failed.posted, false);
+    assert.equal(ar.state.posts.length, 0, 'the login never left');
+  });
+
   it('a connection never made for the redirect after the post: the post had already gone', async () => {
     ar.reset();
     let postedYet = false;
@@ -516,6 +535,49 @@ describe('the daily reading job', () => {
     ar.reset();
     out = await job.tick(db, { env: ENV, now: at('2027-01-06', '17:59') });
     assert.equal(out.result, 'read');
+  });
+
+  it('a restart after the sign-in was posted: the cut-off attempt is no answer, and the job stops', async () => {
+    let stepAtPost;
+    let reached;
+    const postReached = new Promise((r) => { reached = r; });
+    // The server stops as the sign-in leaves: no answer ever comes back to this attempt.
+    const stopsAtPost = async (url, init) => {
+      if (init.method !== 'POST') return fetch(url, init);
+      stepAtPost = (await attempts()).at(-1).step;
+      reached();
+      return new Promise(() => {});
+    };
+    await job.saveLogin(db, {
+      user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '10:00'), fetch: stopsAtPost,
+    });
+    await postReached;
+    assert.equal(stepAtPost, 'sign-in', 'recorded before the sign-in was sent');
+
+    // Back up the next weekday, inside the window.
+    assert.equal(await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') }), null);
+    assert.deepEqual((await attempts()).map((a) => [a.day, a.result]), [[MONDAY, 'no_connection']], 'no new day claimed');
+    assert.equal((await loginRow()).stop_reason, 'no_answer');
+    const status = await job.dailyStatus(db, { env: ENV });
+    assert.equal(status.stopped, 'no_answer');
+    assert.deepEqual(status.failure, { day: MONDAY, kind: 'no_connection' });
+    assert.equal(ar.state.signIns.length, 0, 'never signed in again by itself');
+  });
+
+  it('a restart before the sign-in was posted: the cut-off attempt did not run, and the next weekday reads', async () => {
+    let reached;
+    const firstPageAsked = new Promise((r) => { reached = r; });
+    const stopsAtFirstPage = async () => { reached(); return new Promise(() => {}); };
+    await job.saveLogin(db, {
+      user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '10:00'), fetch: stopsAtFirstPage,
+    });
+    await firstPageAsked;
+
+    const out = await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') });
+    assert.equal(out.result, 'read');
+    assert.deepEqual((await attempts()).map((a) => [a.day, a.result]), [[MONDAY, 'did_not_run'], ['2027-01-05', 'read']]);
+    assert.equal((await loginRow()).stop_reason, null);
+    assert.equal(ar.state.signIns.length, 1);
   });
 
   it('records for a failed step the field names, never their values, and never a query', async () => {

@@ -40,7 +40,10 @@ sign-in is unchanged.
   the job until a person types it again in Settings. After the login was posted,
   anything but a clear sign-in (an answer that cannot be told from a refusal, or no
   answer) stops the job the same way, and so does a saved login that can no longer be
-  read, which is forgotten. A failure before the post (no connection, a sign-in page
+  read, which is forgotten. An attempt records that it reached the sign-in just before
+  the post, so one cut off from then on (the server stopped mid-reading, or recording the
+  outcome failed) is later taken as no answer and stops the job too; one cut off before
+  it did not run. A failure before the post (no connection, a sign-in page
   that is not as expected) leaves the job running for the next weekday. A post whose
   connection was never made (the name not found, the connection refused or not made in
   time, the secure connection never set up) never sent the login, so it counts as before

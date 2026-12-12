@@ -69,8 +69,10 @@ CREATE TABLE IF NOT EXISTS ar_daily_attempts (
 ALTER TABLE ar_daily_attempts DROP CONSTRAINT IF EXISTS ar_daily_attempts_started_by;
 ALTER TABLE ar_daily_attempts ADD CONSTRAINT ar_daily_attempts_started_by
   CHECK (started_by IN ('schedule', 'save'));
--- NULL while the attempt runs. did_not_run: the window passed with no attempt (the server
--- was not running), or an attempt never finished.
+-- NULL while the attempt runs; `step` is set to 'sign-in' just before the login is posted.
+-- did_not_run: the window passed with no attempt (the server was not running), or an
+-- attempt never finished before its sign-in. One that never finished from its sign-in on
+-- is no_connection, and stops the job as no_answer.
 ALTER TABLE ar_daily_attempts DROP CONSTRAINT IF EXISTS ar_daily_attempts_result;
 ALTER TABLE ar_daily_attempts ADD CONSTRAINT ar_daily_attempts_result
   CHECK (result IS NULL OR result IN ('read', 'no_connection', 'refused', 'unclear', 'page', 'did_not_run', 'login_unreadable'));

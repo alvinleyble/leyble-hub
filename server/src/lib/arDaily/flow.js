@@ -17,8 +17,10 @@
 // ">>": a statement on more than one page is read as the phone reads it (the reader notes
 // the control and the parse refuses it).
 //
-// Returns what happened; it stores nothing (job.js does). The login is used only to build
-// the sign-in post's body and is never part of what is returned.
+// Returns what happened; it stores nothing (job.js does, and is told through `beforePost`
+// just before the sign-in is sent, so a reading cut off after it is never taken for one
+// that never signed in). The login is used only to build the sign-in post's body and is
+// never part of what is returned.
 
 const { KIND, isSignedIn } = require('./site');
 const { ArConnectionError, ArPageError } = require('./http');
@@ -215,10 +217,12 @@ async function readOffsetting(site, http) {
  * @param {object} o.site    site.js's site
  * @param {object} o.http    http.js's session for this one reading
  * @param {{user:string,password:string}} o.login
+ * @param {Function} [o.beforePost]  awaited right before the sign-in post is sent; when
+ *   it fails, nothing is posted
  * @returns {Promise<{ result, step, posted, signedIn, signedOut, record: {http_status, last_path, page_title, form_fields}, statement?, offsetting? }>}
  *   result: 'read' | 'page' | 'no_connection' | 'refused' | 'unclear'
  */
-async function readTheAr({ site, http, login }) {
+async function readTheAr({ site, http, login, beforePost }) {
   let step = 'sign-in page';
   let posted = false;
   let signedIn = false;
@@ -245,6 +249,7 @@ async function readTheAr({ site, http, login }) {
     if (!form) throw new ArPageError('no sign-in form');
 
     step = 'sign-in';
+    if (beforePost) await beforePost();
     posted = true;
     let answer;
     try {
