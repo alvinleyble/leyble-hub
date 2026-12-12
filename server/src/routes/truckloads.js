@@ -167,6 +167,7 @@ router.get('/truckloads', async (req, res, next) => {
 
     const { rows } = await db.query(
       `SELECT t.id, t.received_at, t.status, t.number_key, t.confirmed_at, t.voided_at, t.created_at,
+              t.day_source,
               u.full_name AS created_by_name,
               m.id AS manifest_id, m.shipment_no,
               COALESCE(s.sivs, '[]'::json) AS sivs,
@@ -294,7 +295,9 @@ async function liveTruckloadOrRefuse(client, id) {
 }
 
 // PATCH /api/v1/incoming/truckloads/:id — the day the truck came. Its SIVs follow it.
-// Does not touch the papers check, so a Complete truckload stays Complete.
+// Does not touch the papers check, so a Complete truckload stays Complete. A day saved
+// here is a person's (migration 060): a reading of the AR never replaces it, even when
+// it is the day the truckload already had.
 router.patch('/truckloads/:id', async (req, res, next) => {
   let day;
   try {
@@ -314,6 +317,12 @@ router.patch('/truckloads/:id', async (req, res, next) => {
       );
       await syncTruckloadDay(client, t.id);
       await logTruckload(client, t.id, 'edited', `Truck came '${before}' → '${day}'`, req.user.id);
+    }
+    if (t.day_source && t.day_source !== 'person') {
+      await client.query(
+        "UPDATE supplier_truckloads SET day_source = 'person', updated_at = NOW() WHERE id = $1",
+        [t.id]
+      );
     }
     return { body: () => getTruckloadDetail(t.id) };
   });

@@ -13,9 +13,9 @@ import { manifestSubtotalCheck, pageKind, placeManifestPage } from '../src/pages
 import {
   buildReviewPapers, groupPages, joinSivPages, missingPages,
 } from '../src/pages/incoming/photo/truckloadRead.js';
-import { DELIVERY_NO_SHAPE, blocking, sivMarks } from '../src/pages/incoming/photo/reviewMarks.js';
+import { DELIVERY_NO_SHAPE, blocking, chooseValue, sivMarks } from '../src/pages/incoming/photo/reviewMarks.js';
 import {
-  PRINTED_DATE_DAYS_AFTER_TRUCK, addPhotos, answerDay, applyAnswers, confirmSession, finished, matchQuestions,
+  PRINTED_DATE_DAYS_AFTER_TRUCK, addPhotos, answerDay, applyAnswers, confirmSession, enteredWhere, finished, isClean, matchQuestions,
   newSession, pagesToDiscard, placePage, readWaiting, rebuild, resumeSession, reviewState,
 } from '../src/pages/incoming/photo/photoSession.js';
 import { SMALL_LONG_SIDE, isSmallPhoto } from '../src/pages/incoming/photo/textReader.js';
@@ -404,83 +404,115 @@ test('opened inside a truckload: no Load No stays on it; another Load No goes wh
   assert.equal(st.dests.size, 1, 'with no Load No it stays on the truckload it was opened from');
 });
 
-// ── The day the truck came (one question, only when the printed date disagrees) ──
+// ── The day the truck came: never asked ──────────────────────────────────────
+
+const setForm = (s, deliveryNo, patch) => ({
+  ...s, papers: s.papers.map((p) => (p.form.delivery_no === deliveryNo ? { ...p, form: { ...p.form, ...patch } } : p)),
+});
+const paperOf = (s, deliveryNo) => s.papers.find((p) => p.form.delivery_no === deliveryNo);
+const destOfPaper = (st, s, deliveryNo) => st.dests.get(st.destOf.get(paperOf(s, deliveryNo).id));
 
 test('the printed date is one day after the truck came', () => {
   assert.equal(PRINTED_DATE_DAYS_AFTER_TRUCK, 1);
 });
 
-test('the usual case raises nothing: printed the day after the day taken', () => {
-  const s = onDay(matched(sessionOf(sivDocs(TRUCK.sivB))), TRUCK_DAY);
+test('a new truck’s day is its SIVs’ printed date minus one, a first guess: nothing is asked, whatever day it is now', async () => {
+  // Entered a week late: the day taken is still the printed date minus one.
+  const s = onDay(matched(sessionOf(sivDocs(TRUCK.sivB))), '2026-12-10');
   const st = reviewState(s, {});
-  assert.deepEqual(st.dayQuestions, []);
+  assert.deepEqual(st.dayMarks, []);
+  const [d] = st.dests.values();
+  assert.deepEqual([d.kind, d.day, d.daySource, d.dayWaiting], ['new', TRUCK_DAY, 'guess', false]);
   assert.equal(st.canConfirm, true);
-});
-
-test('papers entered a day late raise the one question, naming the printed date and two days', () => {
-  const s = onDay(matched(sessionOf(sivDocs(TRUCK.sivB))), '2026-12-04');
-  const st = reviewState(s, {});
-  assert.equal(st.dayQuestions.length, 1);
-  assert.deepEqual(
-    (({ printed, expected, taken }) => ({ printed, expected, taken }))(st.dayQuestions[0]),
-    { printed: PRINTED, expected: TRUCK_DAY, taken: '2026-12-04' },
-  );
-  assert.equal(st.unresolved, 1);
-  assert.equal(st.canConfirm, false, 'answered before Confirm');
-});
-
-test('joining a truckload whose own day disagrees with the printed date asks too', () => {
-  const s = onDay(matched(sessionOf(sivDocs(TRUCK.sivB))), TRUCK_DAY);
-  const st = reviewState(s, { truckloads: [{ id: 41, received_at: '2026-11-30', sivs: [{ load_no: '5550001' }] }] });
-  assert.equal(st.dayQuestions.length, 1);
-  assert.equal(st.dayQuestions[0].taken, '2026-11-30', 'the day taken is the truckload’s own');
-});
-
-test('a printed date that was not read raises nothing', () => {
-  let s = onDay(matched(sessionOf(sivDocs(TRUCK.sivB))), '2026-12-09');
-  s = { ...s, papers: s.papers.map((p) => ({ ...p, form: { ...p.form, invoice_date: '' } })) };
-  assert.deepEqual(reviewState(s, {}).dayQuestions, []);
-});
-
-test('several SIVs of one truck raise the question once', () => {
-  const s = onDay(matched(sessionOf([...sivDocs(TRUCK.sivA), ...sivDocs(TRUCK.sivB)])), '2026-12-09');
-  assert.equal(reviewState(s, {}).dayQuestions.length, 1);
-  // Two trucks, both late: once each.
-  const two = onDay(matched(sessionOf([...sivDocs(TRUCK.sivA), ...sivDocs(TRUCK.sivOther)])), '2026-12-09');
-  assert.equal(reviewState(two, {}).dayQuestions.length, 2);
-});
-
-test('the answer sets that truckload’s day, and with it the due date; the day never changes without it', async () => {
-  let s = onDay(matched(sessionOf(sivDocs(TRUCK.sivB))), '2026-12-04');
-  let st = reviewState(s, {});
-  const [q] = st.dayQuestions;
-  s = answerDay(s, q.destKey, q.expected);
-  st = reviewState(s, {});
-  assert.deepEqual(st.dayQuestions, []);
-  assert.equal(st.canConfirm, true);
+  assert.equal(st.clean.length, 1);
   const io = fakeIo();
   await confirmSession(s, st, io);
   const [, payload, target] = io.calls.find((x) => x[0] === 'siv');
-  assert.equal(target.received_at, TRUCK_DAY, 'the new truckload starts on the chosen day');
+  assert.equal(target.received_at, TRUCK_DAY, 'the new truckload starts on the guess');
   assert.equal(payload.received_at, TRUCK_DAY);
+  assert.equal(payload.day_source, 'guess', 'and says it is a guess, so the AR may replace it');
   // The due date is worked out from the truckload's day: 7 days from it.
   assert.equal(dueDate(target.received_at, payload.payment_terms_days), '2026-12-09');
-  assert.equal(dueDate('2026-12-04', 7), '2026-12-11', 'and would have been later on the day taken');
+});
 
-  // A truckload that already exists: its day is changed to the answer, after Confirm.
-  let j = onDay(matched(sessionOf(sivDocs(TRUCK.sivB))), TRUCK_DAY);
+test('a dump of several trucks: each new truck dated by its own SIVs, none asked', () => {
+  let s = matched(sessionOf([...sivDocs(TRUCK.sivA), ...sivDocs(TRUCK.sivB), ...sivDocs(TRUCK.sivOther)]));
+  s = setForm(s, '800000199', { invoice_date: '2026-12-08' });
+  const st = reviewState(s, { truckloads: [] });
+  assert.deepEqual(st.dayMarks, []);
+  assert.deepEqual([...st.dests.values()].map((d) => [d.number, d.day, d.daySource]),
+    [['5550001', TRUCK_DAY, 'guess'], ['5550009', '2026-12-07', 'guess']]);
+  assert.equal(st.clean.length, 3);
+});
+
+test('an SIV that joins a truckload that exists leaves its day alone, whatever the SIV prints', async () => {
+  const s = matched(sessionOf(sivDocs(TRUCK.sivB)));
   const listed = [{ id: 41, received_at: '2026-11-30', sivs: [{ load_no: '5550001' }] }];
-  const [jq] = reviewState(j, { truckloads: listed }).dayQuestions;
-  j = answerDay(j, jq.destKey, TRUCK_DAY);
-  const io2 = fakeIo();
-  await confirmSession(j, reviewState(j, { truckloads: listed }), io2);
-  assert.deepEqual(io2.calls.find((x) => x[0] === 'day').slice(1), [{ id: 41 }, TRUCK_DAY]);
-  // Answered with the truckload's own day: nothing is changed.
-  let k = onDay(matched(sessionOf(sivDocs(TRUCK.sivB))), TRUCK_DAY);
-  k = answerDay(k, jq.destKey, '2026-11-30');
-  const io3 = fakeIo();
-  await confirmSession(k, reviewState(k, { truckloads: listed }), io3);
-  assert.ok(!io3.calls.some((x) => x[0] === 'day'));
+  const st = reviewState(s, { truckloads: listed });
+  assert.deepEqual(st.dayMarks, []);
+  const [d] = st.dests.values();
+  assert.deepEqual([d.kind, d.day, d.daySource], ['existing', '2026-11-30', null]);
+  const io = fakeIo();
+  await confirmSession(s, st, io);
+  const [, payload, target] = io.calls.find((x) => x[0] === 'siv');
+  assert.deepEqual(target, { id: 41 });
+  assert.equal(payload.day_source, undefined, 'nothing to say about a day it does not set');
+  assert.ok(!io.calls.some((x) => x[0] === 'day'), 'no truckload’s day is changed');
+});
+
+test('a truck nobody could date is marked alone; its SIVs wait, every other truck goes through', () => {
+  let s = matched(sessionOf([...sivDocs(TRUCK.sivA), ...sivDocs(TRUCK.sivB), ...sivDocs(TRUCK.sivOther)]));
+  s = setForm(s, '800000199', { invoice_date: '' });
+  const st = reviewState(s, { truckloads: [] });
+  assert.equal(st.dayMarks.length, 1);
+  assert.deepEqual([st.dayMarks[0].number, st.dayMarks[0].dayMark.reason], ['5550009', 'unread']);
+  const other = st.view.find((v) => v.paper.form.delivery_no === '800000199');
+  assert.deepEqual([other.dayWaiting, other.clean], [true, false]);
+  assert.deepEqual(st.clean.map((v) => v.paper.form.delivery_no).sort(), ['800000101', '800000102']);
+  assert.equal(st.unresolved, 1, 'one thing to do for the whole truck');
+  assert.equal(st.canConfirm, true, 'the clean ones do not wait for it');
+
+  // One SIV of a truck with no date read beside one that has it: the truck takes that date.
+  const half = setForm(matched(sessionOf([...sivDocs(TRUCK.sivA), ...sivDocs(TRUCK.sivB)])), '800000101', { invoice_date: '' });
+  assert.deepEqual(reviewState(half, {}).dayMarks, []);
+});
+
+test('SIVs of one new truck that disagree on the date mark that truck, with a day to tap for each', () => {
+  const s = setForm(matched(sessionOf([...sivDocs(TRUCK.sivA), ...sivDocs(TRUCK.sivB)])), '800000101', { invoice_date: '2026-12-05' });
+  const st = reviewState(s, {});
+  assert.equal(st.dayMarks.length, 1);
+  assert.deepEqual(st.dayMarks[0].dayMark, {
+    reason: 'disagree', printed: [PRINTED, '2026-12-05'], choices: [TRUCK_DAY, '2026-12-04'],
+  });
+  assert.equal(st.clean.length, 0);
+  assert.equal(st.canConfirm, false);
+});
+
+test('the day a person picks for a marked truck is theirs, and goes with its SIVs', async () => {
+  let s = setForm(matched(sessionOf(sivDocs(TRUCK.sivB))), '800000102', { invoice_date: '' });
+  let st = reviewState(s, {});
+  s = answerDay(s, st.dayMarks[0].key, '2026-12-01');
+  st = reviewState(s, {});
+  assert.deepEqual(st.dayMarks, []);
+  const [d] = st.dests.values();
+  assert.deepEqual([d.day, d.daySource], ['2026-12-01', 'person']);
+  const io = fakeIo();
+  await confirmSession(s, st, io);
+  const [, payload, target] = io.calls.find((x) => x[0] === 'siv');
+  assert.deepEqual([payload.received_at, payload.day_source, target.received_at], ['2026-12-01', 'person', '2026-12-01']);
+});
+
+test('a date the two readers read differently waits on that paper’s own mark, never on a truck mark', () => {
+  let s = matched(sessionOf(sivDocs(TRUCK.sivB)));
+  s = { ...s, papers: s.papers.map((p) => ({ ...p, differ: { invoice_date: { choices: [PRINTED, '2026-12-08'], filled: PRINTED } } })) };
+  let st = reviewState(s, {});
+  assert.deepEqual(st.dayMarks, []);
+  assert.ok(st.view[0].blocking.some((m) => m.id === 'differ:invoice_date'));
+  assert.equal(st.clean.length, 0);
+  s = { ...s, papers: s.papers.map((p) => chooseValue(p, 'invoice_date', '2026-12-08')) };
+  st = reviewState(s, {});
+  assert.equal([...st.dests.values()][0].day, '2026-12-07');
+  assert.equal(st.clean.length, 1);
 });
 
 test('Confirm waits on every unresolved mark, and on the reading', () => {
@@ -521,7 +553,6 @@ function fakeIo({ online = true } = {}) {
     },
     save: async (s) => s,
     keepPhotos: async (records) => { calls.push(['photos', records]); },
-    setDay: async (target, day) => { calls.push(['day', target, day]); },
   };
 }
 
@@ -604,4 +635,106 @@ test('a refused SIV is kept with its reason; nothing else is lost, and a second 
   const io2 = fakeIo();
   await confirmSession(saved, reviewState(saved, {}), io2);
   assert.equal(io2.calls.find((x) => x[0] === 'siv')[2].client_key, first);
+});
+
+// ── Confirm enters the clean papers ──────────────────────────────────────────
+
+const markTotal = (s, deliveryNo) => ({
+  ...s, papers: s.papers.map((p) => (p.form.delivery_no === deliveryNo ? { ...p, form: { ...p.form, printed_total: '1.00' } } : p)),
+});
+
+test('clean is one rule: no open mark, the second reading in (or off), and the truck’s day not waiting on a person', () => {
+  const s = matched(sessionOf(sivDocs(TRUCK.sivB)));
+  const st = reviewState(s, {});
+  const [v] = st.view;
+  const d = [...st.dests.values()][0];
+  assert.equal(isClean(v, d), true);
+  assert.equal(isClean({ ...v, blocking: [{ id: 'x' }] }, d), false, 'an open fix or check mark');
+  for (const state of ['waiting', 'stopped']) {
+    assert.equal(isClean({ ...v, paper: { ...v.paper, second: { state } } }, d), false, `second reading ${state}`);
+  }
+  for (const state of ['both', 'off']) {
+    assert.equal(isClean({ ...v, paper: { ...v.paper, second: { state } } }, d), true, `second reading ${state}`);
+  }
+  assert.equal(isClean(v, { ...d, dayWaiting: true, day: null }), false, 'the truck’s day waits on a person');
+  assert.equal(isClean({ ...v, leftOut: true }, d), false);
+  assert.equal(isClean({ ...v, paper: { ...v.paper, entered: { at: 'x' } } }, d), false, 'never entered twice');
+});
+
+test('Confirm enters the clean SIVs and leaves the rest as they are; once fixed, the same Confirm enters them into the same truckload', async () => {
+  let s = markTotal(matched(sessionOf([...sivDocs(TRUCK.sivA), ...sivDocs(TRUCK.sivB), ...sivDocs(TRUCK.sivOther)])), '800000102');
+  let st = reviewState(s, { truckloads: [] });
+  assert.deepEqual(st.clean.map((v) => v.paper.form.delivery_no).sort(), ['800000101', '800000199']);
+  assert.equal(st.remain, 1);
+  const io = fakeIo();
+  io.save = async (next) => { s = next; return next; };
+  const out = await confirmSession(s, st, io);
+  assert.deepEqual(out.entered.map((p) => p.form.delivery_no).sort(), ['800000101', '800000199']);
+  const left = paperOf(out.session, '800000102');
+  assert.equal(left.entered, null, 'the marked one stays behind');
+  assert.equal(left.form.printed_total, '1.00', 'as it was');
+  st = reviewState(out.session, { truckloads: [] });
+  assert.equal(finished(out.session, st), false, 'the set is not done');
+  assert.deepEqual(st.toEnter.map((v) => v.paper.form.delivery_no), ['800000102']);
+  assert.equal(st.canConfirm, false);
+
+  // Fixed: the same Confirm enters it, into the truckload the first tap started.
+  s = { ...out.session, papers: out.session.papers.map((p) => (p.form.delivery_no === '800000102' ? { ...p, accepted: { 'sum:total': true } } : p)) };
+  st = reviewState(s, { truckloads: [] });
+  assert.deepEqual(st.clean.map((v) => v.paper.form.delivery_no), ['800000102']);
+  const io2 = fakeIo();
+  const out2 = await confirmSession(s, st, io2);
+  const sivs = io2.calls.filter((x) => x[0] === 'siv');
+  assert.deepEqual(sivs.map((x) => x[1].delivery_no), ['800000102'], 'nothing is entered twice');
+  const firstKey = io.calls.find((x) => x[0] === 'siv' && x[1].delivery_no === '800000101')[2].client_key;
+  assert.equal(sivs[0][2].client_key, firstKey, 'the same truckload');
+  assert.equal(sivs[0][2].received_at, TRUCK_DAY, 'on the day the truckload already has');
+  assert.equal(finished(out2.session, reviewState(out2.session, {})), true, 'the set is done when nothing remains');
+  assert.deepEqual(enteredWhere(out2.session).where.map((w) => [w.number, w.sivs.sort()]),
+    [['5550001', ['800000101', '800000102']], ['5550009', ['800000199']]]);
+});
+
+test('a paper waiting for its second reading, or stopped, stays behind and no longer holds the others', async () => {
+  for (const second of [{ state: 'waiting' }, { state: 'stopped', why: 'limit' }, { state: 'stopped', why: 'key_refused' }, { state: 'stopped', why: 'unusable' }]) {
+    let s = matched(sessionOf([...sivDocs(TRUCK.sivA), ...sivDocs(TRUCK.sivB)]));
+    s = { ...s, papers: s.papers.map((p) => (p.form.delivery_no === '800000102' ? { ...p, second } : p)) };
+    const st = reviewState(s, {});
+    assert.deepEqual(st.clean.map((v) => v.paper.form.delivery_no), ['800000101'], JSON.stringify(second));
+    assert.equal(st.waitingSecond.length, 1);
+    assert.equal(st.canConfirm, true);
+    const io = fakeIo();
+    await confirmSession(s, st, io);
+    assert.deepEqual(io.calls.filter((x) => x[0] === 'siv').map((x) => x[1].delivery_no), ['800000101']);
+  }
+});
+
+test('the match question asks only about the papers Confirm will enter', () => {
+  const s = markTotal(applyAnswers(sessionOf([...sivDocs(TRUCK.sivA), ...sivDocs(TRUCK.sivB)]), { '900101': 1, '900102': 2, '900103': 3 }), '800000102');
+  // 900104 is on SIV B only, which is not clean.
+  assert.deepEqual(matchQuestions(reviewState(s, {})).map((q) => q.article_no), []);
+});
+
+test('the load manifest’s photo goes with its own truckload, on whichever Confirm makes it', async () => {
+  // Its truck's only SIV is marked; another truck's is clean.
+  let s = markTotal(matched(sessionOf([manifestDoc(), ...sivDocs(TRUCK.sivB), ...sivDocs(TRUCK.sivOther)])), '800000102');
+  let st = reviewState(s, { truckloads: [] });
+  const io = fakeIo();
+  io.photoIdOf = (pageId) => `photo-${pageId}`;
+  const out = await confirmSession(s, st, io);
+  const first = io.calls.filter((x) => x[0] === 'siv');
+  assert.deepEqual(first.map((x) => x[1].delivery_no), ['800000199']);
+  assert.equal(first[0][1].manifest_photo_ids, undefined, 'not given to another truck');
+  assert.ok(!io.calls.some((x) => x[0] === 'photos' && x[1].some((r) => r.paper.kind === 'manifest')));
+
+  s = { ...out.session, papers: out.session.papers.map((p) => (p.form.delivery_no === '800000102' ? { ...p, accepted: { 'sum:total': true } } : p)) };
+  st = reviewState(s, { truckloads: [] });
+  const io2 = fakeIo();
+  io2.photoIdOf = (pageId) => `photo-${pageId}`;
+  const out2 = await confirmSession(s, st, io2);
+  const [[, payload, target]] = io2.calls.filter((x) => x[0] === 'siv');
+  assert.equal(payload.delivery_no, '800000102');
+  assert.equal(payload.manifest_photo_ids.length, 1, 'its own truck’s SIV carries it');
+  const manifest = io2.calls.filter((x) => x[0] === 'photos').flatMap((x) => x[1]).find((r) => r.paper.kind === 'manifest');
+  assert.equal(manifest.truckload.client_key, target.client_key, 'kept with that truckload');
+  assert.equal(out2.session.keptPages.length, 1);
 });

@@ -22,6 +22,8 @@ import {
 const PILL = 'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-sm font-semibold border whitespace-nowrap';
 const SECTION = 'px-4 sm:px-6 py-5 border-b border-slate-400';
 const SECTION_TITLE = 'text-sm font-bold text-slate-600 uppercase tracking-widest';
+// Where the truckload's day came from (migration 060); a person's day says nothing.
+const DAY_SOURCE_WORDS = { guess: 'From the SIV’s printed date', ar: 'From the AR' };
 
 export function Pill({ tone, children, testId }) {
   return <span className={`${PILL} ${tone}`} data-testid={testId}>{children}</span>;
@@ -153,7 +155,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
     if (isLocal) {
       // Not on the server yet: the day rides each waiting paper of this truckload.
       for (const p of [...waiting.sivs, ...waiting.manifests]) {
-        await patchQueuedPayload(p._outboxId, { received_at: day });
+        await patchQueuedPayload(p._outboxId, { received_at: day, day_source: 'person' });
       }
       setDialog(null);
       await onChanged?.();
@@ -220,6 +222,11 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                 <div>
                   <p className={SECTION_TITLE}>Truck came</p>
                   <p className="text-lg font-semibold text-slate-900" data-testid="truckload-day">{fmtDay(base.received_at)}</p>
+                  {DAY_SOURCE_WORDS[base.day_source] && (
+                    <p className="text-sm text-slate-600" data-testid="truckload-day-source" data-source={base.day_source}>
+                      {DAY_SOURCE_WORDS[base.day_source]}
+                    </p>
+                  )}
                   <p className="text-base text-slate-700 mt-1">
                     {plural(sivs.length, 'SIV')} · {plural(sivs.reduce((n, d) => n + sivCases(d), 0), 'case')}
                   </p>

@@ -544,3 +544,62 @@ test('the sheet: an SIV with no outcome (waiting to sync, or an older server) sh
   assert.equal($$(r.container, 'siv-list-pk').length, 0);
   r.unmount();
 });
+
+// ── The truck's day: how often the first guess was right ─────────────────────
+
+test('the full list: one quiet line, how many first guesses of the truck\'s day the AR found right, "N of M"', () => {
+  const list = (check) => render(React.createElement(PartnerKonnectCheckList, { check, onBack: () => {} }));
+  let r = list({ ...CHECK, guesses: { right: 3, answered: 4 } });
+  const line = $(r.container, 'pk-check-guesses');
+  assert.equal(line.textContent, 'Day the truck came, first guess right: 3 of 4');
+  assert.doesNotMatch(line.className, /font-(semibold|bold)|amber|red/, 'quiet');
+  r.unmount();
+  for (const check of [{ ...CHECK, guesses: { right: 0, answered: 0 } }, CHECK]) {
+    r = list(check);
+    assert.equal($(r.container, 'pk-check-guesses'), null, 'no line while none was answered, nor from an older server');
+    r.unmount();
+  }
+  // Not on the bar: the full list only.
+  r = render(React.createElement(PartnerKonnectCheckBar, { check: { ...CHECK, guesses: { right: 3, answered: 4 } }, onOpen: () => {} }));
+  assert.equal($(r.container, 'pk-check-guesses'), null);
+  assert.doesNotMatch(r.container.textContent, /first guess/);
+  r.unmount();
+});
+
+// ── The first screen: bills on the AR with no papers yet ─────────────────────
+
+test('the first screen\'s line: the AR check\'s own "not entered" count and the day of its reading; none before a reading or at 0', async () => {
+  const { ArNotEnteredLine } = await import('../src/pages/incoming/IncomingPage.jsx');
+  const line = (check) => render(React.createElement(ArNotEnteredLine, { check }));
+  assert.equal(CHECK.counts.not_entered, 2);
+  let r = line(CHECK);
+  const el = $(r.container, 'incoming-ar-not-entered');
+  assert.match(el.textContent, /^2 bills on the AR have no papers yet · reading of Dec 11, 2026$/);
+  assert.doesNotMatch(el.textContent, /₱|due|now|must|please/i, 'count and date only');
+  assert.doesNotMatch(el.className, /font-(semibold|bold)|amber|red/, 'quiet');
+  r.unmount();
+  r = line({ ...CHECK, counts: { ...CHECK.counts, not_entered: 1 } });
+  assert.match($(r.container, 'incoming-ar-not-entered').textContent, /^1 bill on the AR has no papers yet/);
+  r.unmount();
+  for (const [why, check] of [
+    ['before any reading', checkOf({ readings: [] })],
+    ['nothing held', null],
+    ['none at 0', { ...CHECK, counts: { ...CHECK.counts, not_entered: 0 } }],
+  ]) {
+    r = line(check);
+    assert.equal(r.container.textContent, '', why);
+    r.unmount();
+  }
+});
+
+test('the first screen shows the line from the check it reads, under the AR button', async () => {
+  const IncomingPage = (await import('../src/pages/incoming/IncomingPage.jsx')).default;
+  api.get = async (path) => (path === '/partnerkonnect/check' ? CHECK : []);
+  const r = render(React.createElement(ToastProvider, null, React.createElement(IncomingPage)));
+  for (let i = 0; i < 40 && !$(r.container, 'incoming-ar-not-entered'); i += 1) await settle(5);
+  const el = $(r.container, 'incoming-ar-not-entered');
+  assert.ok(el, 'the line is there');
+  assert.ok($(r.container, 'partnerkonnect-open').compareDocumentPosition(el) & 4, 'after the AR button');
+  assert.equal(r.container.textContent.match(/no papers yet/g).length, 1, 'stated once');
+  r.unmount();
+});

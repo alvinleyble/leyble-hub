@@ -4,6 +4,7 @@ const { requireAuth } = require('../middleware/auth');
 const { normalizeRequestKey } = require('../lib/idempotency');
 const { validateReading, documentsFrom, offsettingRecordsFrom } = require('../lib/partnerKonnect');
 const { loadPartnerKonnectCheck } = require('../lib/sivList');
+const { applyArDays, guessCount } = require('../lib/truckDays');
 
 // PartnerKonnect readings (migration 056): what the phone read off Coca-Cola's portal.
 //
@@ -134,6 +135,8 @@ router.post('/readings', async (req, res, next) => {
     if (offsetting.length) {
       await client.query(UPSERT_OFFSETTING, [...columnArrays(offsetting, OFFSET_COLUMNS), inserted.id, reading.read_at]);
     }
+    // The AR has the last word on a truckload's guessed day (migration 060).
+    if (reading.outcome === 'read') await applyArDays(client, { documents, userId: req.user.id });
     const { rows: [saved] } = await client.query(summarySelect('WHERE r.id = $1'), [inserted.id]);
     await client.query('COMMIT');
     return res.status(201).json({ reading: saved });
@@ -164,11 +167,12 @@ router.get('/readings/latest', async (req, res, next) => {
 // GET /api/v1/partnerkonnect/check — what PartnerKonnect asks for each SIV against what
 // the app works out it should ask: the bar's counts and pesos, and the full list.
 // Every live SIV's own outcome rides GET /incoming/sivs instead, so this answer does
-// not grow with every SIV ever entered. Read-only; nothing is stored.
+// not grow with every SIV ever entered. Read-only; nothing is stored. `guesses` says how
+// often a truckload's first-guess day was the day the AR gave (lib/truckDays.js).
 router.get('/check', async (req, res, next) => {
   try {
-    const { check: { sivs, ...answer } } = await loadPartnerKonnectCheck(db);
-    res.json(answer);
+    const [{ check: { sivs, ...answer } }, guesses] = await Promise.all([loadPartnerKonnectCheck(db), guessCount(db)]);
+    res.json({ ...answer, guesses });
   } catch (err) {
     next(err);
   }

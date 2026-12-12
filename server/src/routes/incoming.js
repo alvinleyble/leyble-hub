@@ -757,12 +757,14 @@ router.post('/', async (req, res, next) => {
 
     const h = header || {};
     const name = h.delivery_no ? `SIV ${h.delivery_no}` : `Delivery from ${supplier_name}`;
-    // The SIV follows its truckload's day; a truckload it starts takes the day it gave.
+    // The SIV follows its truckload's day; a truckload it starts takes the day it gave,
+    // as a first guess when papers by photo says so (`day_source`, migration 060).
     const placed = await placeInTruckload(client, {
       truckloadId, truckloadKey,
       numberHint: req.body.truckload_number, ownNumber: h.load_no,
       receivedAt: received_at || null, userId: req.user.id,
       newSummary: `Truckload started with ${name}`,
+      daySource: req.body.day_source,
     });
     const truckload = placed.truckload;
 

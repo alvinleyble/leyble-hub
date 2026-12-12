@@ -99,3 +99,21 @@ _Avoid_: all-or-nothing bulk transaction, whole-batch cancellation on one late c
 **Bulk action outcome**:
 The plain-language result shown once a bulk order action finishes, naming how many orders were updated and identifying any order skipped because it changed at the last moment, with a way to open that order and see its current state.
 _Avoid_: silent partial completion, a blocking list of every skipped order
+
+## Incoming papers
+
+**Dump**:
+Many papers, often from several trucks, photographed in one go after the fact rather than as each truck arrives.
+_Avoid_: batch, bulk upload
+
+**Second reading**:
+A second, independent reading of each SIV page, made away from the device, that is put together with the device's own reading so a value the two read differently is shown for a person to settle.
+_Avoid_: AI reading, cloud OCR, re-scan
+
+**Clean**:
+An SIV with no fix or check mark left open, whose second reading is in (or the second reader is off), and whose truck's day is not waiting on a person. Only a clean SIV can be entered.
+_Avoid_: ready, valid, approved
+
+**Confirm**:
+The one action that enters every clean SIV of a set of papers into stock and into its truckload; the rest stay for review, and the same Confirm enters them once they are clean. "Finalization" means Confirm.
+_Avoid_: submit, save all, post
