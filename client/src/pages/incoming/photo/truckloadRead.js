@@ -17,6 +17,7 @@ import { paperNumberKey } from '../../../utils/sivTotals.js';
 import { centsText } from './readText.js';
 import { sivDateToIso } from './sivRead.js';
 import { fullRowsFromLines, sivToFormState, withFullRows, DEFAULT_SUPPLIER } from '../sivForm.js';
+import { mergeJoined, secondFor } from './secondRead.js';
 
 const valuesRead = (placed) => {
   // How much a page read: a crude count of filled values, to keep the better copy of a
@@ -181,8 +182,19 @@ const blank = (v) => v === null || v === undefined || String(v).trim() === '';
  * one prefill point), the printed sums keyed by the form's own line keys, and the list of
  * values that should have been read and were not.
  */
-export function sivReviewPaper(group, { id } = {}) {
-  const { siv, printed, expected } = joinSivPages(group);
+export function sivReviewPaper(group, { id, second = null } = {}) {
+  // With the second reader's reading in, the two are put together (secondRead.js);
+  // without one the paper is the tablet's reading alone, exactly as before.
+  let joined = joinSivPages(group);
+  let differ = [];
+  if (second?.state === 'both') {
+    const pages = missingPages(group.pages || []);
+    const merged = mergeJoined(joined, joinSivPages({ ...group, placed: second.placed }),
+      { allPages: !(pages.known && pages.missing.length) });
+    joined = merged;
+    differ = merged.differ;
+  }
+  const { siv, printed, expected } = joined;
   const form = sivToFormState(siv);
   // sivToFormState gives a blank first line when the paper had none; keep the lists
   // aligned with what was read.
@@ -231,7 +243,52 @@ export function sivReviewPaper(group, { id } = {}) {
     if (blank(form.printed_total)) unread.push('printed_total');
   }
   paper.hasSummary = expected.summary;
+  // Each value the two readers left in doubt, by the review screen's field id, with the
+  // value or two values to tap, in the form's own text.
+  paper.differ = {};
+  for (const d of differ) {
+    if (d.scope === 'header') {
+      const choices = d.choices.map((v) => sivToFormState({ [d.field]: v })[d.field]);
+      paper.differ[d.field] = { choices, filled: form[d.field] };
+    } else if (form.lines[d.index]) {
+      const choices = d.choices.map((v) => sivToFormState({ lines: [{ [d.field]: v }] }).lines[0][d.field]);
+      paper.differ[`line:${form.lines[d.index]._key}:${d.field}`] = { choices, filled: form.lines[d.index][d.field] };
+    }
+  }
+  paper.second = { state: second?.state || 'off', why: second?.why || null };
+  // The values as read, so a rebuild when the second reading arrives keeps what the
+  // person has typed since (carryEdits).
+  paper.read = {
+    header: Object.fromEntries(READ_HEADER.map((f) => [f, form[f]])),
+    lines: form.lines.slice(0, readLines).map((l) => Object.fromEntries(READ_LINE.map((f) => [f, l[f]]))),
+  };
   return paper;
+}
+
+const READ_HEADER = ['delivery_no', 'order_no', 'load_no', 'invoice_date', 'payment_terms_days', 'printed_total', 'containers_amount'];
+const READ_LINE = ['article_no', 'description', 'cases', 'unit_price', 'discount_per_case'];
+
+/**
+ * The same pages, rebuilt because their second reading came in: every value the person
+ * changed from what was read stays as they typed it (and is no longer in doubt), and
+ * what they accepted stays accepted.
+ */
+function carryEdits(before, fresh) {
+  if (!before.read) return;
+  for (const f of READ_HEADER) {
+    if (before.form[f] !== before.read.header[f]) { fresh.form[f] = before.form[f]; delete fresh.differ[f]; }
+  }
+  for (const f of ['received_at', 'notes']) fresh.form[f] = before.form[f];
+  const was = before.form.lines;
+  if (before.read.lines.length === fresh.read.lines.length && was.length >= before.read.lines.length) {
+    before.read.lines.forEach((r, i) => {
+      const line = fresh.form.lines[i];
+      for (const f of READ_LINE) {
+        if (was[i][f] !== r[f]) { line[f] = was[i][f]; delete fresh.differ[`line:${line._key}:${f}`]; }
+      }
+    });
+  }
+  fresh.accepted = { ...(before.accepted || {}) };
 }
 
 /**
@@ -243,10 +300,17 @@ export function sivReviewPaper(group, { id } = {}) {
  * manifest (Shipment Number), with its pages — so the screen can say so in one line and
  * keep the photo; nothing of a manifest is entered.
  *
+ * A paper is also rebuilt when its second reading arrives (or its state changes), the
+ * same way as one that gained a page. An entered paper is never rebuilt.
+ *
  * @param {Array} pages        session pages (only state 'read' ones are used)
  * @param {Array} [previous]   the review papers held before
+ * @param {object} [seconds]   { records: Map page id → record (offline/secondReadings.js),
+ *                               serverOff: the server last said its second reader is off }.
+ *                             Left out, a paper already built is kept as it is and a new
+ *                             one stands on the tablet's reading alone until they are given.
  */
-export function buildReviewPapers(pages, previous = []) {
+export function buildReviewPapers(pages, previous = [], seconds = null) {
   const read = pages.filter((p) => p.state === 'read' && p.placed && (p.kind === 'siv' || p.kind === 'manifest'));
   const { sivs, manifests, repeats } = groupPages(read);
   const prevSivs = previous.filter((p) => p.kind === 'siv');
@@ -254,11 +318,15 @@ export function buildReviewPapers(pages, previous = []) {
   const prevByPages = new Map(prevSivs.map((p) => [p.pageIds.join('|'), p]));
   const papers = [];
   for (const g of sivs) {
+    const second = seconds ? secondFor(g, seconds.records, { serverOff: seconds.serverOff }) : null;
+    const sig = second ? `${second.state}:${g.pageIds.map((id) => seconds.records.get(id)?.at || '-').join(',')}` : 'off';
     const same = prevByPages.get(g.pageIds.join('|'));
-    if (same) { papers.push(same); continue; }
-    const fresh = sivReviewPaper(g);
-    const before = prevByGroup.get(g.key);
+    if (same && (same.entered || !seconds || (same.secondSig || 'off') === sig)) { papers.push(same); continue; }
+    const fresh = sivReviewPaper(g, { second });
+    fresh.secondSig = sig;
+    const before = same || prevByGroup.get(g.key);
     if (before) { carryOver(before, fresh); fresh.target = before.target; fresh.accepted = {}; }
+    if (same) carryEdits(same, fresh);
     papers.push(fresh);
   }
   const setAside = manifests.map((g) => ({

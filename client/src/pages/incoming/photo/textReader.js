@@ -2,8 +2,9 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 
 // The on-device reader: our own small native bridge, TextReaderPlugin.java (beside
 // PrinterPlugin.java), over Google ML Kit text recognition with its Latin model built
-// into the app. It reads with no connection from the first launch, and nothing from a
-// photo or its text leaves the device.
+// into the app. It reads with no connection from the first launch, and this bridge sends
+// nothing anywhere. (The photo itself also goes to the server afterwards, for the second
+// reader — offline/secondReadings.js — and the tablet's reading never waits on it.)
 //
 // The bridge does four things and nothing else:
 //   takePhoto()        the camera, in the app → one photo, or { cancelled: true }

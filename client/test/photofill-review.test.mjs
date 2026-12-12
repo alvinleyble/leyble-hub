@@ -9,7 +9,7 @@ import { render, React, act } from './render.mjs';
 import { api } from '../src/api/client.js';
 import { ToastProvider } from '../src/components/ui/Toast.jsx';
 import { __resetMemoryBackend, nativeStore } from '../src/offline/nativeStore.js';
-import { STATION_KEY } from '../src/offline/keys.js';
+import { SECOND_READER_OFF_KEY, STATION_KEY } from '../src/offline/keys.js';
 import { __clearOutbox, listRecords } from '../src/offline/outbox.js';
 import { __resetIssuance, ensureStationRegistered } from '../src/offline/station.js';
 import { __clearBackOfficeCache } from '../src/offline/backOfficeCache.js';
@@ -72,6 +72,9 @@ beforeEach(async () => {
     removePhoto: async ({ path }) => { removed.push(path); },
   });
   await nativeStore.setJson(STATION_KEY, { device_key: 'test-device', station_number: 1 });
+  // The server's second reader is off here: every paper stands on the device's own reading,
+  // exactly as before there was one (photofill-second-reader.test.mjs covers it on).
+  await nativeStore.setJson(SECOND_READER_OFF_KEY, true);
   api.post = async () => ({ registered_at: '2026-12-01T00:00:00.000Z' });
   await ensureStationRegistered();
 
@@ -499,7 +502,7 @@ test('the truckload shows its photos on the device that took them, and says so p
   let view = panel();
   await settle(60);
   assert.equal(view.container.querySelector('[data-testid="truckload-photos-none"]').textContent, NOT_ON_THIS_DEVICE);
-  assert.match(NOT_ON_THIS_DEVICE, /kept on the device that took them/);
+  assert.match(NOT_ON_THIS_DEVICE, /on this device/);
   assert.doesNotMatch(NOT_ON_THIS_DEVICE, /tablet|phone/i);
   assert.ok(view.container.querySelector('[data-testid="truckload-add-photo"]'), 'add papers by photo, inside the truckload');
   view.unmount();

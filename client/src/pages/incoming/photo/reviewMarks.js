@@ -19,6 +19,10 @@
 // Total, Products, Discount, the EMPTIES rows and totals, Containers against the EMPTIES
 // total) are still worked out but raise a mark only when the printed Total is there and
 // does not add up. Everything else a photo reads is kept, and never questioned.
+//
+// Each page is also read by the server's second reader; a yardstick value the two read
+// differently, that the paper's own sums could not settle, is one "check" mark with the
+// value or two values to tap (paper.differ, from secondRead.js; chooseValue below).
 
 import { computeSivTotals, paperNumberKey, toCentavos } from '../../../utils/sivTotals.js';
 import { formatPeso } from '../../../utils/money.js';
@@ -84,6 +88,20 @@ export function fieldValue(paper, fieldId) {
   return paper.form[fieldId] ?? '';
 }
 
+const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
+/**
+ * A value tapped on a "check it on the paper" mark: it goes into its box, and the mark
+ * is settled even when it is the value already there.
+ */
+export function chooseValue(paper, fieldId, value) {
+  const [scope, key, f] = fieldId.split(':');
+  const form = scope === 'line'
+    ? { ...paper.form, lines: paper.form.lines.map((l) => (l._key === key ? { ...l, [f]: value } : l)) }
+    : { ...paper.form, [fieldId]: value };
+  return { ...paper, form, decided: { ...(paper.decided || {}), [fieldId]: value } };
+}
+
 const isRequired = (paper, fieldId) => {
   const [scope, , f] = fieldId.split(':');
   if (scope === 'line') return REQUIRED_SIV_LINE.has(f);
@@ -117,6 +135,20 @@ export function sivMarks(rawPaper, ctx = {}) {
       text: `Could not be read: ${fieldName(paper, fieldId)}. Type it from the paper.`,
       accept: required ? null : 'Leave it blank',
       fixed: !blank(v),
+    });
+  }
+
+  // Read two ways by the two readers (secondRead.js), or by one of them only, and the
+  // paper's sums could not say which: the value, or the two values, to tap. Typing
+  // another value settles it too.
+  for (const [fieldId, d] of Object.entries(paper.differ || {})) {
+    if (!fieldExists(paper, fieldId)) continue;
+    const v = String(fieldValue(paper, fieldId) ?? '');
+    marks.push({
+      id: `differ:${fieldId}`, type: 'differ', level: 'check', fields: [fieldId],
+      text: `${capital(fieldName(paper, fieldId))}: check it on the paper.`,
+      choices: d.choices,
+      fixed: Boolean(paper.decided?.[fieldId]) || v !== String(d.filled ?? ''),
     });
   }
 
