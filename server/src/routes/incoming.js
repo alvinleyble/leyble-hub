@@ -111,8 +111,9 @@ function sivLineRow(it, index) {
   if (bo + cancelled > cases) {
     throw badRequest(`Line ${n}: BO plus Cancelled cannot be more than the ${cases} cases delivered`);
   }
+  // A Cancelled case needs no reason: money and stock take it off exactly like a BO
+  // case. A reason an older app still sends is kept as it always was.
   const reason = blankToNull(it.cancel_reason);
-  if (cancelled > 0 && !reason) throw badRequest(`Line ${n}: give a reason for the Cancelled cases`);
   if (reason && !CANCEL_REASONS.has(reason)) throw badRequest(`Line ${n}: unknown Cancelled reason`);
   // Typed "10" or "-10" (the paper prints it negative); stored as the positive amount.
   const unitPrice = money(it.unit_price ?? it.unit_cost, `Line ${n}: unit price`, { required: true });

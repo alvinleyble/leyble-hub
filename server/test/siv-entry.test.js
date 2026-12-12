@@ -269,13 +269,20 @@ describe('SIV entry — POST/PATCH/DELETE /incoming', () => {
     assert.equal(await stock(productIds[1]), before + 2);
   });
 
-  it('BO and Cancelled cases stay out of stock; Cancelled needs a reason', async () => {
+  it('BO and Cancelled cases stay out of stock; a Cancelled case needs no reason', async () => {
     const before = await stock(productIds[1]);
+    // The app no longer asks why: a Cancelled case is taken off exactly like a BO case.
     const noReason = await post(siv({
       items: [{ product_id: productIds[1], cases: 10, unit_price: '50', cancelled_cases: 1 }],
     }));
-    assert.equal(noReason.status, 400);
-    assert.match(noReason.body.error, /reason/);
+    assert.equal(noReason.status, 201, JSON.stringify(noReason.body));
+    assert.equal(Number(noReason.body.items[0].quantity_received), 9);
+    assert.equal(noReason.body.items[0].cancel_reason, null);
+    assert.equal(await stock(productIds[1]), before + 9);
+    const unknown = await post(siv({
+      items: [{ product_id: productIds[1], cases: 10, unit_price: '50', cancelled_cases: 1, cancel_reason: 'nonsense' }],
+    }));
+    assert.equal(unknown.status, 400, 'a reason an older app sends must still be one it knows');
 
     const tooMany = await post(siv({
       items: [{ product_id: productIds[1], cases: 3, unit_price: '50', bo_cases: 2, cancelled_cases: 2, cancel_reason: 'sotex' }],
@@ -292,13 +299,13 @@ describe('SIV entry — POST/PATCH/DELETE /incoming', () => {
     }));
     assert.equal(status, 201, JSON.stringify(d));
     assert.equal(Number(d.items[0].quantity_received), 5);
-    assert.equal(d.items[0].cancel_reason, 'sotex');
-    assert.equal(await stock(productIds[1]), before + 5);
+    assert.equal(d.items[0].cancel_reason, 'sotex', 'an older app\'s reason is still kept');
+    assert.equal(await stock(productIds[1]), before + 14);
 
     // All of it held back: nothing goes in, and that is still a valid line.
     const allBo = await post(siv({ items: [{ product_id: productIds[1], cases: 4, unit_price: '50', bo_cases: 4 }] }));
     assert.equal(allBo.status, 201);
-    assert.equal(await stock(productIds[1]), before + 5);
+    assert.equal(await stock(productIds[1]), before + 14);
   });
 
   it('a correction moves stock by the difference and is kept in history; void takes it back', async () => {
@@ -419,6 +426,24 @@ describe('SIV entry — POST/PATCH/DELETE /incoming', () => {
     assert.equal(Number(d.containers_amount), 1500);
     assert.equal(await stock(productIds[0]), before[0] + 1);
     assert.equal(await stock(productIds[1]), before[1]);
+  });
+
+  it("an older build's full SIV body is still accepted: supplier, notes, Ord.No, date, Empties block, a cancel reason", async () => {
+    const before = await stock(productIds[1]);
+    const { status, body: d } = await post(siv({
+      supplier_name: 'Coca-Cola', notes: 'TEST older build note', order_no: 'ORD-OLD-1', invoice_date: '2026-12-07',
+      items: [{ product_id: productIds[1], article_no: articleNo(), description: 'Test drink 8oz x24',
+                cases: 6, unit_price: '100.00', bo_cases: 1, cancelled_cases: 1, cancel_reason: 'wrong_item' }],
+      empties: [{ code: 'E8', description: 'Test shell 8oz', delivered: 6, returned: 0, net: 6, deposit_per_case: '50.00', amount: '300.00' }],
+      containers_amount: '300.00', printed_total: '900.00',
+    }));
+    assert.equal(status, 201, JSON.stringify(d));
+    assert.equal(d.notes, 'TEST older build note');
+    assert.equal(d.order_no, 'ORD-OLD-1');
+    assert.equal(d.supplier_name, 'Coca-Cola');
+    assert.equal(d.empties.length, 1);
+    assert.equal(d.items[0].cancel_reason, 'wrong_item');
+    assert.equal(await stock(productIds[1]), before + 4);
   });
 
   it('a pre-SIV body (an un-updated tablet) still works exactly as before', async () => {
