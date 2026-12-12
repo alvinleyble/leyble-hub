@@ -129,7 +129,9 @@ async function run() {
     await tablet.waitUntil(async () => tablet.execute((l) => {
       const rows = [...document.querySelectorAll('[data-testid="truckload-row"]')]
         .filter((r) => r.textContent.includes(l) && r.getBoundingClientRect().height > 0);
-      return rows.length === 1 && rows[0].textContent.includes('2 SIVs');
+      // A card says "2 SIVs"; at tablet width the row is a table row with a SIVs column.
+      const sivs = rows[0]?.tagName === 'TR' ? rows[0].cells[2]?.textContent.trim() === '2' : rows[0]?.textContent.includes('2 SIVs');
+      return rows.length === 1 && sivs;
     }, loadNo), { timeout: 60000, interval: 2000, timeoutMsg: 'the tablet list never showed the one joined truckload' });
     await tablet.execute((l) => [...document.querySelectorAll('[data-testid="truckload-row"]')]
       .find((r) => r.textContent.includes(l) && r.getBoundingClientRect().height > 0).click(), loadNo);
