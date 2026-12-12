@@ -16,7 +16,7 @@ import { loadEmptySizes } from '../src/offline/emptySizes.js';
 import { filterSivRows, mergeSivRows } from '../src/offline/sivList.js';
 import { logDeliveryLocalFirst, queuedDeliveriesFromOutbox } from '../src/offline/deliveries.js';
 import {
-  sivToFormState, formToPayload, validateSivForm, formAmount, emptyReturnedRow, deliveryToSiv,
+  sivToFormState, formToPayload, validateSivForm, formAmount, emptyReturnedRow, emptyFullRow, deliveryToSiv,
 } from '../src/pages/incoming/sivForm.js';
 
 const DeliveryFormModal = (await import('../src/pages/incoming/DeliveryFormModal.jsx')).default;
@@ -114,6 +114,20 @@ async function addEmpties(r, { name, deposit, cases, known = false }) {
   return row;
 }
 
+// Adds one Full row under Returns: an item of this SIV, its cases, BO unless Cancelled.
+async function addFull(r, { item, cases, cancelled = false }) {
+  r.click($(r.container, 'returns-full-add'));
+  await settle();
+  const row = $$(r.container, 'returns-full-row').at(-1);
+  const select = $(row, 'returns-full-item');
+  input(select, [...select.options].find((o) => o.textContent.includes(item)).value);
+  await settle();
+  input($(row, 'returns-full-cases'), String(cases));
+  if (cancelled) r.click($(row, 'returns-full-cancelled'));
+  await settle();
+  return row;
+}
+
 // ── Form state ────────────────────────────────────────────────────────────────
 
 test('what went back rides the form state and the payload; blank rows are dropped', () => {
@@ -146,7 +160,7 @@ test('the amount follows the form: nothing back, then empties, then a BO', () =>
   form.returned_empties = [emptyReturnedRow({ size_name: 'Test Kasalo', cases: '30', deposit_per_case: '150.00' })];
   a = formAmount(form);
   assert.equal(a.amount, 2225357 - 450000);
-  form.lines[0].bo_cases = '1';
+  form.full_rows = [emptyFullRow({ line_key: form.lines[0]._key, cases: '1' })];
   a = formAmount(form);
   assert.equal(a.amount, 2225357 - 450000 - (29000 - 259) - 15000);
 });
@@ -169,10 +183,9 @@ test('on the SIV form: a new size is asked once, the amount and its parts follow
   assert.match($(amount(), 'amount-result').textContent, /₱17,753\.57/, 'empties back come off at once');
   assert.ok($$(amount(), 'amount-part').some((p) => /Empties back: Test Kasalo 30 cases × ₱150\.00/.test(p.textContent)));
 
-  // A BO typed on the item shows as the Full part and comes off with its container.
-  input($$(r.container, 'siv-bo')[0], '1');
-  await settle();
-  assert.match($(r.container, 'returns-full-item').textContent, /BO 1/);
+  // A BO typed under Returns comes off with its container.
+  assert.equal($(r.container, 'siv-bo'), null, 'no BO box on the item');
+  await addFull(r, { item: '900001', cases: 1 });
   assert.match($(r.container, 'returns-deposit-known').textContent, /₱150\.00 a case/);
   assert.match($(amount(), 'amount-result').textContent, /₱17,316\.16/);
 
@@ -210,8 +223,8 @@ test('a size used once is offered on the next SIV without asking — remembered 
 test('a deposit the EMPTIES block cannot tell is asked for; a missing printed Total is said', async () => {
   const r = mountForm({ prefill: { ...PAPER, empties: [], printed_total: '' } });
   await settle();
-  input($$(r.container, 'siv-bo')[0], '1');
-  await settle();
+  assert.equal($(r.container, 'returns-deposit-input'), null, 'nothing asked while nothing went back full');
+  await addFull(r, { item: '900001', cases: 1 });
   const amount = $(r.container, 'siv-form-amount');
   assert.equal($(amount, 'amount-result').textContent, '—');
   const missing = $$(amount, 'amount-missing-item').map((m) => m.dataset.missing);
@@ -258,6 +271,32 @@ test('Correct SIV: what went back is shown, changed, the deposit of a size corre
   await settle(60);
   assert.equal(patched[0].path, '/incoming/31');
   assert.deepEqual(patched[0].body.returned_empties, [{ size_name: 'Test Kasalo', cases: 25, deposit_per_case: '140.00', size_source: 'changed' }]);
+  r.unmount();
+});
+
+test('Correct SIV: an entry stored with BO and Cancelled cases shows them as their own rows, and sends them back unchanged', async () => {
+  const patched = [];
+  api.patch = async (path, body) => { patched.push({ path, body }); return {}; };
+  const delivery = {
+    id: 32, supplier_name: 'Coca-Cola', ...PAPER, received_at: '2026-12-28',
+    items: PAPER.lines.map((l, i) => ({
+      ...l, unit_cost: l.unit_price, product_id: i + 1,
+      bo_cases: i === 0 ? 1 : 0, cancelled_cases: i === 0 ? 2 : 0, cancel_reason: i === 0 ? 'other' : null,
+    })),
+    returned_empties: [],
+  };
+  const r = mountForm({ delivery });
+  await settle();
+  const rows = $$(r.container, 'returns-full-row');
+  assert.equal(rows.length, 2, 'one BO row and one Cancelled row');
+  const kind = (row) => ($(row, 'returns-full-bo').getAttribute('aria-checked') === 'true' ? 'BO' : 'Cancelled');
+  assert.deepEqual(rows.map((row) => [kind(row), $(row, 'returns-full-cases').value]), [['BO', '1'], ['Cancelled', '2']]);
+  assert.match($(rows[0], 'returns-full-item').selectedOptions[0].textContent, /900001/);
+  assert.equal($(r.container, 'siv-cancel-reason'), null, 'no reason is asked');
+  r.click($(r.container, 'siv-confirm'));
+  await settle(60);
+  const item = patched[0].body.items[0];
+  assert.deepEqual([item.bo_cases, item.cancelled_cases, item.cancel_reason], [1, 2, 'other'], 'the stored reason is kept');
   r.unmount();
 });
 

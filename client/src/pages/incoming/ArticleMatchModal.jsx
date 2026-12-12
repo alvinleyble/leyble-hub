@@ -31,9 +31,6 @@ export default function ArticleMatchModal({ questions, products, onAnswer, onClo
           <h2 id="match-title" className="text-xl font-bold text-slate-900">
             {title || (questions.length === 1 ? 'Which of our products is this?' : 'Which of our products are these?')}
           </h2>
-          <p className="text-base text-slate-600 mt-1">
-            Asked once. Every device remembers the answer for the next SIV.
-          </p>
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
@@ -63,11 +60,6 @@ export default function ArticleMatchModal({ questions, products, onAnswer, onClo
                     )}
                   />
                 </FormField>
-                {chosen && (
-                  <p className="text-sm text-slate-600 mt-2">
-                    Stock is counted in {chosen.unit || 'case'} — each case on the SIV adds 1.
-                  </p>
-                )}
               </div>
             );
           })}

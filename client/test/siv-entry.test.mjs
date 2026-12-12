@@ -104,7 +104,7 @@ test('BO and Cancelled stay out of stock; a free-goods line is valid', () => {
   assert.equal(payload.containers_amount, '0.00', 'Containers defaults to 0.00');
 });
 
-test('validation: whole cases, BO + Cancelled within the cases, a reason for Cancelled', () => {
+test('validation: whole cases, BO + Cancelled within the cases, no reason asked for Cancelled', () => {
   const form = sivToFormState({
     delivery_no: '1',
     lines: [
@@ -115,11 +115,17 @@ test('validation: whole cases, BO + Cancelled within the cases, a reason for Can
     ],
   });
   const e = validateSivForm(form);
-  const errs = form.lines.map((l) => e.lineErrors[l._key]);
+  const errs = form.lines.map((l) => e.lineErrors?.[l._key]);
   assert.match(errs[0].cases, /Whole cases/);
-  assert.match(errs[1].bo_cases, /cannot be more than the 3 cases/);
-  assert.match(errs[2].cancel_reason, /why/i);
+  // B's BO and Cancelled rows together are more than it delivered: each of its rows says so.
+  const bRows = form.full_rows.filter((r) => r.line_key === form.lines[1]._key);
+  assert.equal(bRows.length, 2);
+  for (const r of bRows) assert.match(e.fullErrors[r._key].cases, /More than the 3 cases delivered/);
+  // C: a Cancelled case with no reason is fine.
+  assert.equal(errs[2], undefined);
+  assert.ok(form.full_rows.every((r) => r.line_key !== form.lines[2]._key || !e.fullErrors[r._key]));
   assert.match(errs[3].unit_price, /0\.00 for free goods/);
+  assert.equal(formToPayload(form).items[2].cancel_reason, null);
 });
 
 test('the Delivery No is required and checked against SIVs already entered, ignoring leading zeros', () => {
@@ -299,7 +305,7 @@ test('confirming an SIV with a new article asks which product it is, then saves 
   let saved_ = false;
   const r = mountForm({ prefill: PAPER, onSaved: () => { saved_ = true; } });
   await settle();
-  assert.match(r.text(), /New article — you will be asked/);
+  assert.match(r.text(), /New article/);
 
   r.click(r.container.querySelector('[data-testid="siv-confirm"]'));
   await settle();

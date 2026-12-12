@@ -19,10 +19,17 @@
 //   }
 //
 // What went back on the truck (migration 055) is typed by the person, never read from
-// a photo: BO and Cancelled per item (the Full part), the empties that went back as
-// rows of a size and a number of cases (`returned_empties`), and — only where the
-// EMPTIES block cannot tell it — the container deposit per case of an item's BO
+// a photo, all in one place, the Returns section: the Full part as rows of an item of
+// this SIV, a number of cases and BO or Cancelled (`full_rows`, stored per item as
+// `bo_cases` / `cancelled_cases`), the empties that went back as rows of a size and a
+// number of cases (`returned_empties`), and — only where the EMPTIES block cannot tell
+// it — the container deposit per case of an item's full cases
 // (`return_deposit_per_case`).
+//
+// Kept in the form and sent as before, but no longer shown or typed: Ord.No, the date on
+// the paper, Supplier (always Coca-Cola), Notes, an item's printed description (shown as
+// plain text), a Cancelled reason, and the printed EMPTIES block. A photo still reads
+// them, and correcting an SIV sends back what it was entered with.
 //
 // Every field is optional. Money may be a number or text ("1,234.50", "-10.00"). A line
 // with no product_id is matched to our product from its article number (articleMatches.js),
@@ -53,6 +60,11 @@ export const CANCEL_REASONS = [
 export const cancelReasonLabel = (v) => CANCEL_REASONS.find((r) => r.value === v)?.label ?? v ?? '';
 
 const localToday = () => new Date().toLocaleDateString('en-CA');
+
+const wholeOrZero = (v) => {
+  const n = Number(String(v ?? '').trim() || 0);
+  return Number.isInteger(n) && n >= 0 ? n : NaN;
+};
 
 let keySeq = 0;
 const nextKey = () => `k${Date.now().toString(36)}${(keySeq++).toString(36)}`;
@@ -112,6 +124,55 @@ export function emptyReturnedRow(over = {}) {
   };
 }
 
+/** One Full row of the Returns section: an item of this SIV, its cases, BO or Cancelled. */
+export function emptyFullRow(over = {}) {
+  return { _key: nextKey(), line_key: '', cases: '', kind: 'bo', ...over };
+}
+
+/** The Full rows for lines as stored: a BO row and a Cancelled row per item that has them. */
+export function fullRowsFromLines(lines = []) {
+  const rows = [];
+  for (const l of lines) {
+    const bo = wholeOrZero(l.bo_cases) || 0;
+    const cancelled = wholeOrZero(l.cancelled_cases) || 0;
+    if (bo > 0) rows.push(emptyFullRow({ line_key: l._key, cases: String(bo), kind: 'bo' }));
+    if (cancelled > 0) rows.push(emptyFullRow({ line_key: l._key, cases: String(cancelled), kind: 'cancelled' }));
+  }
+  return rows;
+}
+
+const rowCases = (r) => {
+  const n = Number(String(r.cases ?? '').trim());
+  return Number.isInteger(n) && n > 0 ? n : 0;
+};
+
+/**
+ * The form with its Full rows (derived from the items when a saved session or an older
+ * form has none) and each item's BO and Cancelled worked out from them. Everything that
+ * reads `bo_cases` / `cancelled_cases` goes through this.
+ */
+export function withFullRows(form) {
+  if (!form) return form;
+  const rows = Array.isArray(form.full_rows) ? form.full_rows : fullRowsFromLines(form.lines || []);
+  const lines = (form.lines || []).map((l) => {
+    const mine = rows.filter((r) => r.line_key === l._key);
+    const bo = mine.filter((r) => r.kind !== 'cancelled').reduce((n, r) => n + rowCases(r), 0);
+    const cancelled = mine.filter((r) => r.kind === 'cancelled').reduce((n, r) => n + rowCases(r), 0);
+    return { ...l, bo_cases: String(bo), cancelled_cases: String(cancelled) };
+  });
+  return { ...form, full_rows: rows, lines };
+}
+
+/** Take an item off the form, with its Full rows. */
+export function removeLine(form, key) {
+  const lines = form.lines.filter((l) => l._key !== key);
+  return withFullRows({
+    ...form,
+    lines: lines.length ? lines : [emptyLine()],
+    full_rows: (withFullRows(form).full_rows || []).filter((r) => r.line_key !== key),
+  });
+}
+
 export function emptyEmptiesLine(over = {}) {
   return {
     _key: nextKey(),
@@ -140,6 +201,7 @@ export function sivToFormState(siv = {}) {
     return_deposit_per_case: moneyText(l.return_deposit_per_case),
     _legacyQuantity:   l._legacyQuantity,
   }));
+  const finalLines = lines.length ? lines : [emptyLine()];
   return {
     supplier_name:      text(siv.supplier_name) || DEFAULT_SUPPLIER,
     delivery_no:        text(siv.delivery_no),
@@ -151,7 +213,8 @@ export function sivToFormState(siv = {}) {
     printed_total:      moneyText(siv.printed_total),
     containers_amount:  moneyText(siv.containers_amount),
     notes:              text(siv.notes),
-    lines:              lines.length ? lines : [emptyLine()],
+    lines:              finalLines,
+    full_rows:          fullRowsFromLines(finalLines),
     empties:            (siv.empties || []).map((e) => emptyEmptiesLine({
       code: text(e.code), description: text(e.description),
       delivered: text(e.delivered), returned: text(e.returned), net: text(e.net),
@@ -201,11 +264,6 @@ export function hasHalfCases(d) {
   return (d?.items || []).some((it) => it.cases == null && !Number.isInteger(Number(it.quantity_received)));
 }
 
-const wholeOrZero = (v) => {
-  const n = Number(String(v ?? '').trim() || 0);
-  return Number.isInteger(n) && n >= 0 ? n : NaN;
-};
-
 /** Cases that go into stock for one line: cases − BO − Cancelled (never below 0). */
 export function stockedCases(line) {
   const cases = Number(line.cases);
@@ -251,7 +309,8 @@ export function formTotals(form) {
  * the due date — worked out as it is typed (utils/sivReturns.js). `truckDay` is the day
  * the truck came ('YYYY-MM-DD'); the form's own field when not given.
  */
-export function formAmount(form, truckDay = form.received_at) {
+export function formAmount(rawForm, truckDay = rawForm.received_at) {
+  const form = withFullRows(rawForm);
   const lines = filledLines(form);
   const result = computeAmountToPay({
     printed_total: form.printed_total,
@@ -279,9 +338,9 @@ export function formAmount(form, truckDay = form.received_at) {
  * @param {(key:string)=>object|null} [opts.findDuplicate]  the live SIV already holding a
  *                  Delivery No (by paperNumberKey), as far as this device knows
  */
-export function validateSivForm(form, { deliveryNoRequired = true, findDuplicate } = {}) {
+export function validateSivForm(rawForm, { deliveryNoRequired = true, findDuplicate } = {}) {
+  const form = withFullRows(rawForm);
   const e = {};
-  if (!form.supplier_name.trim()) e.supplier_name = 'Supplier is required.';
   if (deliveryNoRequired && !form.delivery_no.trim()) e.delivery_no = 'Delivery No is required.';
   if (form.delivery_no.trim() && findDuplicate) {
     const dup = findDuplicate(paperNumberKey(form.delivery_no));
@@ -310,14 +369,6 @@ export function validateSivForm(form, { deliveryNoRequired = true, findDuplicate
     if (!String(l.unit_price).trim()) le.unit_price = 'Unit price is required (0.00 for free goods).';
     else if (badMoney(l.unit_price) || (toCentavos(l.unit_price) ?? 0) < 0) le.unit_price = 'Type a price, e.g. 250.00.';
     if (badMoney(l.discount_per_case)) le.discount_per_case = 'Type the discount, e.g. 10.00.';
-    const bo = wholeOrZero(l.bo_cases);
-    const cancelled = wholeOrZero(l.cancelled_cases);
-    if (Number.isNaN(bo)) le.bo_cases = 'Whole cases.';
-    if (Number.isNaN(cancelled)) le.cancelled_cases = 'Whole cases.';
-    if (!le.cases && !Number.isNaN(bo) && !Number.isNaN(cancelled) && bo + cancelled > cases) {
-      le.bo_cases = `BO plus Cancelled cannot be more than the ${cases} cases delivered.`;
-    }
-    if (cancelled > 0 && !l.cancel_reason) le.cancel_reason = 'Choose why these were cancelled.';
     if (Object.keys(le).length) lineErrors[l._key] = le;
   });
   if (Object.keys(lineErrors).length) e.lineErrors = lineErrors;
@@ -326,12 +377,37 @@ export function validateSivForm(form, { deliveryNoRequired = true, findDuplicate
 }
 
 /**
- * Errors in what went back: each empties row needs a size, whole cases and a deposit;
- * a deposit typed for an item's BO must be an amount. `lineErrors` (by line key) is
- * added to in place, so the item shows its own error.
+ * Errors in what went back: each Full row needs an item and whole cases, and an item's
+ * Full rows together cannot be more than it delivered; each empties row needs a size,
+ * whole cases and a deposit; a deposit typed for an item's full cases must be an amount.
+ * `lineErrors` (by line key) is added to in place, so the item shows its own error.
  */
-export function validateReturned(form, lineErrors = {}) {
+export function validateReturned(rawForm, lineErrors = {}) {
+  const form = withFullRows(rawForm);
   const out = {};
+  const fullErrors = {};
+  const lines = filledLines(form);
+  const lineByKey = new Map(lines.map((l) => [l._key, l]));
+  const isBlankFull = (r) => !r.line_key && !String(r.cases ?? '').trim();
+  for (const r of form.full_rows || []) {
+    if (isBlankFull(r)) continue;
+    const fe = {};
+    if (!r.line_key || !lineByKey.has(r.line_key)) fe.line_key = 'Choose the item.';
+    const n = Number(r.cases);
+    if (!String(r.cases ?? '').trim()) fe.cases = 'Type the cases.';
+    else if (!Number.isInteger(n) || n <= 0) fe.cases = 'Whole cases, more than 0.';
+    if (Object.keys(fe).length) fullErrors[r._key] = fe;
+  }
+  for (const l of lines) {
+    const cases = Number(l.cases);
+    if (!Number.isInteger(cases) || cases <= 0) continue;
+    if (fullBack(l) > cases) {
+      for (const r of form.full_rows.filter((x) => x.line_key === l._key)) {
+        fullErrors[r._key] = { ...(fullErrors[r._key] || {}), cases: `More than the ${cases} cases delivered.` };
+      }
+    }
+  }
+  if (Object.keys(fullErrors).length) out.fullErrors = fullErrors;
   const rowErrors = {};
   for (const r of filledReturned(form)) {
     const re = {};
@@ -368,10 +444,11 @@ const blank = (v) => (String(v ?? '').trim() === '' ? null : String(v).trim());
 const intOrNull = (v) => (blank(v) === null ? null : Number(v));
 
 /** Form state → POST/PATCH /incoming body. Money stays text so it is never a float. */
-export function formToPayload(form) {
+export function formToPayload(rawForm) {
+  const form = withFullRows(rawForm);
   const deliveryNo = blank(form.delivery_no);
   return {
-    supplier_name:      form.supplier_name.trim(),
+    supplier_name:      String(form.supplier_name ?? '').trim() || DEFAULT_SUPPLIER,
     // Left out when blank: only an entry from before SIV entry is corrected without
     // one, and leaving it out keeps it as it was.
     ...(deliveryNo ? { delivery_no: deliveryNo } : {}),
@@ -392,6 +469,7 @@ export function formToPayload(form) {
       discount_per_case: blank(l.discount_per_case),
       bo_cases:          Number(blank(l.bo_cases) ?? 0),
       cancelled_cases:   Number(blank(l.cancelled_cases) ?? 0),
+      // No longer asked. An entry stored with a reason keeps it while it has Cancelled cases.
       cancel_reason:     Number(blank(l.cancelled_cases) ?? 0) > 0 ? (l.cancel_reason || null) : null,
       match_source:      l.match_source || null,
       notes:             blank(l.notes),
