@@ -217,6 +217,9 @@ async function run() {
     assert(JSON.stringify(refusals) === JSON.stringify(['not-paper']), `the page that is no paper was refused, and nothing for its size (${refusals.join(', ')})`);
     assert(await driver.execute(() => document.querySelectorAll('[data-testid="review-siv"]').length) === 2,
       'SIV B photographed twice is counted once: still two SIVs to review');
+    const repeats = await driver.$('[data-testid="photofill-repeats"]');
+    assert(await repeats.isDisplayed() && /was photographed twice\. It is counted once\./.test(await repeats.getText()),
+      `the person is told SIV B was photographed twice: "${(await repeats.getText()).trim()}"`);
     await driver.execute(() => document.querySelector('[data-testid="photofill-page"][data-state="refused"]')?.scrollIntoView({ block: 'center' }));
     await driver.saveScreenshot(`${shots}/photofill-refused.png`);
 
@@ -293,13 +296,14 @@ async function run() {
     // Reopen the truckload: its photos are on this device and open full screen.
     await clickTestId(driver, 'photofill-done');
     await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-screen"]')).isExisting()), { timeout: 10000 });
-    const opened = await driver.execute((ship) => {
-      const row = [...document.querySelectorAll('[data-testid="truckload-row"]')].find((r) => r.offsetParent && r.textContent.includes(ship));
+    // A line of the sheet opens its SIV's truckload.
+    const opened = await driver.execute((nos) => {
+      const row = [...document.querySelectorAll('[data-testid="siv-list-row"]')].find((r) => r.offsetParent && nos.includes(r.dataset.deliveryNo));
       if (!row) return false;
       row.click();
       return true;
-    }, made.shipment_no);
-    assert(opened, 'the truckload is on the Incoming list');
+    }, made.delivery_nos);
+    assert(opened, 'its SIVs are on the Incoming sheet');
     await waitForTestId(driver, 'truckload-photos');
     const thumbs = await driver.$$('[data-testid="truckload-photo-strip"] [data-testid="paper-photo-thumb"]');
     assert(thumbs.length === 4, `the truckload shows the 4 photos its papers were read from, the set-aside load manifest's included (${thumbs.length})`);
@@ -332,12 +336,12 @@ async function run() {
     assert(pages[0].state === 'read', `the SIV was read (${pages[0].caption})`);
     await answerDayIfAsked(driver);
     await confirmAndDone(driver);
-    const openedSecond = await driver.waitUntil(async () => driver.execute((ship) => {
-      const row = [...document.querySelectorAll('[data-testid="truckload-row"]')].find((r) => r.offsetParent && r.textContent.includes(ship));
+    const openedSecond = await driver.waitUntil(async () => driver.execute((no) => {
+      const row = [...document.querySelectorAll('[data-testid="siv-list-row"]')].find((r) => r.offsetParent && r.dataset.deliveryNo === no);
       if (!row) return false;
       row.click();
       return true;
-    }, made2.shipment_no), { timeout: 60000, interval: 2000, timeoutMsg: 'the second truckload is not on the Incoming list' });
+    }, sivB2), { timeout: 60000, interval: 2000, timeoutMsg: 'the second truck\'s SIV is not on the Incoming sheet' });
     assert(openedSecond, `SIV ${sivB2} started the truckload of Load No ${made2.shipment_no}`);
     await waitForTestId(driver, 'truckload-panel');
     await driver.waitUntil(async () => (await panelText(driver)).includes(sivB2), { timeout: 30000, interval: 1000, timeoutMsg: `the truckload does not show SIV ${sivB2}` });
