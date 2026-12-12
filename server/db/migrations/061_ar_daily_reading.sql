@@ -10,9 +10,10 @@
 --   ar_daily_login     the one saved AR login, ENCRYPTED (AES-256-GCM, the key derived
 --                      from the server setting AR_LOGIN_SECRET, which is never stored
 --                      here). `sealed` is NULL once the login is forgotten (the AR
---                      refused it). `generation` changes on every save, so a reading
---                      that started under an older login never stops or forgets a newer
---                      one.
+--                      refused it, or it can no longer be read). `generation` changes on
+--                      every save, and a login saved after a removal starts above every
+--                      generation an attempt carries, so a reading that started under an
+--                      older login never stops or forgets a newer one.
 --   ar_daily_attempts  one row per attempt: its Manila day, what started it, the result,
 --                      the step it stopped at, and only what lets a changed page be fixed
 --                      without the login (HTTP status, the path without its query, the
@@ -42,8 +43,8 @@ ALTER TABLE ar_daily_login ADD CONSTRAINT ar_daily_login_one_row CHECK (id = 1);
 -- refused: the AR refused the login, which was forgotten. unclear: after the login was
 -- posted the AR answered with something that cannot be told from a refusal. no_answer:
 -- after the login was posted the AR did not answer. unreadable: the login can no longer
--- be read here (AR_LOGIN_SECRET changed). Each stops the job until the login is typed
--- again.
+-- be read here (AR_LOGIN_SECRET changed), and was forgotten. Each stops the job until
+-- the login is typed again.
 ALTER TABLE ar_daily_login DROP CONSTRAINT IF EXISTS ar_daily_login_stop_reason;
 ALTER TABLE ar_daily_login ADD CONSTRAINT ar_daily_login_stop_reason
   CHECK (stop_reason IS NULL OR stop_reason IN ('refused', 'unclear', 'no_answer', 'unreadable'));

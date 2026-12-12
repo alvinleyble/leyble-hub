@@ -67,7 +67,7 @@ async function withCustomerNames(list) {
 // details (StatusLight passes it: a red light opens this list, not the popup).
 export default function NeedsAttentionModal({ onClose, onShowSyncDetails }) {
   const { addToast } = useToast();
-  // The AR daily reading's latest failed day, when there is one (Show everything on).
+  // The AR daily reading's latest failed day, or its stop (Show everything on).
   const arFailure = useArDailyFailure();
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -191,7 +191,8 @@ export default function NeedsAttentionModal({ onClose, onShowSyncDetails }) {
           {arFailure && (
             <div
               data-testid="attention-ar-daily"
-              data-kind={arFailure.kind}
+              data-kind={arFailure.kind || undefined}
+              data-stopped={arFailure.stopped || undefined}
               className="rounded-xl border border-amber-500/30 bg-v2-bg p-4"
             >
               <p className="text-sm font-bold uppercase tracking-wider text-v2-muted">AR daily reading</p>

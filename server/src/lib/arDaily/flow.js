@@ -11,8 +11,9 @@
 //                 read that too, as the phone does once a visit
 //   sign-out      after every sign-in that worked, also when a later step failed
 //
-// It posts only the sign-in form and, if the site signs out through a form, that form —
-// never anything in the statement's part of the site. It never presses the statement's
+// The sign-in form is the only form it ever submits. Sign-out follows a plain "Log out"
+// link with a GET; a page with no such link (a sign-out that is only a form) is left
+// alone, and the session ends by dropping its cookies. It never presses the statement's
 // ">>": a statement on more than one page is read as the phone reads it (the reader notes
 // the control and the parse refuses it).
 //
@@ -41,7 +42,6 @@ const USER = Symbol('user');
 const PASSWORD = Symbol('password');
 
 const LOGOUT_TEXT = /^(log\s*-?\s*out|sign\s*-?\s*out)$/i;
-const POSTBACK = /^javascript:\s*__doPostBack\(\s*'([^']*)'\s*,\s*'([^']*)'\s*\)\s*;?\s*$/i;
 const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
 const withoutQuery = (url) => { const u = new URL(url); u.search = ''; u.hash = ''; return u.href; };
 
@@ -154,36 +154,23 @@ function entryHref(page) {
 }
 
 /**
- * How the page signs out: a link to an address on the AR → { get }, or an ASP.NET
- * postback → { post, fields }; null when it shows no sign-out.
+ * The page's sign-out: a plain link on the AR whose text is a sign-out → its address;
+ * null when it shows none. A script link (a form's postback, href="javascript:…") is
+ * not a plain link and is never followed.
  */
 function signOutOf(site, page) {
   if (!page) return null;
   const dom = pageFor(page.html, page.url);
   try {
-    const doc = dom.window.document;
-    for (const a of doc.querySelectorAll('a[href]')) {
+    for (const a of dom.window.document.querySelectorAll('a[href]')) {
       const label = norm(a.textContent) || norm([...a.querySelectorAll('img')].map((i) => i.getAttribute('alt')).join(' '));
       if (!LOGOUT_TEXT.test(label)) continue;
       const raw = a.getAttribute('href') || '';
-      const pb = POSTBACK.exec(raw);
-      if (pb) {
-        const form = doc.querySelector('form');
-        if (!form) return null;
-        const action = new URL(form.getAttribute('action') || page.url, page.url).href;
-        const fields = [];
-        for (const el of form.querySelectorAll('input[type=hidden]')) {
-          const n = el.getAttribute('name');
-          if (n && n !== '__EVENTTARGET' && n !== '__EVENTARGUMENT') fields.push([n, el.value]);
-        }
-        fields.push(['__EVENTTARGET', pb[1]], ['__EVENTARGUMENT', pb[2]]);
-        return { post: action, fields, from: page.url };
-      }
       // A link to this same page (href="#") signs nothing out.
       if (/^\s*(javascript:|#)/i.test(raw) || !raw.trim()) continue;
       const href = new URL(raw, page.url).href;
       if (withoutQuery(href) === withoutQuery(page.url)) continue;
-      if (site.isAllowed(href)) return { get: href };
+      if (site.isAllowed(href)) return href;
     }
     return null;
   } finally {
@@ -193,13 +180,10 @@ function signOutOf(site, page) {
 
 async function signOut(site, http, pages) {
   for (const page of pages) {
-    const how = signOutOf(site, page);
-    if (!how) continue;
+    const href = signOutOf(site, page);
+    if (!href) continue;
     try {
-      let after;
-      if (how.get) after = await http.get(how.get);
-      else if (site.isStatementPart(how.post) || !site.isAllowed(how.post)) continue;
-      else after = await http.postSignOut(how.post, how.fields, withoutQuery(how.from));
+      const after = await http.get(href);
       return after.status < 400 && !isSignedIn(site.kindOf(after.url));
     } catch {
       return false;
@@ -262,7 +246,14 @@ async function readTheAr({ site, http, login }) {
 
     step = 'sign-in';
     posted = true;
-    const answer = await http.postSignIn(form.action, form.body(login), withoutQuery(loginPage.url));
+    let answer;
+    try {
+      answer = await http.postSignIn(form.action, form.body(login), withoutQuery(loginPage.url));
+    } catch (err) {
+      // No connection was ever made: the login never left this server.
+      if (err instanceof ArConnectionError && err.unsent) posted = false;
+      throw err;
+    }
     lastPage = answer;
     const kind = site.kindOf(answer.url);
     if (answer.status < 400 && isSignedIn(kind)) {

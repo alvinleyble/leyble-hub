@@ -6,14 +6,16 @@
 //
 // The rules it keeps:
 //   - It runs only where AR_LOGIN_SECRET is set (32+ characters) and a login is saved;
-//     AR_DAILY_READING=off switches it off without removing the login.
+//     removing the login in Settings is how it is stopped.
 //   - The day is claimed in the database (ar_daily_attempts' partial unique index) before
 //     any sign-in, so a restart or a second instance never signs in twice in one day.
 //   - One sign-in, one try. Nothing retries by itself, for any reason.
 //   - After the login was posted, anything but a clear sign-in stops the job until a
 //     person types the login again: a refusal (the login is forgotten), an answer that
-//     cannot be told from one, or no answer at all. A failure BEFORE the post (no
-//     connection, a changed sign-in page) leaves it for the next weekday.
+//     cannot be told from one, or no answer at all. A login that can no longer be read
+//     (AR_LOGIN_SECRET changed) is forgotten and stops it too. A failure BEFORE the post
+//     (no connection, including one never made for the post itself; a changed sign-in
+//     page) leaves it for the next weekday.
 //   - A weekday whose window passed with no attempt is recorded as "did not run", for
 //     the latest such day only.
 //
@@ -36,11 +38,9 @@ const MAX_PASSWORD = 200;
 
 function settings(env = process.env) {
   const secret = vault.secretFrom(env);
-  const switchedOff = String(env.AR_DAILY_READING || '').trim().toLowerCase() === 'off';
   return {
     secret,
-    switchedOff,
-    available: Boolean(secret) && !switchedOff,
+    available: Boolean(secret),
     // The day's minute is chosen from this, never from the secret's raw value.
     salt: secret ? crypto.createHmac('sha256', secret).update('ar-daily minute').digest('hex').slice(0, 16) : '',
   };
@@ -68,36 +68,24 @@ const KIND_OF = {
   login_unreadable: 'login_unreadable',
 };
 
-/**
- * The latest failure, the day it fell on and how many weekdays in a row have gone without
- * a reading by the server; null when the latest finished attempt read.
- */
-async function latestFailure(runner, { now, stopped }) {
-  const { rows } = await runner.query(
+/** The latest failure and the day it fell on; null when the latest finished attempt read. */
+async function latestFailure(runner) {
+  const { rows: [row] } = await runner.query(
     `SELECT to_char(manila_day, 'YYYY-MM-DD') AS day, result
        FROM ar_daily_attempts
       WHERE result IS NOT NULL
       ORDER BY manila_day DESC, id DESC
-      LIMIT 60`
+      LIMIT 1`
   );
-  if (!rows.length || rows[0].result === 'read') return null;
-  const lastRead = rows.findIndex((r) => r.result === 'read');
-  const failed = lastRead < 0 ? rows : rows.slice(0, lastRead);
-  const first = failed.reduce((d, r) => (r.day < d ? r.day : d), failed[0].day);
-  let last = failed.reduce((d, r) => (r.day > d ? r.day : d), failed[0].day);
-  if (stopped) {
-    const opened = schedule.latestOpenedWeekday(now);
-    if (opened && opened > last) last = opened;
-  }
-  return {
-    day: rows[0].day,
-    kind: KIND_OF[rows[0].result] || 'page',
-    days: Math.max(1, schedule.weekdaysBetween(first, last)),
-  };
+  if (!row || row.result === 'read') return null;
+  return { day: row.day, kind: KIND_OF[row.result] || 'page' };
 }
 
-/** What Settings and the Needs Attention details show. Never the login, whole or in part. */
-async function dailyStatus(runner, { env = process.env, now = new Date() } = {}) {
+/**
+ * What Settings and the Needs Attention details show. Never the login, whole or in part.
+ * `stopped` says the job has stopped itself until a person types the login again.
+ */
+async function dailyStatus(runner, { env = process.env } = {}) {
   const cfg = settings(env);
   if (!cfg.secret) return { available: false, reason: 'no_secret', login: null, stopped: null, latest: null, failure: null };
   const login = await loadLogin(runner);
@@ -108,12 +96,11 @@ async function dailyStatus(runner, { env = process.env, now = new Date() } = {})
       ORDER BY a.manila_day DESC, a.id DESC
       LIMIT 1`
   );
-  const stopped = login?.stop_reason || null;
   return {
     available: cfg.available,
-    reason: cfg.switchedOff ? 'switched_off' : null,
+    reason: null,
     login: login && login.sealed ? { saved_at: login.saved_at, saved_by_name: login.saved_by_name || null } : null,
-    stopped,
+    stopped: login?.stop_reason || null,
     latest: latest ? {
       started_by: latest.started_by,
       day: latest.day,
@@ -124,9 +111,9 @@ async function dailyStatus(runner, { env = process.env, now = new Date() } = {})
       read_at: latest.reading_read_at || null,
       document_count: latest.reading_read_at ? Number(latest.document_count) || 0 : null,
     } : null,
-    // A failure is shown only while the daily reading is on and a login (or the record of
-    // a refused one) is kept: removing the login takes the line away with it.
-    failure: cfg.available && login ? await latestFailure(runner, { now, stopped }) : null,
+    // A failure is shown only while a login (or the record of a stopped one) is kept:
+    // removing the login takes the line away with it.
+    failure: login ? await latestFailure(runner) : null,
   };
 }
 
@@ -192,7 +179,7 @@ async function runClaimed(pool, { id, generation, env, fetch, now = () => new Da
       opened = vault.open(login.sealed, cfg.secret);
     } catch {
       out.result = 'login_unreadable';
-      await stopLogin(pool, generation, 'unreadable');
+      await stopLogin(pool, generation, 'unreadable', { forget: true });
       await finish(pool, id, out);
       return out;
     }
@@ -256,12 +243,13 @@ function checkTyped(user, password) {
 async function saveLogin(pool, { user, password, userId, env = process.env, fetch, now = new Date() }) {
   const cfg = settings(env);
   if (!cfg.secret) throw refuse(409, 'The daily reading is off on this server.', 'not_available');
-  if (cfg.switchedOff) throw refuse(409, 'The daily reading is switched off on this server.', 'switched_off');
   const u = checkTyped(user, password);
   const sealed = vault.seal({ user: u, password }, cfg.secret);
+  // A login saved after a removal starts above every generation an attempt already
+  // carries, so a reading still running under the removed one never touches it.
   const { rows: [row] } = await pool.query(
     `INSERT INTO ar_daily_login (id, generation, sealed, saved_at, saved_by, stopped_at, stop_reason)
-     VALUES (1, 1, $1, NOW(), $2, NULL, NULL)
+     VALUES (1, (SELECT 1 + COALESCE(MAX(login_generation), 0) FROM ar_daily_attempts), $1, NOW(), $2, NULL, NULL)
      ON CONFLICT (id) DO UPDATE SET
        generation = ar_daily_login.generation + 1, sealed = EXCLUDED.sealed, saved_at = EXCLUDED.saved_at,
        saved_by = EXCLUDED.saved_by, stopped_at = NULL, stop_reason = NULL

@@ -29,21 +29,30 @@ sign-in is unchanged.
   a login reads once straight away and counts as that day's sign-in.
 - **How.** Plain page requests with cookies, no browser: the sign-in page, the sign-in,
   the portal home, its link into the statement's part of the site, the statement, the
-  Offsetting Summary once, and sign-out. The statement is read with the same page reader
+  Offsetting Summary once, and sign-out. The sign-in form is the only form the server
+  ever submits: sign-out follows a plain "Log out" link with a GET, and when the page
+  shows no such link the session ends by dropping its cookies. The statement is read with the same page reader
   the phone runs inside the AR's page; the server runs a generated copy of it
   (`client-copy/`, written by `copyClientReader.js`) and a test fails the moment the copy
   and the client file differ. The reading is saved through the same path as a phone's,
   marked as read by the server.
 - **One try.** One sign-in a day and no retry. A refused login is forgotten and stops
   the job until a person types it again in Settings. After the login was posted,
-  anything but a clear sign-in stops the job the same way. A failure before the post (no
-  connection, a sign-in page that is not as expected) leaves the job running for the
-  next weekday.
+  anything but a clear sign-in (an answer that cannot be told from a refusal, or no
+  answer) stops the job the same way, and so does a saved login that can no longer be
+  read, which is forgotten. A failure before the post (no connection, a sign-in page
+  that is not as expected) leaves the job running for the next weekday. A post whose
+  connection was never made (the name not found, the connection refused or not made in
+  time, the secure connection never set up) never sent the login, so it counts as before
+  the post; any failure once the request may have left counts as after it.
 - **A failed day** is shown in the Needs Attention details as one line, by kind: no
   connection to the AR; the AR refused the password; the AR's page was not as expected;
-  the daily reading did not run; or the saved login must be typed again. Only the latest
-  failure, with how many weekdays in a row, and gone after a later reading by the server.
-  Behind Settings > Show everything, like the rest of Incoming Supplies.
+  the daily reading did not run; or the saved login could not be read. Only the latest
+  failure, its day and its kind, and gone after a later reading by the server. While the
+  job has stopped itself, the line says so instead, with the cause in a few words, and
+  asks for the AR login to be typed again in Settings; it never reads as a plain failure
+  while nothing will run again. Behind Settings > Show everything, like the rest of
+  Incoming Supplies.
 
 ## Considered
 
@@ -66,14 +75,15 @@ sign-in is unchanged.
   carries any part of it; body-parser errors are logged without the body.
 - Requests go only to `https` on the AR's host, ports 1007 and 443, decided in one place
   (`site.js`). A redirect anywhere else is not followed. The login is posted only to the
-  sign-in page, in the sign-in form, never in a query and never after a redirect. Nothing
-  is ever posted to the statement's part of the site: it signs in, reads and signs out.
+  sign-in page, in the sign-in form, never in a query and never after a redirect. The
+  sign-in form is the only form the server ever submits: it signs in, reads and signs
+  out.
 - Each attempt records the day, what started it, the result, the step it stopped at, the
   HTTP status, the path and title of the last page and, for a failed step, the names of
   the form fields seen — never the login, a cookie, a query string or any figure.
-- It runs only on a server where a login was saved. `AR_DAILY_READING=off` turns it off
-  without removing the login. `AR_TEST_ORIGINS` points it at a made-up site for tests and
-  is refused when `NODE_ENV=production`.
+- It runs only on a server where a login was saved; Remove in Settings is the way to
+  stop it. `AR_TEST_ORIGINS` points it at a made-up site for tests and is refused when
+  `NODE_ENV=production`.
 - Any signed-in user may save, replace or remove the login, as with every other setting
   (`users.role` authorizes nothing).
 
@@ -82,6 +92,7 @@ sign-in is unchanged.
 Everything here was run against the made-up AR (`e2e/appium/fixtures/partnerkonnect-site.mjs`).
 Taken from the repository and not yet tried on the real site: that it accepts a sign-in
 from where the server lives and from a plain request without the page's scripts; how it
-signs out (the server follows a "Log out" link or form if the portal shows one, and
-otherwise drops its cookies); and that every box the page hides is hidden by the page's
-own markup rather than by a separate stylesheet the server does not load.
+signs out (the server follows a plain "Log out" link with a GET if the portal shows one,
+and otherwise drops its cookies: if the real AR signs out only through a form, the
+session on the AR is left to expire); and that every box the page hides is hidden by
+the page's own markup rather than by a separate stylesheet the server does not load.

@@ -66,6 +66,29 @@ after(async () => {
 const site = () => createSite(ar.loginOrigin, ar.appOrigin);
 const login = (over = {}) => ({ user: TEST_USER, password: TEST_PASSWORD, ...over });
 
+// What Node's fetch throws when a request fails: a TypeError "fetch failed" whose cause
+// is the socket's own error (or this side's own timeout, thrown as it is).
+const fetchFailed = (cause) => Object.assign(new TypeError('fetch failed'), { cause });
+const sysError = (code, syscall, message) => Object.assign(new Error(message), { code, syscall });
+// Failures before any byte of the request could leave: the login never left the server.
+const NEVER_CONNECTED = {
+  'name not found': fetchFailed(sysError('ENOTFOUND', 'getaddrinfo', 'getaddrinfo ENOTFOUND partnerkonnect.ccbp.com.ph')),
+  'connection refused': fetchFailed(sysError('ECONNREFUSED', 'connect', 'connect ECONNREFUSED 127.0.0.1:1007')),
+  'connection not made in time': fetchFailed(Object.assign(new Error('Connect Timeout Error'), { name: 'ConnectTimeoutError', code: 'UND_ERR_CONNECT_TIMEOUT' })),
+  'secure connection never set up': fetchFailed(Object.assign(new Error('certificate has expired'), { code: 'CERT_HAS_EXPIRED' })),
+};
+// Failures that may come after the request was sent.
+const MAYBE_SENT = {
+  'the other side closed': fetchFailed(Object.assign(new Error('other side closed'), { name: 'SocketError', code: 'UND_ERR_SOCKET' })),
+  'connection reset': fetchFailed(sysError('ECONNRESET', 'read', 'read ECONNRESET')),
+  'no answer in time': new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+};
+// The made-up site, except that the sign-in post fails with `error` before it reaches it.
+const postFails = (error) => async (url, init) => {
+  if (init.method === 'POST') throw error;
+  return fetch(url, init);
+};
+
 async function clearDaily() {
   await db.query('DELETE FROM ar_daily_attempts');
   await db.query('DELETE FROM ar_daily_login');
@@ -271,6 +294,57 @@ describe('the server reads what the phone reads', () => {
     assert.equal(ar.state.sessions.size, 0, 'no session left open on the AR');
     ar.reset();
   });
+
+  it('a page whose only sign-out is a postback link: nothing is posted, and the cookies are dropped', async () => {
+    ar.reset();
+    ar.configure({ signOut: 'postback' });
+    const session = createSession(site());
+    const out = await readTheAr({ site: site(), http: session, login: login() });
+    assert.equal(out.result, 'read');
+    assert.equal(out.signedOut, false, 'no plain sign-out link to follow');
+    assert.deepEqual(ar.state.posts.map((p) => p.path), ['/login.aspx'], 'the sign-in is the only post');
+    assert.equal(ar.state.signOuts, 0);
+    assert.equal(session.hasCookies(), false, 'the session\'s cookies are dropped');
+    ar.reset();
+  });
+});
+
+// ── A connection that fails at the sign-in post ─────────────────────────────
+
+describe('a connection that fails at the sign-in post', () => {
+  for (const [what, error] of Object.entries(NEVER_CONNECTED)) {
+    it(`never connected (${what}): the login never left, so it was not posted`, async () => {
+      ar.reset();
+      const out = await readTheAr({ site: site(), http: createSession(site(), { fetch: postFails(error) }), login: login() });
+      assert.equal(out.result, 'no_connection');
+      assert.equal(out.step, 'sign-in');
+      assert.equal(out.posted, false);
+      assert.equal(ar.state.posts.length, 0);
+    });
+  }
+
+  for (const [what, error] of Object.entries(MAYBE_SENT)) {
+    it(`may have been sent (${what}): counted as posted`, async () => {
+      ar.reset();
+      const out = await readTheAr({ site: site(), http: createSession(site(), { fetch: postFails(error) }), login: login() });
+      assert.equal(out.result, 'no_connection');
+      assert.equal(out.posted, true);
+    });
+  }
+
+  it('a connection never made for the redirect after the post: the post had already gone', async () => {
+    ar.reset();
+    let postedYet = false;
+    const fakeFetch = async (url, init) => {
+      if (init.method === 'POST') { postedYet = true; return fetch(url, init); }
+      if (postedYet) throw NEVER_CONNECTED['connection refused'];
+      return fetch(url, init);
+    };
+    const out = await readTheAr({ site: site(), http: createSession(site(), { fetch: fakeFetch }), login: login() });
+    assert.equal(ar.state.signIns.length, 1, 'the sign-in reached the AR');
+    assert.equal(out.result, 'no_connection');
+    assert.equal(out.posted, true);
+  });
 });
 
 // ── When it runs ────────────────────────────────────────────────────────────
@@ -359,7 +433,7 @@ describe('the daily reading job', () => {
     const row = await loginRow();
     assert.equal(row.sealed, null, 'forgotten');
     assert.equal(row.stop_reason, 'refused');
-    const status = await job.dailyStatus(db, { env: ENV, now: at(MONDAY, '11:00') });
+    const status = await job.dailyStatus(db, { env: ENV });
     assert.equal(status.login, null);
     assert.equal(status.stopped, 'refused');
     assert.equal(status.failure.kind, 'refused');
@@ -373,6 +447,9 @@ describe('the daily reading job', () => {
     assert.equal(out.result, 'unclear');
     assert.equal((await loginRow()).stop_reason, 'unclear');
     assert.ok((await loginRow()).sealed, 'kept, but stopped');
+    let status = await job.dailyStatus(db, { env: ENV });
+    assert.equal(status.stopped, 'unclear', 'the answer says it has stopped');
+    assert.ok(status.login);
     assert.equal(await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') }), null);
 
     await clearDaily();
@@ -381,7 +458,30 @@ describe('the daily reading job', () => {
     ({ out } = await saveAndWait());
     assert.equal(out.result, 'no_connection');
     assert.equal((await loginRow()).stop_reason, 'no_answer');
+    status = await job.dailyStatus(db, { env: ENV });
+    assert.equal(status.stopped, 'no_answer', 'not a plain "no connection": it has stopped');
+    assert.deepEqual(status.failure, { day: MONDAY, kind: 'no_connection' });
     assert.equal(await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') }), null);
+    assert.equal(ar.state.signIns.length, 1);
+  });
+
+  it('a sign-in post whose connection was never made does NOT stop the job: the next weekday tries once', async () => {
+    const { done } = await job.saveLogin(db, {
+      user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '10:00'),
+      fetch: postFails(NEVER_CONNECTED['connection refused']),
+    });
+    const out = await done;
+    assert.equal(out.result, 'no_connection');
+    assert.equal(ar.state.signIns.length, 0);
+    const row = await loginRow();
+    assert.equal(row.stop_reason, null);
+    assert.ok(row.sealed);
+    const [a] = await attempts();
+    assert.equal(a.step, 'sign-in');
+    const status = await job.dailyStatus(db, { env: ENV });
+    assert.equal(status.stopped, null);
+    assert.deepEqual(status.failure, { day: MONDAY, kind: 'no_connection' });
+    assert.equal((await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') })).result, 'read');
     assert.equal(ar.state.signIns.length, 1);
   });
 
@@ -441,20 +541,20 @@ describe('the daily reading job', () => {
     const list = await attempts();
     assert.deepEqual(list.map((a) => [a.day, a.result]), [['2027-01-01', 'read'], ['2027-01-05', 'did_not_run']]);
     assert.equal(ar.state.signIns.length, 0, 'recording it signs in nowhere');
-    const status = await job.dailyStatus(db, { env: ENV, now: at('2027-01-06', '09:00') });
-    assert.deepEqual(status.failure, { day: '2027-01-05', kind: 'did_not_run', days: 1 });
+    const status = await job.dailyStatus(db, { env: ENV });
+    assert.deepEqual(status.failure, { day: '2027-01-05', kind: 'did_not_run' });
     // A later reading by the server takes the line away.
     await job.tick(db, { env: ENV, now: at('2027-01-06', '17:59') });
-    assert.equal((await job.dailyStatus(db, { env: ENV, now: at('2027-01-06', '18:30') })).failure, null);
+    assert.equal((await job.dailyStatus(db, { env: ENV })).failure, null);
   });
 
-  it('several weekdays in a row failed: the line names the latest and how many', async () => {
+  it('several weekdays failed: the line names the latest day and its kind only', async () => {
     const env = { ...ENV, AR_TEST_ORIGINS: 'http://127.0.0.1:9,http://127.0.0.1:10' };
     await saveAndWait({}, { env, now: at('2027-01-01', '10:00') }); // Friday: no connection
     await job.tick(db, { env, now: at(MONDAY, '17:59') });
     await job.tick(db, { env, now: at('2027-01-05', '17:59') });
-    const status = await job.dailyStatus(db, { env, now: at('2027-01-05', '18:30') });
-    assert.deepEqual(status.failure, { day: '2027-01-05', kind: 'no_connection', days: 3 });
+    const status = await job.dailyStatus(db, { env });
+    assert.deepEqual(status.failure, { day: '2027-01-05', kind: 'no_connection' });
   });
 
   it('a changed secret stops the job and asks for the login again; no secret: nothing is stored or run', async () => {
@@ -465,8 +565,10 @@ describe('the daily reading job', () => {
     assert.equal(out.result, 'login_unreadable');
     assert.equal(ar.state.signIns.length, 0);
     assert.equal((await loginRow()).stop_reason, 'unreadable');
-    const status = await job.dailyStatus(db, { env, now: at('2027-01-05', '18:00') });
+    assert.equal((await loginRow()).sealed, null, 'a login that can no longer be read is forgotten');
+    const status = await job.dailyStatus(db, { env });
     assert.equal(status.stopped, 'unreadable');
+    assert.equal(status.login, null, 'so Settings asks for it again');
     assert.equal(status.failure.kind, 'login_unreadable');
 
     const none = { AR_TEST_ORIGINS: ENV.AR_TEST_ORIGINS };
@@ -477,17 +579,20 @@ describe('the daily reading job', () => {
     });
   });
 
-  it('AR_DAILY_READING=off switches it off without removing the login', async () => {
-    await saveAndWait();
-    ar.reset();
-    const env = { ...ENV, AR_DAILY_READING: 'off' };
-    assert.equal(await job.tick(db, { env, now: at('2027-01-05', '17:59') }), null);
-    assert.equal(ar.state.signIns.length, 0);
-    assert.ok((await loginRow()).sealed);
-    const status = await job.dailyStatus(db, { env });
-    assert.equal(status.available, false);
-    assert.equal(status.reason, 'switched_off');
-    await assert.rejects(job.saveLogin(db, { user: 'X', password: 'Y', userId: null, env }), { status: 409 });
+  it('a login saved again after a removal is never stopped or forgotten by a reading of the removed one', async () => {
+    ar.configure({ signInDelayMs: 1500 });
+    const first = await job.saveLogin(db, { user: TEST_USER, password: 'not-the-password', userId: null, env: ENV, now: at(MONDAY, '10:00') });
+    for (let i = 0; i < 100 && ar.state.signIns.length < 1; i += 1) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(ar.state.signIns.length, 1, 'the first reading is waiting on its sign-in');
+    const before = (await loginRow()).generation;
+    await job.removeLogin(db);
+    const second = await job.saveLogin(db, { user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '10:01') });
+    assert.ok((await loginRow()).generation > before, 'a new generation, above the removed one');
+    assert.equal((await first.done).result, 'refused');
+    assert.equal((await second.done).result, 'read');
+    const row = await loginRow();
+    assert.equal(row.stop_reason, null, 'the removed login\'s refusal did not stop the new one');
+    assert.ok(row.sealed, 'nor forget it');
   });
 
   it('a phone\'s reading does not stand in for the server\'s: the day still runs', async () => {
@@ -510,10 +615,9 @@ describe('the daily reading routes', () => {
 
   before(async () => {
     typedUser = TEST_USER;
-    for (const k of ['AR_LOGIN_SECRET', 'AR_TEST_ORIGINS', 'AR_DAILY_READING']) saved[k] = process.env[k];
+    for (const k of ['AR_LOGIN_SECRET', 'AR_TEST_ORIGINS']) saved[k] = process.env[k];
     process.env.AR_LOGIN_SECRET = SECRET;
     process.env.AR_TEST_ORIGINS = ENV.AR_TEST_ORIGINS;
-    delete process.env.AR_DAILY_READING;
     const { rows: [u] } = await db.query(`SELECT id, email, full_name, role FROM users WHERE email = 'josie@leyblestore.com'`);
     token = jwt.sign({ id: u.id, email: u.email, role: u.role, full_name: u.full_name }, process.env.JWT_SECRET);
     const app = express();

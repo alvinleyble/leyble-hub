@@ -76,25 +76,6 @@ function latestClosedWeekday(now) {
   return null;
 }
 
-/** The latest weekday whose window has opened by `now` (today from 16:00, else earlier). */
-function latestOpenedWeekday(now) {
-  const t = toMs(now);
-  let day = manilaParts(now).day;
-  for (let i = 0; i < 8; i += 1) {
-    if (isWeekday(day) && manilaMoment(day, WINDOW_START_MIN).getTime() <= t) return day;
-    day = addDays(day, -1);
-  }
-  return null;
-}
-
-/** How many weekdays from `from` to `to`, both included (0 when `to` is before `from`). */
-function weekdaysBetween(from, to) {
-  if (!from || !to || to < from) return 0;
-  let n = 0;
-  for (let d = from; d <= to; d = addDays(d, 1)) if (isWeekday(d)) n += 1;
-  return n;
-}
-
 module.exports = {
   MANILA_OFFSET_MS,
   manilaParts,
@@ -105,7 +86,5 @@ module.exports = {
   windowEnd,
   dueDay,
   latestClosedWeekday,
-  latestOpenedWeekday,
-  weekdaysBetween,
   addDays,
 };

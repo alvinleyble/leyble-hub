@@ -5,7 +5,8 @@ import { useShowEverything } from '../config/showEverything.js';
 
 // The daily reading (ADR 0021): the server's own reading of the AR each weekday. This
 // module holds the server's last answer about it — on or off, whether a login is saved
-// and when, the latest attempt and the latest failed day — for Settings' row and the
+// and when, whether it has stopped itself, the latest attempt and the latest failed
+// day — for Settings' row and the
 // Needs Attention details. It reaches every device like any other server fact (GET
 // /partnerkonnect/daily), and offline the copy held on this device is shown.
 //
@@ -94,14 +95,24 @@ export function useArDaily({ enabled = true } = {}) {
 }
 
 /**
- * The latest failed day for the Needs Attention details, or null. Hidden — and nothing
- * asked of the server — while Settings' "Show everything" is off, like the rest of
- * Incoming Supplies.
+ * What needs attention in a server answer, or null: the latest failed day, and the
+ * server's own stop reason when the daily reading has stopped itself until the AR login
+ * is typed again. A stopped reading needs attention even with no failed day on record.
+ */
+export function arDailyAttention(status) {
+  if (!status?.failure && !status?.stopped) return null;
+  return { day: status.failure?.day || null, kind: status.failure?.kind || null, stopped: status.stopped || null };
+}
+
+/**
+ * What needs attention for the Needs Attention details and the status light, or null.
+ * Hidden — and nothing asked of the server — while Settings' "Show everything" is off,
+ * like the rest of Incoming Supplies.
  */
 export function useArDailyFailure() {
   const { showEverything } = useShowEverything();
   const { status } = useArDaily({ enabled: showEverything });
-  return showEverything ? (status?.failure || null) : null;
+  return showEverything ? arDailyAttention(status) : null;
 }
 
 // ── Words ────────────────────────────────────────────────────────────────────
@@ -124,18 +135,27 @@ export function momentWords(at) {
 /** What went wrong, by kind, in a few words. */
 export const FAILURE_WORDS = {
   no_connection: 'no connection to the AR',
-  refused: 'the AR refused the password. Type it again in Settings, AR daily reading',
+  refused: 'the AR refused the password',
   page: "the AR's page was not as expected",
   did_not_run: 'the daily reading did not run',
-  login_unreadable: 'the saved AR login must be typed again in Settings, AR daily reading',
+  login_unreadable: 'the saved AR login could not be read',
 };
 
-/** The one line the Needs Attention details show. */
-export function failureLine(failure) {
-  if (!failure) return '';
-  const kind = FAILURE_WORDS[failure.kind] || FAILURE_WORDS.page;
-  const run = failure.days > 1 ? ` · ${failure.days} weekdays in a row` : '';
-  return `${dayWords(failure.day)}: ${kind}${run}`;
+/** Why the daily reading stopped itself, by the server's stop reason, in a few words. */
+export const STOPPED_WORDS = {
+  refused: 'the AR refused the password',
+  unclear: 'the AR gave no clear answer to the sign-in',
+  no_answer: 'the AR did not answer the sign-in',
+  unreadable: 'the saved AR login can no longer be read',
+};
+
+/** The one line the Needs Attention details show, for arDailyAttention's answer. */
+export function failureLine(attention) {
+  if (!attention) return '';
+  const what = attention.stopped
+    ? `the daily reading has stopped (${STOPPED_WORDS[attention.stopped] || STOPPED_WORDS.unclear}). Type the AR login again in Settings, AR daily reading`
+    : FAILURE_WORDS[attention.kind] || FAILURE_WORDS.page;
+  return attention.day ? `${dayWords(attention.day)}: ${what}` : `${what[0].toUpperCase()}${what.slice(1)}`;
 }
 
 // Test seam.

@@ -14,7 +14,7 @@ import { __clearOutbox, listRecords } from '../src/offline/outbox.js';
 import { markOnline, stopReachabilityWatcher, __resetStatusState } from '../src/offline/status.js';
 import { setShowEverything, __resetShowEverythingForTest } from '../src/config/showEverything.js';
 import {
-  __resetArDailyForTest, refreshArDaily, failureLine, NOT_OFFERED,
+  __resetArDailyForTest, refreshArDaily, NOT_OFFERED,
 } from '../src/offline/arDaily.js';
 import { __clearBackOfficeCache } from '../src/offline/backOfficeCache.js';
 import { buildReading } from '../src/offline/partnerKonnectReadings.js';
@@ -100,9 +100,26 @@ afterEach(() => {
 
 const httpError = (code) => Object.assign(new Error(`Request failed (${code})`), { status: code });
 
+// What the server answers once the daily reading has stopped itself (lib/arDaily/job.js
+// dailyStatus): a refused or unreadable login is forgotten (login: null); after an
+// unclear answer or no answer the login is kept. The failure is the stopping attempt's.
+const finished = (result) => ({ started_by: 'schedule', day: '2026-12-14', result, running: false, read_at: null, document_count: null });
+const STOPPED = {
+  refused: () => status({ stopped: 'refused', latest: finished('refused'), failure: { day: '2026-12-14', kind: 'refused' } }),
+  unclear: () => saved({ stopped: 'unclear', latest: finished('unclear'), failure: { day: '2026-12-14', kind: 'page' } }),
+  no_answer: () => saved({ stopped: 'no_answer', latest: finished('no_connection'), failure: { day: '2026-12-14', kind: 'no_connection' } }),
+  unreadable: () => status({ stopped: 'unreadable', latest: finished('login_unreadable'), failure: { day: '2026-12-14', kind: 'login_unreadable' } }),
+};
+const STOPPED_LINES = {
+  refused: 'Mon, Dec 14: the daily reading has stopped (the AR refused the password). Type the AR login again in Settings, AR daily reading',
+  unclear: 'Mon, Dec 14: the daily reading has stopped (the AR gave no clear answer to the sign-in). Type the AR login again in Settings, AR daily reading',
+  no_answer: 'Mon, Dec 14: the daily reading has stopped (the AR did not answer the sign-in). Type the AR login again in Settings, AR daily reading',
+  unreadable: 'Mon, Dec 14: the daily reading has stopped (the saved AR login can no longer be read). Type the AR login again in Settings, AR daily reading',
+};
+
 // ── Settings: the row in each state ──────────────────────────────────────────
 
-test('not available: an older server, and a server with no secret or switched off', async () => {
+test('not available: an older server, and a server with no secret', async () => {
   answers.daily = () => { throw httpError(404); };
   let view = render(h(ArDailyReadingRow));
   await settle();
@@ -114,16 +131,9 @@ test('not available: an older server, and a server with no secret or switched of
   answers.daily = () => status({ available: false, reason: 'no_secret' });
   view = render(h(ArDailyReadingRow));
   await settle();
-  assert.equal(q(view, 'settings-ar-daily-state').textContent, 'Off on this server');
+  assert.equal(q(view, 'settings-ar-daily-state').textContent, 'Not available on this server');
   assert.equal(q(view, 'settings-ar-daily-form'), null);
   assert.equal(q(view, 'settings-ar-daily-replace'), null);
-  view.unmount();
-
-  __resetArDailyForTest();
-  answers.daily = () => status({ available: false, reason: 'switched_off' });
-  view = render(h(ArDailyReadingRow));
-  await settle();
-  assert.equal(q(view, 'settings-ar-daily-state').textContent, 'Off on this server');
 });
 
 test('none saved: labelled User ID and Password; saving sends once, drops what was typed, and keeps it nowhere', async () => {
@@ -193,11 +203,7 @@ test('the typed values leave the screen the moment Save is tapped', async () => 
 });
 
 test('refused: says the AR refused it, to check it on the AR\'s own page, and asks again', async () => {
-  answers.daily = () => status({
-    stopped: 'refused',
-    latest: { started_by: 'save', day: '2026-12-14', result: 'refused', running: false, read_at: null, document_count: null },
-    failure: { day: '2026-12-14', kind: 'refused', days: 1 },
-  });
+  answers.daily = STOPPED.refused;
   const view = render(h(ArDailyReadingRow));
   await settle();
   assert.equal(q(view, 'settings-ar-daily-state').textContent,
@@ -205,20 +211,23 @@ test('refused: says the AR refused it, to check it on the AR\'s own page, and as
   assert.ok(q(view, 'settings-ar-daily-form'), 'a form to type it again');
 });
 
-test('a changed secret asks for the login again; an unclear answer says it stopped', async () => {
-  answers.daily = () => status({ stopped: 'unreadable', failure: { day: '2026-12-14', kind: 'login_unreadable', days: 1 } });
+test('a changed secret asks for the login again; an unclear answer or none says it stopped', async () => {
+  answers.daily = STOPPED.unreadable;
   let view = render(h(ArDailyReadingRow));
   await settle();
   assert.equal(q(view, 'settings-ar-daily-state').textContent, 'Type the AR login again.');
   assert.ok(q(view, 'settings-ar-daily-form'));
   view.unmount();
 
-  __resetArDailyForTest();
-  answers.daily = () => saved({ stopped: 'unclear', failure: { day: '2026-12-14', kind: 'page', days: 1 } });
-  view = render(h(ArDailyReadingRow));
-  await settle();
-  assert.match(q(view, 'settings-ar-daily-latest').textContent, /^Stopped: /);
-  assert.ok(q(view, 'settings-ar-daily-replace'));
+  for (const cause of ['unclear', 'no_answer']) {
+    __resetArDailyForTest();
+    answers.daily = STOPPED[cause];
+    view = render(h(ArDailyReadingRow));
+    await settle();
+    assert.equal(q(view, 'settings-ar-daily-latest').textContent, STOPPED_LINES[cause]);
+    assert.ok(q(view, 'settings-ar-daily-replace'));
+    view.unmount();
+  }
 });
 
 test('saved: Replace opens the form with Cancel; Remove takes the login off the server', async () => {
@@ -254,15 +263,15 @@ test('Settings shows the row only with Show everything on, apart from the one-ta
 
 const LINES = {
   no_connection: 'Mon, Dec 14: no connection to the AR',
-  refused: 'Mon, Dec 14: the AR refused the password. Type it again in Settings, AR daily reading',
+  refused: 'Mon, Dec 14: the AR refused the password',
   page: "Mon, Dec 14: the AR's page was not as expected",
   did_not_run: 'Mon, Dec 14: the daily reading did not run',
-  login_unreadable: 'Mon, Dec 14: the saved AR login must be typed again in Settings, AR daily reading',
+  login_unreadable: 'Mon, Dec 14: the saved AR login could not be read',
 };
 
 for (const [kind, line] of Object.entries(LINES)) {
   test(`Needs Attention names the day and the kind: ${kind}`, async () => {
-    answers.daily = () => saved({ failure: { day: '2026-12-14', kind, days: 1 } });
+    answers.daily = () => saved({ failure: { day: '2026-12-14', kind } });
     const view = render(h(NeedsAttentionModal, { onClose: () => {} }));
     await settle();
     assert.equal(q(view, 'attention-ar-daily-line').textContent, line);
@@ -272,14 +281,34 @@ for (const [kind, line] of Object.entries(LINES)) {
   });
 }
 
-test('several weekdays in a row: the count rides the line', () => {
-  assert.equal(failureLine({ day: '2026-12-16', kind: 'no_connection', days: 3 }),
-    'Wed, Dec 16: no connection to the AR · 3 weekdays in a row');
+for (const cause of Object.keys(STOPPED)) {
+  test(`stopped (${cause}): Needs Attention and the light say it has stopped and the login must be typed again`, async () => {
+    answers.daily = STOPPED[cause];
+    const light = render(h(StatusLightButton));
+    await settle();
+    assert.equal(q(light, 'status-light').dataset.tone, 'red');
+    light.click(q(light, 'status-light'));
+    await settle();
+    const line = q(light, 'attention-ar-daily-line').textContent;
+    assert.equal(line, STOPPED_LINES[cause]);
+    assert.equal(/no connection|page was not as expected/.test(line), false, 'never a plain failure while nothing will run again');
+  });
+}
+
+test('stopped with no failed day on record: still said, and the light still red', async () => {
+  answers.daily = () => saved({ stopped: 'no_answer' });
+  const light = render(h(StatusLightButton));
+  await settle();
+  assert.equal(q(light, 'status-light').dataset.tone, 'red');
+  light.click(q(light, 'status-light'));
+  await settle();
+  assert.equal(q(light, 'attention-ar-daily-line').textContent,
+    'The daily reading has stopped (the AR did not answer the sign-in). Type the AR login again in Settings, AR daily reading');
 });
 
 test('the line is hidden, and the light unchanged, with Show everything off', async () => {
   await setShowEverything(false);
-  answers.daily = () => saved({ failure: { day: '2026-12-14', kind: 'no_connection', days: 1 } });
+  answers.daily = () => saved({ failure: { day: '2026-12-14', kind: 'no_connection' } });
   const modal = render(h(NeedsAttentionModal, { onClose: () => {} }));
   const light = render(h(StatusLightButton));
   await settle();
@@ -289,7 +318,7 @@ test('the line is hidden, and the light unchanged, with Show everything off', as
 });
 
 test('the light turns red for a failed day, and goes back once a later reading is in', async () => {
-  answers.daily = () => saved({ failure: { day: '2026-12-14', kind: 'did_not_run', days: 1 } });
+  answers.daily = () => saved({ failure: { day: '2026-12-14', kind: 'did_not_run' } });
   const light = render(h(StatusLightButton));
   await settle();
   assert.equal(q(light, 'status-light').dataset.tone, 'red');
@@ -305,14 +334,13 @@ test('the light turns red for a failed day, and goes back once a later reading i
 });
 
 test('offline, the last answer held on this device is shown', async () => {
-  answers.daily = () => saved({ failure: { day: '2026-12-14', kind: 'page', days: 2 } });
+  answers.daily = () => saved({ failure: { day: '2026-12-14', kind: 'page' } });
   await refreshArDaily();
   __resetArDailyForTest();
   answers.daily = () => { throw new TypeError('Failed to fetch'); };
   const view = render(h(NeedsAttentionModal, { onClose: () => {} }));
   await settle();
-  assert.equal(q(view, 'attention-ar-daily-line').textContent,
-    "Mon, Dec 14: the AR's page was not as expected · 2 weekdays in a row");
+  assert.equal(q(view, 'attention-ar-daily-line').textContent, "Mon, Dec 14: the AR's page was not as expected");
 });
 
 test('an older server answers 404: not available, and no line', async () => {

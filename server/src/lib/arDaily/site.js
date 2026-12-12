@@ -100,12 +100,6 @@ function createSite(loginOrigin, appOrigin) {
       return Boolean(p && onLogin(p) && LOGIN_PATHS.has(p.path));
     },
 
-    /** The statement's part of the site: nothing is ever posted there. */
-    isStatementPart(url) {
-      const p = parse(url);
-      return Boolean(p && onApp(p) && p.path.startsWith(APP_PATH));
-    },
-
     /** The portal home's way into the statement's part: /arssc_new/Default.aspx. */
     isAppEntry(url) {
       const p = parse(url);

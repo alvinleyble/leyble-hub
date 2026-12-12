@@ -3,7 +3,7 @@ import NavIcon from '../../components/layout/NavIcon';
 import { useToast } from '../../components/ui/Toast';
 import { checkIsOnline } from '../../offline/status.js';
 import {
-  useArDaily, refreshArDaily, saveArLogin, removeArLogin, failureLine, momentWords,
+  useArDaily, refreshArDaily, saveArLogin, removeArLogin, arDailyAttention, failureLine, momentWords,
 } from '../../offline/arDaily.js';
 
 // "AR daily reading" (ADR 0021): the AR login the SERVER keeps, for its own reading each
@@ -24,7 +24,7 @@ const BUTTON = `inline-flex min-h-[48px] items-center justify-center rounded-lg 
 function stateWords({ status, loaded, saving }) {
   if (saving) return 'Saving…';
   if (!status) return loaded ? 'Needs a connection' : 'Checking…';
-  if (!status.available) return status.reason === 'not_offered' ? 'Not available on this server' : 'Off on this server';
+  if (!status.available) return 'Not available on this server';
   if (status.latest?.running) return 'Reading the AR…';
   if (status.login) return `Login saved ${momentWords(status.login.saved_at)}${status.login.saved_by_name ? ` by ${status.login.saved_by_name}` : ''}`;
   if (status.stopped === 'refused') return "The AR refused this login. Check it on the AR's own page, then type it again.";
@@ -145,12 +145,11 @@ export default function ArDailyReadingRow({ pollMs = POLL_MS }) {
   const available = Boolean(status?.available);
   const showForm = available && !running && !saving && (!status.login || replacing);
   const latest = status?.latest;
-  const stoppedUnclear = status?.login && (status.stopped === 'unclear' || status.stopped === 'no_answer');
+  const attention = arDailyAttention(status);
   const lastLine = !available || running ? null
-    : stoppedUnclear ? 'Stopped: the AR gave no clear answer to the sign-in. Type the login again.'
-      : status.failure && status.login ? failureLine(status.failure)
-        : latest?.result === 'read' && latest.read_at ? `Read ${momentWords(latest.read_at)}`
-          : null;
+    : attention && status.login ? failureLine(attention)
+      : latest?.result === 'read' && latest.read_at ? `Read ${momentWords(latest.read_at)}`
+        : null;
 
   return (
     <section

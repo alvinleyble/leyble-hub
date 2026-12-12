@@ -1,10 +1,9 @@
 // The daily reading's only way to the AR: plain page requests with the session's
-// cookies, no browser. It can do exactly three things, and nothing else exists here:
+// cookies, no browser. It can do exactly two things, and nothing else exists here:
 //
 //   get(url)                 open a page
 //   postSignIn(url, fields)  submit the sign-in form, only to exactly the sign-in page
 //                            on the sign-in address
-//   postSignOut(url, fields) submit a sign-out form, never to the statement's part
 //
 // Every address, and every address a redirect points to, goes through the one rule in
 // site.js first. A redirect anywhere else is not followed: it ends the reading as "the
@@ -26,10 +25,12 @@ const MAX_BYTES = 5 * 1024 * 1024;
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
 
 class ArConnectionError extends Error {
-  constructor(reason) {
+  /** `unsent`: the request never left this server (no connection was ever made). */
+  constructor(reason, { unsent = false } = {}) {
     super(`The AR could not be reached (${reason})`);
     this.code = 'no_connection';
     this.reason = reason;
+    this.unsent = unsent;
   }
 }
 
@@ -51,6 +52,21 @@ function connectionReason(err) {
   const code = err?.cause?.code || err?.code || '';
   if (/CERT|SSL|TLS|SELF_SIGNED|UNABLE_TO_VERIFY/i.test(String(code))) return 'tls';
   return 'network';
+}
+
+// The failures that come before a single byte of the request could leave: the name not
+// found, the connection refused or never made in time, the secure connection never set
+// up. Anything else (a reset, a closed socket, this side's own timeout) may come after
+// the request was sent, and is never counted as unsent.
+const UNSENT_CODES = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'EAI_NONAME', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+function neverSent(err) {
+  const cause = err?.cause;
+  const code = String(cause?.code || '');
+  if (UNSENT_CODES.has(code) || cause?.syscall === 'getaddrinfo' || cause?.syscall === 'connect') return true;
+  return /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|HANDSHAKE|WRONG_VERSION_NUMBER/i.test(code);
 }
 
 // ── Cookies: one host, both ports (a cookie never cares about the port) ─────────
@@ -156,13 +172,14 @@ function createSession(site, { fetch: fetchImpl = globalThis.fetch, timeoutMs = 
         method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
-      throw new ArConnectionError(connectionReason(err));
+      throw new ArConnectionError(connectionReason(err), { unsent: neverSent(err) });
     }
     jar.take(setCookiesOf(res), url);
     return res;
   }
 
-  // One request and the redirects after it. `first` is GET or a form post.
+  // One request and the redirects after it. `first` is GET or a form post. Only the
+  // first request's own failure can be unsent: by a redirect, it has already gone.
   async function go(method, url, body, referer) {
     let res = await send(method, url, body, referer);
     let at = url;
@@ -175,7 +192,12 @@ function createSession(site, { fetch: fetchImpl = globalThis.fetch, timeoutMs = 
       // Not followed: the address is checked before anything is sent to it.
       if (!site.isAllowed(next)) throw new ArPageError('a redirect outside the AR');
       try { await res.arrayBuffer(); } catch { /* drained */ }
-      res = await send('GET', next);
+      try {
+        res = await send('GET', next);
+      } catch (err) {
+        if (err instanceof ArConnectionError) err.unsent = false;
+        throw err;
+      }
       at = next;
       posted = false;
     }
@@ -194,13 +216,6 @@ function createSession(site, { fetch: fetchImpl = globalThis.fetch, timeoutMs = 
 
   session.postSignIn = (url, fields, referer) => {
     if (!site.isExactLoginPage(url)) throw new ArPageError('a sign-in form that posts elsewhere');
-    return go('POST', url, new URLSearchParams(fields).toString(), referer);
-  };
-
-  session.postSignOut = (url, fields, referer) => {
-    if (!site.isAllowed(url) || site.isStatementPart(url) || site.isExactLoginPage(url)) {
-      throw new ArPageError('a sign-out form that posts elsewhere');
-    }
     return go('POST', url, new URLSearchParams(fields).toString(), referer);
   };
 

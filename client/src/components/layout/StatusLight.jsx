@@ -70,7 +70,7 @@ export function StatusLightButton() {
   const wrapRef = useRef(null);
   const { pathname } = useLocation();
   const { isOnline, waitingCount, needsAttentionCount: receiptsNeedingAttention } = useOfflineStatus();
-  // A failed day of the AR daily reading counts as one more (only with Show everything on).
+  // A failed day of the AR daily reading, or its stop, counts as one more (only with Show everything on).
   const arFailure = useArDailyFailure();
   const needsAttentionCount = receiptsNeedingAttention + (arFailure ? 1 : 0);
   const { checking, recentlyUpdated } = useSyncActivity();

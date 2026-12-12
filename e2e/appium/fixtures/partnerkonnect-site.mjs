@@ -27,7 +27,8 @@
 // POST /__test/config { password, statement: 'normal' | 'changed-header',
 // signInPage: 'normal' | 'changed', signInAnswer: 'normal' | 'unclear' | 'drop' |
 // 'elsewhere', loginRedirect: 'none' | 'elsewhere', formAction, signInDelayMs (the
-// sign-in answers that much later, at most 20 s), reset }.
+// sign-in answers that much later, at most 20 s), signOut: 'link' | 'postback' (the
+// portal home's "Log out" is a postback link, and the page shows no plain one), reset }.
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -65,6 +66,7 @@ const DEFAULTS = {
   loginRedirect: 'none',
   formAction: null,
   signInDelayMs: 0,
+  signOut: 'link',
 };
 
 /**
@@ -127,7 +129,9 @@ export async function startMadeUpAr({ loginPort = 18007, appPort = 18443, listen
       if (session.kind !== 'valid') return send(res, 302, '', { Location: `http://${HOST}:${LOGIN_PORT}/login.aspx` });
       const t = randomBytes(9).toString('base64url');
       state.entries.set(t, session.id);
-      return send(res, 200, portalHomePage({ entryHref: `http://${HOST}:${APP_PORT}/arssc_new/Default.aspx?t=${t}&m=S&s=IS` }));
+      return send(res, 200, portalHomePage({
+        entryHref: `http://${HOST}:${APP_PORT}/arssc_new/Default.aspx?t=${t}&m=S&s=IS`, signOut: state.signOut,
+      }));
     }
     if (p === '/logout.aspx') {
       if (session.kind === 'valid') {

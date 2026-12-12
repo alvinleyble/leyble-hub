@@ -122,7 +122,7 @@ async function run() {
     await shot('02-settings-refused');
     await waitTone(driver, 'red');
     await openAttention(driver);
-    const refusedLine = await waitText(driver, 'attention-ar-daily-line', /^[A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}: the AR refused the password\. Type it again in Settings, AR daily reading$/);
+    const refusedLine = await waitText(driver, 'attention-ar-daily-line', /^[A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}: the daily reading has stopped \(the AR refused the password\)\. Type the AR login again in Settings, AR daily reading$/);
     assert(true, `Needs Attention: "${refusedLine}"`);
     await shot('03-attention-refused');
     await closeAttention(driver);
