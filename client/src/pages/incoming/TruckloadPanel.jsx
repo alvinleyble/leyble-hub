@@ -12,7 +12,7 @@ import { heldTruckloadDetail, papersFor, rememberTruckloadDetail } from '../../o
 import { formatPeso } from '../../utils/money';
 import { paperNumberKey } from '../../utils/sivTotals.js';
 import { SivDetail, fmtWhen, savedAmount } from './SivDetail.jsx';
-import { NOT_ON_THIS_DEVICE, PaperPhotoStrip, usePaperPhotos } from './photo/PaperPhotos.jsx';
+import { NOT_ON_THIS_DEVICE, PaperPhotoStrip, ServerPaperPhoto, usePaperPhotos } from './photo/PaperPhotos.jsx';
 import DeliveryFormModal from './DeliveryFormModal';
 import { TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
 import {
@@ -114,8 +114,9 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
   const totalDiffers = sivs.some((d) => d.delivery_no && d.printed_total != null && !d.total_rule);
   const waitingCount = waiting.sivs.length + waiting.manifests.length;
   const title = truckloadNumber({ sivs, number_key: base.number_key, number_hint: base.number_hint });
-  // Photos of its papers are kept only on the device that took them — a load manifest
-  // photographed with the SIVs is kept with them, never entered.
+  // Photos of its papers on the device that took them — a load manifest photographed
+  // with the SIVs is kept with them, never entered. Another device shows an opened SIV's
+  // photo from the server (ServerPaperPhoto).
   const photos = usePaperPhotos({
     shipment_no: manifest?.shipment_no, sivs,
     truckload: { id: serverId, client_keys: [localRow?.client_key, target?.client_key, ...(detail?.client_keys || serverRow?.client_keys || [])].filter(Boolean) },
@@ -333,9 +334,14 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                         </button>
                         {isOpen && (
                           <div className="border-t border-slate-300">
-                            {photos.sivs.get(paperNumberKey(d.delivery_no))?.length > 0 && (
+                            {photos.sivs.get(paperNumberKey(d.delivery_no))?.length > 0 ? (
                               <div className="px-4 pt-4">
                                 <PaperPhotoStrip photos={photos.sivs.get(paperNumberKey(d.delivery_no))} name={`SIV ${d.delivery_no}`} testId="siv-photos" />
+                              </div>
+                            ) : !d._unsynced && /^\d+$/.test(String(d.id || '')) && (
+                              // Not on this device: the photo the server kept, fetched now.
+                              <div className="px-4 pt-4">
+                                <ServerPaperPhoto deliveryId={d.id} name={`SIV ${d.delivery_no}`} />
                               </div>
                             )}
                             <SivDetail

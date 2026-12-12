@@ -1,0 +1,224 @@
+// The second reader: a photo of an SIV page in, a reading out, in a fixed shape of our
+// own. The tablet reads every page itself first; this is the second reading the app puts
+// beside it (both always read; where they differ the paper's own sums decide).
+//
+// Which reader does it is a server setting, and nothing outside its adapter file knows
+// which company answered:
+//
+//   SECOND_READER        'claude' (the default) or 'off'. With no key for the chosen
+//                        reader it is off. Adding another reader is one adapter file in
+//                        this folder and a line in ADAPTERS below.
+//   SECOND_READER_MONTHLY_LIMIT_USD   the spending guard, default 10 (spending.js)
+//
+// 'stand-in' (standIn.js) exists only outside production: it answers from a file of
+// made-up readings, so tests and device runs never call a real reader.
+//
+// An adapter has one method, read({ bytes, mimeType, instruction, schema }) →
+// { answer, usage: { input_tokens, output_tokens }, model }, and throws a ReaderError of
+// one of our kinds when there is no answer. It may also export `prices` (US dollars per
+// million input and output tokens) for the spending guard's default.
+//
+// Never logged anywhere: the photo, a reading, a key.
+
+const { ReaderError } = require('./errors');
+
+const ADAPTERS = {
+  claude: () => require('./claude'),
+  'stand-in': () => require('./standIn'),
+};
+
+/** Why there is no reading, each its own kind. The app words them. */
+const NO_READING = {
+  off: 'off',                 // the second reader is off on this server
+  limit: 'limit',             // the monthly limit is reached
+  keyRefused: 'key_refused',  // the reader refused the key
+  unreachable: 'unreachable', // the reader could not be reached or took too long
+  unusable: 'unusable',       // the answer could not be used
+};
+
+let override = null;
+/** Tests only: put an adapter in (or null to go back to the setting). */
+function __setAdapter(adapter) { override = adapter; }
+
+/** The adapter the setting names, or null when the second reader is off. */
+function currentAdapter(env = process.env) {
+  if (override) return override;
+  const name = String(env.SECOND_READER || 'claude').trim().toLowerCase();
+  if (name === 'off' || !ADAPTERS[name]) return null;
+  if (name === 'stand-in' && env.NODE_ENV === 'production') return null;
+  const adapter = ADAPTERS[name]();
+  return adapter.configured(env) ? adapter : null;
+}
+
+// ── What is asked for ────────────────────────────────────────────────────────
+
+const text = { anyOf: [{ type: 'string' }, { type: 'null' }] };
+const obj = (properties) => ({
+  type: 'object', properties, required: Object.keys(properties), additionalProperties: false,
+});
+
+// Every value as printed, as text; turned into numbers here, never by the reader.
+const SIV_SCHEMA = obj({
+  delivery_no: text,
+  order_no: text,
+  load_no: text,
+  date: text,
+  payment_terms_days: text,
+  page_number: text,
+  page_count: text,
+  items: {
+    type: 'array',
+    items: obj({
+      article_no: text,
+      description: text,
+      cases: text,
+      unit_price: text,
+      amount: text,
+      cash_discount_per_case: text,
+      cash_discount_amount: text,
+    }),
+  },
+  sub_total_cases: text,
+  empties: {
+    type: 'array',
+    items: obj({ code: text, del: text, ret: text, net: text, deposit: text, amount: text }),
+  },
+  empties_total_count: text,
+  empties_total_amount: text,
+  has_transaction_summary: { type: 'boolean' },
+  products: text,
+  discount: text,
+  containers: text,
+  total: text,
+});
+
+const SIV_INSTRUCTION = [
+  'This photo is one page of a supplier\'s Delivery Receipt (an SIV). Copy what is printed on it into the fields.',
+  'Copy each value exactly as it is printed. Give null for any value that is not on this page or that you cannot read with certainty.',
+  'Never work a value out from other values, never correct a value that looks wrong, and never guess.',
+  'delivery_no, order_no and load_no are the numbers after "Delivery No", "Ord.No" and "Load No". date is the value after "Date:" as printed.',
+  'payment_terms_days is the number of days in "Payment terms: ... day from billing day". page_number and page_count come from "Page: n of n".',
+  'items: one entry per article row of the item table, in printed order. The "Cash Discount" row under an article belongs to that article: its value under UNIT PRICE is cash_discount_per_case and its value under AMOUNT is cash_discount_amount.',
+  'sub_total_cases is the count printed between ">>" and "<<" under the items.',
+  'empties: one entry per row of the EMPTIES block (code, DEL, RET, NET, DEPOSIT, AMOUNT); empties_total_count and empties_total_amount are its printed totals.',
+  'has_transaction_summary says whether this page has the TRANSACTION SUMMARY; products, discount, containers and total are its values.',
+].join('\n');
+
+// ── The answer → our reading ─────────────────────────────────────────────────
+
+const clean = (v) => (v === null || v === undefined ? null : String(v).trim() || null);
+
+/** "1,234.50", "-55.00", "(55.00)" → centavos; anything else → null. */
+function money(v) {
+  let t = clean(v);
+  if (!t) return null;
+  t = t.replace(/[₱P\s]/g, '');
+  let neg = false;
+  if (/^\(.*\)$/.test(t)) { neg = true; t = t.slice(1, -1); }
+  if (t.startsWith('-')) { neg = true; t = t.slice(1); }
+  if (t.endsWith('-')) { neg = true; t = t.slice(0, -1); }
+  if (!/^(\d{1,3}(,\d{3})*|\d+)?\.\d{2}$/.test(t)) return null;
+  const [whole, cents] = t.split('.');
+  const value = Number((whole || '0').replace(/,/g, '')) * 100 + Number(cents);
+  return neg ? -value : value;
+}
+
+/** A whole count as printed → number, or null. */
+function count(v) {
+  const t = clean(v)?.replace(/[<>\s]/g, '');
+  return t && /^\d{1,6}$/.test(t) ? Number(t) : null;
+}
+
+/** A printed number (Delivery No, article): its digits, or null when it is not one. */
+function digits(v) {
+  const t = clean(v)?.replace(/\s/g, '');
+  return t && /^\d+$/.test(t) ? t : null;
+}
+
+/** "12/03/2026" as printed, or null. */
+function printedDate(v) {
+  const t = clean(v)?.replace(/\s/g, '');
+  return t && /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(t) ? t : null;
+}
+
+const abs = (cents) => (cents === null ? null : Math.abs(cents));
+
+/**
+ * The reader's answer → our reading of one SIV page: the same shape the tablet's own
+ * reader places a page into (sivRead.js placeSivPage), money in centavos, null where
+ * nothing usable was read. Throws ReaderError('unusable') when the answer is not one.
+ */
+function toSivReading(answer) {
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw new ReaderError(NO_READING.unusable);
+  const items = Array.isArray(answer.items) ? answer.items : [];
+  const empties = Array.isArray(answer.empties) ? answer.empties : [];
+  const n = count(answer.page_number);
+  const of = count(answer.page_count);
+  const reading = {
+    kind: 'siv',
+    header: {
+      delivery_no: digits(answer.delivery_no),
+      order_no: digits(answer.order_no),
+      load_no: digits(answer.load_no),
+      date: printedDate(answer.date),
+      terms_days: count(answer.payment_terms_days),
+      page: n && of ? { n, of } : null,
+    },
+    items: items.filter((it) => it && typeof it === 'object').map((it) => ({
+      article_no: digits(it.article_no),
+      description: clean(it.description)?.slice(0, 80) ?? null,
+      cases: count(it.cases),
+      unit_price: money(it.unit_price),
+      amount: money(it.amount),
+      disc_case: abs(money(it.cash_discount_per_case)),
+      disc_amount: abs(money(it.cash_discount_amount)),
+    })),
+    sub_total_cases: count(answer.sub_total_cases),
+    empties: {
+      rows: empties.filter((e) => e && typeof e === 'object').map((e) => ({
+        code: digits(e.code), del: count(e.del), ret: count(e.ret), net: count(e.net),
+        deposit: money(e.deposit), amount: money(e.amount),
+      })),
+      total_count: count(answer.empties_total_count),
+      total_amount: money(answer.empties_total_amount),
+    },
+    summary: {
+      products: money(answer.products),
+      discount: abs(money(answer.discount)),
+      containers: money(answer.containers),
+      total: money(answer.total),
+    },
+  };
+  reading.found = {
+    items: reading.items.length > 0,
+    empties: reading.empties.rows.length > 0,
+    summary: answer.has_transaction_summary === true
+      || Object.values(reading.summary).some((v) => v !== null),
+  };
+  return reading;
+}
+
+/**
+ * Read one SIV page.
+ * @returns {Promise<{ ok: true, reading, usage, model } | { ok: false, kind, usage?, model? }>}
+ */
+async function readSivPage({ bytes, mimeType }, { adapter = currentAdapter() } = {}) {
+  if (!adapter) return { ok: false, kind: NO_READING.off };
+  let out;
+  try {
+    out = await adapter.read({ bytes, mimeType, instruction: SIV_INSTRUCTION, schema: SIV_SCHEMA });
+  } catch (err) {
+    const kind = err instanceof ReaderError ? err.kind : NO_READING.unreachable;
+    return { ok: false, kind, usage: err?.usage || null, model: err?.model || null };
+  }
+  try {
+    return { ok: true, reading: toSivReading(out.answer), usage: out.usage, model: out.model };
+  } catch {
+    return { ok: false, kind: NO_READING.unusable, usage: out.usage, model: out.model };
+  }
+}
+
+module.exports = {
+  NO_READING, SIV_SCHEMA, SIV_INSTRUCTION, currentAdapter, readSivPage, toSivReading,
+  money, count, __setAdapter,
+};

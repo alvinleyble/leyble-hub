@@ -18,8 +18,12 @@ import { TruckloadDayDialog, fmtDay } from '../TruckloadDialogs.jsx';
 import { plural, truckloadNumber } from '../truckloadStatus.js';
 import {
   addPhotos, answerDay, applyAnswers, confirmSession, finished, matchQuestions, newSession, pagesToDiscard,
-  readWaiting, removePage, resumeSession, reviewState,
+  readWaiting, rebuild, removePage, resumeSession, reviewState,
 } from './photoSession.js';
+import { chooseValue } from './reviewMarks.js';
+import {
+  discardServerPhotos, forgetSecondReadings, loadSeconds, retrySecondReadings, runSecondReadings, subscribeSecondReadings,
+} from '../../../offline/secondReadings.js';
 import { isSmallPhoto, pickPhotos, photoSrc, readerAvailable, removePhoto, screenTurn, takePhoto } from './textReader.js';
 import { SivReviewCard } from './ReviewPaperCard.jsx';
 import PhotoViewer from './PhotoViewer.jsx';
@@ -74,6 +78,9 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const [adding, setAdding] = useState(false);
   // The remembered sizes of empties that go back (migration 055), shared by every SIV here.
   const [sizes, setSizes] = useState(new Map());
+  // The second readings of the pages: { records, serverOff } (offline/secondReadings.js).
+  const [seconds, setSeconds] = useState(null);
+  const secondsRef = useRef(null);
 
   // ── The session: held in a ref so the reading loop always works on the latest ──
   const persist = useCallback((s, { now = false } = {}) => {
@@ -131,7 +138,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       await readWaiting({
         get: () => ref.current,
         update: (fn) => update(fn, { now: true }),
-      });
+      }, { seconds: () => secondsRef.current });
     } finally {
       readingRun.current = false;
     }
@@ -139,6 +146,32 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   useEffect(() => {
     if (session?.pages.some((p) => p.state === 'waiting') && readerAvailable()) runReading();
   }, [session, runReading]);
+
+  // Every read page also goes to the server, in the background (offline/secondReadings.js):
+  // its photo is kept there and an SIV page comes back read a second time. The papers are
+  // rebuilt as each answer lands.
+  useEffect(() => {
+    let alive = true;
+    const reload = () => loadSeconds().then((sec) => { if (alive) setSeconds(sec); }).catch(() => {});
+    reload();
+    const off = subscribeSecondReadings(reload);
+    return () => { alive = false; off(); };
+  }, []);
+  const loaded = Boolean(session);
+  useEffect(() => {
+    secondsRef.current = seconds;
+    if (seconds && loaded && ref.current && !ref.current._done) update((s) => rebuild(s, seconds));
+  }, [seconds, loaded, update]);
+  const readPages = (session?.pages || []).filter((p) => p.state === 'read').map((p) => p.id).join(',');
+  useEffect(() => { if (readPages) runSecondReadings().catch(() => {}); }, [readPages]);
+  // Opening the screen asks again for the pages whose second reading stopped, once.
+  const retriedOnOpen = useRef(false);
+  useEffect(() => {
+    if (retriedOnOpen.current || !session || !seconds) return;
+    retriedOnOpen.current = true;
+    const stopped = session.pages.filter((p) => seconds.records.get(p.id)?.state === 'stopped').map((p) => p.id);
+    if (stopped.length) retrySecondReadings(stopped).catch(() => {});
+  }, [session, seconds]);
 
   // Remembered matches go onto the papers as they are read — including the lines a
   // later page adds to an SIV already on screen, so this keys on the unmatched lines.
@@ -205,8 +238,9 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   };
 
   const dropPage = async (pageId) => {
-    const next = await removePage(ref.current, pageId);
+    const next = await removePage(ref.current, pageId, secondsRef.current);
     await update(() => next, { now: true });
+    discardServerPhotos([pageId], next.pages.map((p) => p.id)).catch(() => {});
   };
 
   const onPaper = (id) => (fn) => update((s) => ({
@@ -278,13 +312,21 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
         save: (next) => update(() => next, { now: true }),
         keepPhotos,
         setDay: (t, day) => changeTruckloadDay(t, day, { patch: (u, b) => api.patch(u, b) }),
+        photoIdOf: (pageId) => secondsRef.current?.records.get(pageId)?.photo_id || null,
       });
       const after = reviewState(out.session, { truckloads, findDuplicate: null });
       const done = finished(out.session, after) && !out.refused.length;
       if (done) {
-        for (const pg of pagesToDiscard(out.session)) await removePhoto(pg.photo?.path);
+        const dropped = pagesToDiscard(out.session);
+        for (const pg of dropped) await removePhoto(pg.photo?.path);
         ref.current = { ...out.session, _done: true };
         await removeSession(out.session.id);
+        // A refused or repeated page's photo kept on the server goes; the rest are the
+        // SIVs' now, and this device no longer needs to know about any of them.
+        const droppedIds = dropped.map((pg) => pg.id);
+        await discardServerPhotos(droppedIds, out.session.pages.map((pg) => pg.id).filter((id) => !droppedIds.includes(id)))
+          .catch(() => {});
+        await forgetSecondReadings(out.session.pages.map((pg) => pg.id)).catch(() => {});
       }
       await settleSync();
       setResult({ ...out, done, waiting: (await papersWaiting()) > 0 });
@@ -305,6 +347,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     ref.current = { ...ref.current, pages: [], _done: true };
     for (const pg of all) await removePhoto(pg.photo?.path);
     await removeSession(id);
+    // The photos the server kept of these pages go too (none of them belongs to an SIV).
+    discardServerPhotos(all.map((pg) => pg.id)).catch(() => {});
     onClose();
   };
 
@@ -329,7 +373,9 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       <SivReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
                      productById={productById} onAnswer={() => askMatches(false)} onChangeMatch={changeMatch}
                      onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)} smallPhoto={smallPhotoOf(v.paper)}
-                     sizes={sizes} onSizes={setSizes} truckDay={dayOfPaper(v.paper)} />
+                     sizes={sizes} onSizes={setSizes} truckDay={dayOfPaper(v.paper)}
+                     onChoose={(fieldId, value) => onPaper(v.paper.id)((p) => chooseValue(p, fieldId, value))}
+                     onRetry={() => retrySecondReadings(v.paper.pageIds).catch(() => {})} />
     );
   };
 
@@ -495,7 +541,14 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                 {toRead.length > 0
                   ? 'Reading the photos…'
                   : state.unresolved > 0
-                    ? <span className="text-amber-900 font-semibold">{plural(state.unresolved, 'thing')} to check before Confirm</span>
+                    ? <span className="text-amber-900 font-semibold">
+                        {plural(state.unresolved, 'thing')} to check before Confirm
+                        {state.waitingSecond.length > 0 ? ' · waiting for the second reading' : ''}
+                      </span>
+                    : state.waitingSecond.length > 0
+                      ? <span className="font-semibold" data-testid="photofill-summary-waiting">
+                          Waiting for the second reading of {plural(state.waitingSecond.length, 'SIV')}.
+                        </span>
                     : state.toEnter.length === 0
                       ? 'Nothing left to enter.'
                       : <>

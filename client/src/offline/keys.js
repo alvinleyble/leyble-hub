@@ -170,6 +170,12 @@ export const PHOTO_SESSION_PREFIX = `${NS}photofill.`;
 // storage to its truckload and to the SIV or load manifest it belongs to. The photo
 // files themselves stay where the TextReader bridge put them (files/photos/).
 export const PAPER_PHOTO_PREFIX = `${NS}paperphoto.`;
+// Each read page's trip to the server (offline/secondReadings.js): the id the server
+// kept its photo under, and the second reading of an SIV page, or why there is none yet.
+// One key per page, written only by that module, so it never races the session's own.
+export const SECOND_READING_PREFIX = `${NS}secondread.`;
+// What the server last said: its second reader is off (true) or reads (false).
+export const SECOND_READER_OFF_KEY = `${NS}secondReaderOff`;
 
 // ── PartnerKonnect (Incoming) — readings that could not reach the server yet ──
 //

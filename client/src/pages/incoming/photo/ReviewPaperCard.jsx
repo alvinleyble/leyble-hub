@@ -11,7 +11,9 @@ import {
 import ReturnsSection from '../ReturnsSection';
 import AmountToPay from '../AmountToPay';
 import { plural } from '../truckloadStatus.js';
+import Spinner from '../../../components/ui/Spinner';
 import { fieldName } from './reviewMarks.js';
+import { SECOND_WAITS } from './photoSession.js';
 import PriceMark from '../../../components/priceHistory/PriceMark.jsx';
 import useMarkHistory from '../../../components/priceHistory/useMarkHistory.js';
 import { lineMark } from '../../../utils/priceHistory.js';
@@ -53,7 +55,7 @@ function Cell({ label, value, onChange, flagged, inputMode = 'numeric', type = '
 }
 
 /** The marks of one paper, each with what can be done about it. */
-export function MarkList({ marks, onAccept }) {
+export function MarkList({ marks, onAccept, onChoose = () => {} }) {
   const shown = marks.filter((m) => !m.fixed);
   if (!shown.length) return null;
   return (
@@ -68,6 +70,16 @@ export function MarkList({ marks, onAccept }) {
               {m.accepted && <span className="font-semibold"> Accepted.</span>}
             </p>
           </div>
+          {m.choices?.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-2" data-testid="review-mark-choices">
+              {m.choices.map((c) => (
+                <Button key={c} size="sm" variant="secondary" className="tabular-nums" onClick={() => onChoose(m.fields[0], c)}
+                        data-testid="review-mark-choice">
+                  {c}
+                </Button>
+              ))}
+            </div>
+          )}
           {m.accept && (
             <div className="mt-2 flex justify-end">
               <Button size="sm" variant="secondary" onClick={() => onAccept(m.id, !m.accepted)} data-testid="review-mark-accept">
@@ -88,11 +100,39 @@ function StatusPill({ view }) {
   if (paper.entered) { tone = 'bg-green-100 text-green-800 border-green-300'; text = paper.entered.synced ? 'Entered' : 'Saved · waiting to sync'; }
   else if (leftOut) { tone = 'bg-slate-100 text-slate-700 border-slate-400'; text = 'Left out'; }
   else if (paper.error) { tone = 'bg-red-50 text-red-800 border-red-300'; text = 'Not saved'; }
+  else if (SECOND_WAITS.has(paper.second?.state)) { tone = 'bg-slate-100 text-slate-800 border-slate-400'; text = 'Waiting'; }
   else if (blocking.length) { tone = 'bg-amber-100 text-amber-900 border-amber-400'; text = `${plural(blocking.length, 'thing')} to check`; }
   return (
     <span className={`inline-flex px-2.5 py-0.5 rounded-full text-sm font-semibold border whitespace-nowrap ${tone}`} data-testid="review-paper-status">
       {text}
     </span>
+  );
+}
+
+// The second reading of a paper's pages is not in yet: the paper is not entered until it
+// is. With no connection it is sent by itself when the line is back; a reason it stopped
+// is said in a few words, and asked again only when the person taps Try again.
+export const SECOND_WAITING_TEXT = 'Waiting for the second reading.';
+export const SECOND_STOPPED_TEXT = {
+  limit: 'Waiting: this month\'s limit for the second reader is reached.',
+  key_refused: 'Waiting: the second reader refused the key.',
+  unusable: 'Waiting: the second reader\'s answer could not be used.',
+  too_large: 'Waiting: a photo is larger than 10 MB. Take it again.',
+};
+
+function SecondWaiting({ second, onRetry }) {
+  const stopped = second.state === 'stopped';
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2" role="status" data-testid="review-second-waiting"
+         data-state={second.state} data-why={second.why || ''}>
+      <p className={`flex items-start gap-2 text-base font-semibold ${stopped ? 'text-amber-900' : 'text-slate-800'}`}>
+        {stopped ? <NavIcon name="warning" className="w-5 h-5 mt-0.5 shrink-0 text-amber-700" /> : <Spinner size="sm" />}
+        <span>{stopped ? (SECOND_STOPPED_TEXT[second.why] || SECOND_STOPPED_TEXT.unusable) : SECOND_WAITING_TEXT}</span>
+      </p>
+      {stopped && (
+        <Button size="sm" variant="secondary" onClick={onRetry} data-testid="review-second-retry">Try again</Button>
+      )}
+    </div>
   );
 }
 
@@ -117,7 +157,7 @@ const pagesText = (pages) => {
 };
 
 // The values a "could not be read" mark can point at, each typed in place under it.
-const INLINE_HEADER = new Set(['load_no', 'payment_terms_days', 'printed_total', 'containers_amount']);
+const INLINE_HEADER = new Set(['load_no', 'payment_terms_days', 'printed_total', 'containers_amount', 'invoice_date']);
 const INLINE_LINE = new Set(['article_no', 'cases', 'unit_price', 'discount_per_case']);
 const DECIMAL = new Set(['printed_total', 'containers_amount', 'unit_price', 'discount_per_case']);
 const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
@@ -137,10 +177,13 @@ const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
  * @param {string}   [truckDay]   the day the truck came ('YYYY-MM-DD'): what the amount's
  *                                due date counts from, and what each item's "up or down
  *                                since last time" mark is dated against
+ * @param {Function} [onChoose]   (fieldId, value) a value tapped on a "check it on the paper" mark
+ * @param {Function} [onRetry]    ask the second reader again (it stopped, and said why)
  */
 export function SivReviewCard({
   view, onPaper, onAccept, productById, onAnswer, onChangeMatch, onPhotos, actions,
   sizes = new Map(), onSizes = () => {}, truckDay = null, smallPhoto = false,
+  onChoose = () => {}, onRetry = () => {},
 }) {
   const { paper, marks } = view;
   const locked = Boolean(paper.entered);
@@ -152,7 +195,7 @@ export function SivReviewCard({
   const form = withFullRows(paper.form);
   // Boxes typed in place under the marks, while the card is closed.
   const inline = open || locked ? [] : [...new Set(marks
-    .filter((m) => !m.resolved && (m.type === 'unread' || m.type === 'form'))
+    .filter((m) => !m.resolved && (m.type === 'unread' || m.type === 'form' || m.type === 'differ'))
     .flatMap((m) => m.fields))]
     .filter((id) => {
       const [scope, key, f] = id.split(':');
@@ -187,6 +230,7 @@ export function SivReviewCard({
       : setForm(id);
     return (
       <Cell key={id} label={capital(fieldName(paper, id))} value={value} onChange={onChange} flagged
+            type={field === 'invoice_date' ? 'date' : 'text'}
             inputMode={DECIMAL.has(field) ? 'decimal' : 'numeric'} right={DECIMAL.has(field)}
             testId={`review-fix-${field.replace(/_/g, '-')}`} />
     );
@@ -223,7 +267,8 @@ export function SivReviewCard({
 
         {paper.error && <p role="alert" className="text-base text-red-700 font-medium">{paper.error}</p>}
         {smallPhoto && !locked && <SmallPhotoNote />}
-        {!locked && <MarkList marks={marks} onAccept={onAccept} />}
+        {!locked && !view.leftOut && SECOND_WAITS.has(paper.second?.state) && <SecondWaiting second={paper.second} onRetry={onRetry} />}
+        {!locked && <MarkList marks={marks} onAccept={onAccept} onChoose={onChoose} />}
         {inline.length > 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="review-fix">{inline.map(inlineCell)}</div>
         )}

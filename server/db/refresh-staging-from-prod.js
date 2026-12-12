@@ -15,7 +15,9 @@
 //   --local-target additionally allows a localhost database, for rehearsals only.
 //
 // What it does, in ONE target transaction (any failure leaves staging exactly as it was):
-//   - wipes every business table, plus request_keys (retry keys for rows that are gone);
+//   - wipes every business table, plus request_keys (retry keys for rows that are gone)
+//     and the photos of the papers with their second readings (migration 059), which
+//     are left empty: photos are never copied from production;
 //   - copies in full: users (so logins match production), customers, products (stock as
 //     production has it), customer_product_prices, personnel, stations, user_devices
 //     (the device list, so a newly set-up device never reuses a copied receipt number),
@@ -103,7 +105,8 @@ const COPY = [
     droppedWhere: `created_at >= $1 AND ${ACTIVITY_CUT_REF}`,
   },
 ];
-const WIPE_ONLY = ['request_keys'];
+// The photo tables reference SIVs and truckloads, so they have to be wiped with them.
+const WIPE_ONLY = ['request_keys', 'second_reader_calls', 'paper_photo_bytes', 'paper_photos'];
 const KEEP = ['_migrations', 'app_settings'];
 
 function parseArgs(argv) {

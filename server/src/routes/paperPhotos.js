@@ -1,0 +1,141 @@
+// /api/v1/incoming/photos — photos of the supplier's papers, and their second reading
+// (migration 059). Mounted ahead of /api/v1/incoming so "photos" is never read as an id.
+//
+//   POST   /                 the photo's bytes as the body (Content-Type image/…),
+//                            ?kind=siv|manifest&page_n=&page_of= → { id }. Kept once
+//                            however often it is sent; over 10 MB is refused (413).
+//   POST   /:id/reading      the second reading of a kept SIV page → { photo_id, reading }
+//                            or { photo_id, reading: null, no_reading, error }. A photo
+//                            already read is answered from what was kept, at no cost.
+//   GET    /?delivery_id=    the photos kept with one SIV: ids and page numbers only
+//   GET    /:id              one photo's bytes
+//   DELETE /:id              throw away a photo that belongs to no SIV (a set thrown
+//                            away on the tablet) → { discarded }
+//
+// A photo is never part of any other answer, and never part of what a device downloads
+// to work offline. Nothing here logs a photo, a reading or a key.
+
+const express = require('express');
+const db = require('../db');
+const { requireAuth } = require('../middleware/auth');
+const photos = require('../lib/paperPhotos');
+const store = require('../lib/paperPhotoStore');
+const secondReader = require('../lib/secondReader');
+const spending = require('../lib/secondReader/spending');
+
+const router = express.Router();
+router.use(requireAuth);
+
+const NO_READING_WORDS = {
+  off: 'The second reader is off on this server.',
+  limit: 'This month\'s limit for the second reader is reached.',
+  key_refused: 'The second reader refused the key.',
+  unreachable: 'The second reader could not be reached, or took too long.',
+  unusable: 'The second reader\'s answer could not be used.',
+};
+
+const idParam = (v) => (/^\d{1,9}$/.test(String(v)) ? Number(v) : null);
+
+// Errors here are answered without the error object reaching the shared handler's log:
+// a failed insert could otherwise carry a photo's bytes into it.
+const fail = (res) => res.status(500).json({ error: 'That did not work. Try again.' });
+
+const rawPhoto = express.raw({ type: () => true, limit: photos.MAX_PHOTO_BYTES });
+
+router.post('/', (req, res, next) => rawPhoto(req, res, (err) => {
+  if (err) {
+    if (err.type === 'entity.too.large' || err.status === 413) {
+      return res.status(413).json({ code: 'too_large', error: photos.TOO_LARGE });
+    }
+    return res.status(400).json({ error: 'The photo did not arrive whole. Try again.' });
+  }
+  return next();
+}), async (req, res) => {
+  const buffer = req.body;
+  const mimeType = String(req.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+  const kind = String(req.query.kind || '');
+  if (!Buffer.isBuffer(buffer) || !buffer.length) return res.status(400).json({ error: 'No photo was sent.' });
+  if (buffer.length > photos.MAX_PHOTO_BYTES) return res.status(413).json({ code: 'too_large', error: photos.TOO_LARGE });
+  if (!mimeType.startsWith('image/')) return res.status(400).json({ error: 'Only a photo can be kept.' });
+  if (!photos.KINDS.has(kind)) return res.status(400).json({ error: 'kind must be siv or manifest' });
+  try {
+    const out = await photos.keepPhoto(db, {
+      buffer, mimeType, kind, pageN: req.query.page_n, pageOf: req.query.page_of, userId: req.user.id,
+    });
+    return res.status(out.created ? 201 : 200).json({ id: out.id });
+  } catch {
+    return fail(res);
+  }
+});
+
+router.post('/:id/reading', async (req, res) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(404).json({ error: 'Photo not found' });
+  const noReading = (kind) => res.json({ photo_id: id, reading: null, no_reading: kind, error: NO_READING_WORDS[kind] });
+  try {
+    const { rows: [photo] } = await db.query('SELECT id, kind, mime_type FROM paper_photos WHERE id = $1', [id]);
+    if (!photo) return res.status(404).json({ error: 'Photo not found' });
+    if (photo.kind !== 'siv') return res.status(400).json({ error: 'Only an SIV page is read.' });
+
+    const adapter = secondReader.currentAdapter();
+    if (!adapter) return noReading('off');
+
+    const kept = await db.query(
+      `SELECT reading FROM second_reader_calls WHERE photo_id = $1 AND outcome = 'read'
+        ORDER BY id DESC LIMIT 1`, [id]);
+    if (kept.rows[0]?.reading) return res.json({ photo_id: id, reading: kept.rows[0].reading });
+
+    if (await spending.limitReached(db)) return noReading('limit');
+
+    const bytes = await store.getBytes(db, id);
+    if (!bytes) return res.status(404).json({ error: 'Photo not found' });
+    const out = await secondReader.readSivPage({ bytes, mimeType: photo.mime_type }, { adapter });
+    const cost = spending.costUsd(out.usage, spending.pricesFor(adapter));
+    await spending.recordCall(db, {
+      photoId: id, reader: adapter.name || 'reader', model: out.model, outcome: out.ok ? 'read' : out.kind,
+      usage: out.usage, cost, reading: out.ok ? out.reading : null, userId: req.user.id,
+    });
+    if (!out.ok) return noReading(out.kind);
+    return res.json({ photo_id: id, reading: out.reading });
+  } catch {
+    return fail(res);
+  }
+});
+
+router.get('/', async (req, res) => {
+  const deliveryId = idParam(req.query.delivery_id);
+  if (!deliveryId) return res.status(400).json({ error: 'delivery_id is required' });
+  try {
+    return res.json(await photos.photosOfDelivery(db, deliveryId));
+  } catch {
+    return fail(res);
+  }
+});
+
+router.get('/:id', async (req, res) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(404).json({ error: 'Photo not found' });
+  try {
+    const { rows: [photo] } = await db.query('SELECT mime_type FROM paper_photos WHERE id = $1', [id]);
+    const bytes = photo ? await store.getBytes(db, id) : null;
+    if (!bytes) return res.status(404).json({ error: 'Photo not found' });
+    res.set('Content-Type', photo.mime_type);
+    res.set('Cache-Control', 'private, max-age=86400');
+    return res.send(bytes);
+  } catch {
+    return fail(res);
+  }
+});
+
+router.delete('/:id', async (req, res) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(404).json({ error: 'Photo not found' });
+  try {
+    return res.json({ discarded: await photos.discardUnlinked(db, id) });
+  } catch {
+    return fail(res);
+  }
+});
+
+module.exports = router;
+module.exports.NO_READING_WORDS = NO_READING_WORDS;
