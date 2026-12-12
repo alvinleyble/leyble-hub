@@ -198,7 +198,7 @@ export default function IncomingPage() {
         className={SECTION_GAP}
         value={query}
         onChange={setQuery}
-        placeholder="Delivery No or Load No"
+        placeholder="Delivery / Load No"
         ariaLabel="Find an SIV by its Delivery No, with or without the leading zero, or its Load No"
         testId="siv-list-search"
         active={activeFilters}

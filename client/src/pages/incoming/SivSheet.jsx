@@ -176,6 +176,17 @@ const GapWords = ({ total }) => (total.gap
  * @param {object[]} lines   sheetLines(), already filtered
  * @param {Function} onOpen  (line) open its truckload
  */
+// One label and its figure on a phone card. Each pair keeps its own row, so a long figure
+// on one row never squeezes the labels of the others.
+function CardRow({ label, children }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3">
+      <dt className="min-w-0 text-slate-600">{label}</dt>
+      <dd className="text-right">{children}</dd>
+    </div>
+  );
+}
+
 export default function SivSheet({ lines, onOpen }) {
   const total = sheetTotal(lines);
   const sivNo = (l) => (l.kind === 'siv' ? l.row.delivery_no : undefined);
@@ -197,17 +208,13 @@ export default function SivSheet({ lines, onOpen }) {
                 </div>
                 <div className="shrink-0"><Label line={l} /></div>
               </div>
-              <dl className={`mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-base ${dim(l)}`}>
-                <dt className="text-slate-600">Doc. Date</dt>
-                <dd className="text-right tabular-nums" data-testid="siv-list-doc-date">{arDate(l.day)}</dd>
+              <dl className={`mt-2 space-y-1 text-base ${dim(l)}`}>
+                <CardRow label="Doc. Date"><span className="tabular-nums" data-testid="siv-list-doc-date">{arDate(l.day)}</span></CardRow>
                 {l.kind === 'siv' && (
                   <>
-                    <dt className="text-slate-600">Due Date</dt>
-                    <dd className="text-right"><Due r={l.row} /></dd>
-                    <dt className="text-slate-600">Invoice Amount, by our papers</dt>
-                    <dd className="text-right"><Ours r={l.row} /></dd>
-                    <dt className="text-slate-600">Invoice Amount, on the AR</dt>
-                    <dd className="text-right"><OnAr r={l.row} /></dd>
+                    <CardRow label="Due Date"><Due r={l.row} /></CardRow>
+                    <CardRow label="Invoice Amount, by our papers"><Ours r={l.row} /></CardRow>
+                    <CardRow label="Invoice Amount, on the AR"><OnAr r={l.row} /></CardRow>
                   </>
                 )}
               </dl>
@@ -221,11 +228,9 @@ export default function SivSheet({ lines, onOpen }) {
         {total && (
           <li className="px-4 py-3 bg-slate-50" data-testid="siv-list-total">
             <p className="text-base font-bold text-slate-900">{totalLabel(total)}</p>
-            <dl className="mt-1 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-base text-slate-900">
-              <dt className="text-slate-600">By our papers</dt>
-              <dd className="text-right font-bold tabular-nums" data-testid="siv-list-total-ours">{arAmount(total.ours)}</dd>
-              <dt className="text-slate-600">On the AR</dt>
-              <dd className="text-right tabular-nums" data-testid="siv-list-total-ar">{arAmount(total.ar)}</dd>
+            <dl className="mt-1 space-y-1 text-base text-slate-900">
+              <CardRow label="By our papers"><span className="font-bold tabular-nums" data-testid="siv-list-total-ours">{arAmount(total.ours)}</span></CardRow>
+              <CardRow label="On the AR"><span className="tabular-nums" data-testid="siv-list-total-ar">{arAmount(total.ar)}</span></CardRow>
             </dl>
             <GapWords total={total} />
           </li>
