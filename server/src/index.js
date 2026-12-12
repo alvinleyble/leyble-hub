@@ -17,6 +17,7 @@ const dashboardRoutes = require('./routes/dashboard');
 const versionRoutes = require('./routes/version');
 const healthRoutes = require('./routes/health');
 const partnerKonnectRoutes = require('./routes/partnerkonnect');
+const paperPhotoRoutes = require('./routes/paperPhotos');
 
 const app = express();
 
@@ -82,6 +83,9 @@ app.use('/api/v1/customers', customerRoutes);
 app.use('/api/v1/personnel', personnelRoutes);
 app.use('/api/v1/orders', orderRoutes);
 app.use('/api/v1/stations', stationRoutes);
+// Photos of the supplier's papers take the photo's bytes as the body (up to 10 MB, not
+// through express.json), and sit ahead of /incoming so "photos" is never read as an id.
+app.use('/api/v1/incoming/photos', paperPhotoRoutes);
 app.use('/api/v1/incoming', incomingRoutes);
 app.use('/api/v1/tickets', ticketRoutes);
 app.use('/api/v1/audit', auditRoutes);

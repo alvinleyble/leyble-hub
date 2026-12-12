@@ -18,6 +18,7 @@ const {
 } = require('../lib/truckloads');
 const { loadPartnerKonnectCheck } = require('../lib/sivList');
 const { compactCheck } = require('../lib/partnerKonnectCheck');
+const { linkPhotos } = require('../lib/paperPhotos');
 
 // Matches the partial unique index created by migration 036.
 const DELIVERY_REF_INDEX = 'supplier_deliveries_receipt_number_uniq';
@@ -786,6 +787,12 @@ router.post('/', async (req, res, next) => {
     await insertLines(client, delivery.id, rows);
     await insertEmpties(client, delivery.id, empties);
     await insertReturnedEmpties(client, delivery.id, returned);
+    // Photos of the papers (migration 059): the SIV's own pages, and its truckload's load
+    // manifest pages when this SIV carries them. An older app sends neither.
+    await linkPhotos(client, {
+      deliveryId: delivery.id, truckloadId: truckload.id,
+      photoIds: req.body.photo_ids, manifestPhotoIds: req.body.manifest_photo_ids,
+    });
     if (siv) await rememberMatches(client, rows, req.user.id);
     await rememberSizes(client, returned, req.user.id);
 
