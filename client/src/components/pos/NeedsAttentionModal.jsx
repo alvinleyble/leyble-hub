@@ -8,6 +8,7 @@ import { getReceipt } from '../../offline/receiptHistory';
 import { useToast } from '../ui/Toast';
 import Spinner from '../ui/Spinner';
 import { customerMatches } from '../../utils/customerSearch';
+import { useArDailyFailure, failureLine } from '../../offline/arDaily';
 
 const PHP = (n) =>
   `₱${Number(n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -66,6 +67,8 @@ async function withCustomerNames(list) {
 // details (StatusLight passes it: a red light opens this list, not the popup).
 export default function NeedsAttentionModal({ onClose, onShowSyncDetails }) {
   const { addToast } = useToast();
+  // The AR daily reading's latest failed day, when there is one (Show everything on).
+  const arFailure = useArDailyFailure();
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
   const [customers, setCustomers] = useState([]);
@@ -123,7 +126,7 @@ export default function NeedsAttentionModal({ onClose, onShowSyncDetails }) {
       addToast(successMessage, 'success');
       const updated = await withCustomerNames(await listNeedsAttention());
       setRecords(updated);
-      if (updated.length === 0) {
+      if (updated.length === 0 && !arFailure) {
         onClose?.();
       }
     } catch (err) {
@@ -167,7 +170,7 @@ export default function NeedsAttentionModal({ onClose, onShowSyncDetails }) {
           <div className="flex items-center gap-2">
             <span className="text-xl">⚠️</span>
             <h2 id="attention-list-title" className="text-xl font-bold text-v2-text">
-              Receipts Needing Attention ({records.length})
+              {arFailure ? `Needs Attention (${records.length + 1})` : `Receipts Needing Attention (${records.length})`}
             </h2>
           </div>
           <button
@@ -185,16 +188,28 @@ export default function NeedsAttentionModal({ onClose, onShowSyncDetails }) {
 
         {/* Content */}
         <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5 max-h-[75vh]">
+          {arFailure && (
+            <div
+              data-testid="attention-ar-daily"
+              data-kind={arFailure.kind}
+              className="rounded-xl border border-amber-500/30 bg-v2-bg p-4"
+            >
+              <p className="text-sm font-bold uppercase tracking-wider text-v2-muted">AR daily reading</p>
+              <p className="mt-1 text-base font-semibold text-amber-200" data-testid="attention-ar-daily-line">
+                {failureLine(arFailure)}
+              </p>
+            </div>
+          )}
           {loading ? (
             <div className="flex h-40 items-center justify-center">
               <Spinner size="md" />
             </div>
-          ) : records.length === 0 ? (
+          ) : records.length === 0 ? (arFailure ? null : (
             <div className="py-12 text-center text-v2-muted">
               <p className="text-base font-semibold text-v2-text">No receipts need attention.</p>
               <p className="mt-1 text-sm">All offline receipts have successfully synced or are queued.</p>
             </div>
-          ) : (
+          )) : (
             records.map((rec) => {
               if (isProductCodeClash(rec)) {
                 return <ProductCodeClashCard key={rec.id} record={rec} onResolved={loadAttentionList} />;

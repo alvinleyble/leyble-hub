@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { V25_OFFLINE_CORE } from '../../config/features.js';
 import { useOfflineStatus } from '../../offline/status.js';
 import { useSyncActivity } from '../../offline/sync.js';
+import { useArDailyFailure } from '../../offline/arDaily.js';
 import NeedsAttentionModal from '../pos/NeedsAttentionModal.jsx';
 import SyncDetailsModal from './SyncDetailsModal.jsx';
 import NavIcon from './NavIcon.jsx';
@@ -68,7 +69,10 @@ export function StatusLightButton() {
   const [syncDetailsOpen, setSyncDetailsOpen] = useState(false);
   const wrapRef = useRef(null);
   const { pathname } = useLocation();
-  const { isOnline, waitingCount, needsAttentionCount } = useOfflineStatus();
+  const { isOnline, waitingCount, needsAttentionCount: receiptsNeedingAttention } = useOfflineStatus();
+  // A failed day of the AR daily reading counts as one more (only with Show everything on).
+  const arFailure = useArDailyFailure();
+  const needsAttentionCount = receiptsNeedingAttention + (arFailure ? 1 : 0);
   const { checking, recentlyUpdated } = useSyncActivity();
   const { tone, label } = lightStatus({ isOnline, waitingCount, needsAttentionCount, checking, recentlyUpdated });
   const hasAttention = tone === 'red';

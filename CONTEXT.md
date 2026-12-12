@@ -106,6 +106,10 @@ _Avoid_: silent partial completion, a blocking list of every skipped order
 Many papers, often from several trucks, photographed in one go after the fact rather than as each truck arrives.
 _Avoid_: batch, bulk upload
 
+**Daily reading**:
+The server's own reading of the AR, once each weekday between 4 pm and 6 pm Manila time, with the AR login kept on the server; distinct from a reading a person makes by signing in to the AR from the app's AR screen.
+_Avoid_: sync, auto-login, scrape, background reading
+
 **Second reading**:
 A second, independent reading of each SIV page, made away from the device, that is put together with the device's own reading so a value the two read differently is shown for a person to settle.
 _Avoid_: AI reading, cloud OCR, re-scan

@@ -21,6 +21,7 @@
     "test:siv-returns": "node tests/siv-returns.test.mjs",
     "test:price-history": "node tests/price-history.test.mjs",
     "test:partnerkonnect": "node tests/partnerkonnect.test.mjs",
+    "test:ar-daily-reading": "node tests/ar-daily-reading.test.mjs",
     "partnerkonnect-site": "node fixtures/partnerkonnect-site.mjs"
   },
   "dependencies": {

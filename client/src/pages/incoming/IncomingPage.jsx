@@ -295,7 +295,8 @@ export function ArNotEnteredLine({ check }) {
   if (!readAt || n <= 0) return null;
   return (
     <p className={`${SECTION_GAP} text-base text-slate-700`} data-testid="incoming-ar-not-entered">
-      {n === 1 ? '1 bill on the AR has' : `${n} bills on the AR have`} no papers yet · reading of {fmtDay(readAt)}
+      {n === 1 ? '1 bill on the AR has' : `${n} bills on the AR have`} no papers yet
+      {' · '}{check.statement.read_by_server ? 'daily reading' : 'reading'} of {fmtDay(readAt)}
     </p>
   );
 }

@@ -363,6 +363,8 @@ describe('migration 056', () => {
     const client = await db.connect();
     try {
       await client.query('BEGIN');
+      // Migration 061's attempts point at readings; rolled back with the rest.
+      await client.query('DROP TABLE IF EXISTS ar_daily_attempts');
       await client.query('DROP TABLE IF EXISTS partnerkonnect_offsetting_records');
       await client.query('DROP TABLE IF EXISTS partnerkonnect_documents');
       await client.query('DROP TABLE IF EXISTS partnerkonnect_readings');

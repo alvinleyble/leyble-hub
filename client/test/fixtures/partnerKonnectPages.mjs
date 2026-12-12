@@ -59,7 +59,7 @@ export function sessionExpiredPage() {
 export function portalHomePage({ entryHref }) {
   return frame('Partner KOnnect', `<p>Welcome, ${esc(INVENTED_CUSTOMER)}.</p>
 <table><tr><td><a href="Default.aspx">Home</a></td><td><a href="EditProfile.aspx">Edit Profile</a></td>
-<td><a href="cp.aspx">Change Password</a></td><td><a href="Default.aspx">Log out</a></td></tr>
+<td><a href="cp.aspx">Change Password</a></td><td><a href="Logout.aspx">Log out</a></td></tr>
 <tr><td colspan="4"><a href="${esc(entryHref)}"><img src="images/icons/View Invoices &amp;   Make Payments  .png" alt="View Invoices &amp; Make Payments"></a></td></tr></table>`);
 }
 
