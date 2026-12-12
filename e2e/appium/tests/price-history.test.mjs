@@ -59,10 +59,9 @@ withSession(async (driver) => {
 
   // The second SIV, typed on the device today at a higher MSRP and a smaller discount.
   await navigateTo(driver, 'incoming');
-  await clickTestId(driver, 'truckload-new');
-  await clickTestId(driver, 'truckload-day-save');
-  await waitForTestId(driver, 'truckload-panel');
-  await clickTestId(driver, 'truckload-add-siv');
+  // No truckload is started first: the typed SIV starts the truckload of its Load No.
+  await clickTestId(driver, 'siv-type');
+  await waitForTestId(driver, 'siv-form');
   await setInputValue(driver, 'siv-delivery-no', `82${seq}`);
   await setInputValue(driver, 'siv-load-no', `52${seq}`);
   await setInputValue(driver, 'siv-article-no', article);
