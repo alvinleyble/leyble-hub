@@ -115,7 +115,7 @@ export function resumeSession(session) {
  *   io.get()        the session as it is now
  *   io.update(fn)   apply fn to the session as it is now, persist it, redraw
  */
-export async function readWaiting(io, { read = readPhoto, place = placePage } = {}) {
+export async function readWaiting(io, { read = readPhoto, place = placePage, seconds = () => null } = {}) {
   for (;;) {
     const page = io.get().pages.find((p) => p.state === 'waiting');
     if (!page) break;
@@ -131,7 +131,7 @@ export async function readWaiting(io, { read = readPhoto, place = placePage } = 
     }
     // The page may have been removed while it was being read.
     if (!io.get().pages.some((p) => p.id === page.id)) continue;
-    await io.update((s) => rebuild(setPage(s, page.id, next)));
+    await io.update((s) => rebuild(setPage(s, page.id, next), seconds()));
   }
   return io.get();
 }
@@ -148,20 +148,27 @@ function setPage(session, id, patch) {
   return { ...session, pages: session.pages.map((p) => (p.id === id ? { ...p, ...patch } : p)) };
 }
 
-/** Rebuild the papers from the read pages, keeping the person's work on unchanged ones. */
-export function rebuild(session) {
-  const { papers, setAside, repeats } = buildReviewPapers(session.pages, session.papers);
+/**
+ * Rebuild the papers from the read pages, keeping the person's work on unchanged ones.
+ * @param {object} [seconds]  the second readings ({ records, serverOff }); left out, a
+ *        paper already built keeps whatever second reading it was built with
+ */
+export function rebuild(session, seconds = null) {
+  const { papers, setAside, repeats } = buildReviewPapers(session.pages, session.papers, seconds);
   return { ...session, papers, setAside, repeats };
 }
 
 /** Take a page out (the person removed a photo). Its file is deleted. */
-export async function removePage(session, pageId) {
+export async function removePage(session, pageId, seconds = null) {
   const page = session.pages.find((p) => p.id === pageId);
   if (page) await removePhoto(page.photo?.path);
-  return rebuild({ ...session, pages: session.pages.filter((p) => p.id !== pageId) });
+  return rebuild({ ...session, pages: session.pages.filter((p) => p.id !== pageId) }, seconds);
 }
 
 export const reading = (session) => session.pages.some((p) => p.state === 'waiting' || p.state === 'reading');
+
+// The second reading's states that keep a paper waiting (secondRead.js secondFor).
+export const SECOND_WAITS = new Set(['waiting', 'stopped']);
 
 // ── The review ──────────────────────────────────────────────────────────────
 
@@ -288,11 +295,14 @@ export function reviewState(session, { truckloads = [], findDuplicate = null } =
   const toEnter = view.filter((v) => !v.leftOut && !v.paper.entered);
   const unresolved = toEnter.reduce((n, v) => n + v.blocking.length, 0) + days.length;
   const stillReading = reading(session);
+  // A paper whose second reading is not in is not entered, and Confirm (all or nothing
+  // in this piece) waits for it.
+  const waitingSecond = toEnter.filter((v) => SECOND_WAITS.has(v.paper.second?.state));
 
   return {
     view, dests, destOf, dayQuestions: days, setAside: session.setAside || [],
-    toEnter, unresolved, stillReading,
-    canConfirm: !stillReading && toEnter.length > 0 && unresolved === 0,
+    toEnter, unresolved, stillReading, waitingSecond,
+    canConfirm: !stillReading && toEnter.length > 0 && unresolved === 0 && waitingSecond.length === 0,
   };
 }
 
@@ -346,6 +356,7 @@ export function applyAnswers(session, answers) {
  * @param {Function} io.save         persist the session after each paper
  * @param {Function} io.keepPhotos   keep the photos of the entered papers
  * @param {Function} [io.setDay]     (target, day) change an existing truckload's day
+ * @param {Function} [io.photoIdOf]  (page id) → the server's id of that page's photo, if kept
  * @param {string}   io.profileKey
  * @returns {Promise<{ session, entered, refused, where, dayNotChanged }>}
  */
@@ -365,16 +376,38 @@ export async function confirmSession(session, state, io) {
     return { _local: true, client_key: keys[d.key], received_at: d.day, number_hint: d.number || undefined };
   };
 
+  // The server's ids of the photos it kept: each SIV carries its own pages', and the SIV
+  // a set-aside load manifest goes with (as its photo is kept below) carries the
+  // manifest's, so the server links them to that SIV's truckload. They ride the SIV's
+  // own local-first record, so this works the same with or without a connection.
+  const photoIdOf = io.photoIdOf || (() => null);
+  const idsOf = (pageIds) => [...new Set(pageIds.map(photoIdOf).filter(Boolean))];
+  const manifestFor = new Map();
+  for (const m of state.setAside || []) {
+    const mk = paperNumberKey(m.number);
+    const home = state.toEnter.find((v) => mk && paperNumberKey(v.paper.form.load_no) === mk) || state.toEnter[0];
+    if (!home) continue;
+    manifestFor.set(home.paper.id, [...(manifestFor.get(home.paper.id) || []), ...idsOf(m.pageIds)]);
+  }
+  let manifestCarry = [];
+
   for (const v of state.toEnter) {
     const p = v.paper;
     const d = state.dests.get(state.destOf.get(p.id));
     const target = await targetFor(d);
+    const photoIds = idsOf(p.pageIds);
+    const manifestIds = [...new Set([...manifestCarry, ...(manifestFor.get(p.id) || [])])];
+    const payload = formToPayload({ ...p.form, received_at: d.day });
+    if (photoIds.length) payload.photo_ids = photoIds;
+    if (manifestIds.length) payload.manifest_photo_ids = manifestIds;
     let result;
     try {
-      result = await io.logSiv(formToPayload({ ...p.form, received_at: d.day }), target, { profileKey: io.profileKey });
+      result = await io.logSiv(payload, target, { profileKey: io.profileKey });
     } catch (err) {
       result = { refused: err?.message || 'It did not save.' };
     }
+    // A refused SIV hands its load manifest's photos on to the next one.
+    manifestCarry = result?.refused ? manifestIds : [];
     if (result?.refused) {
       refused.push({ paper: p, reason: result.refused });
       s = await io.save(setPaper(s, p.id, { error: result.refused }));

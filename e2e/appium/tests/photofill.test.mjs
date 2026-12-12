@@ -29,6 +29,32 @@ import { fileURLToPath } from 'node:url';
 import { createDriver, switchToWebview, assert } from '../helpers/driver.js';
 import { loginAs, navigateTo, showEverything } from '../helpers/auth.js';
 import { clickTestId, waitForTestId } from '../helpers/ui.js';
+import { makeTruck } from '../../../client/test/fixtures/syntheticPapers.mjs';
+import { addStandInAnswers, sivAnswers } from '../fixtures/second-reader-answers.mjs';
+
+// The server's second reader. With a backend started with SECOND_READER=stand-in and
+// SECOND_READER_STAND_IN_FILE=<file>, give the same <file> here: every SIV photo this test
+// pushes is answered from it, and the second reader's part of the test runs. Without it
+// the backend's reader is off and the test runs as before there was one.
+const standIn = process.env.SECOND_READER_STAND_IN_FILE || null;
+// The second reader's answers for a truck's clean papers, read exactly as printed.
+function answerCleanTruck(made) {
+  if (!standIn) return;
+  const truck = makeTruck(made.n);
+  const a = sivAnswers(truck.sivA);
+  const [b] = sivAnswers(truck.sivB);
+  const f = (name) => made.files.find((x) => x.endsWith(name));
+  addStandInAnswers(standIn, [
+    [f('clean/2-siv-a-page2.jpg'), a[1]], [f('clean/4-siv-a-page1-sideways.jpg'), a[0]],
+    [f('clean/3-siv-b.jpg'), b], [f('clean/5-siv-b-again.jpg'), b],
+  ]);
+}
+function connection(enabled) {
+  execFileSync(adb, ['-s', serial, 'shell', 'svc', 'wifi', enabled ? 'enable' : 'disable']);
+  // Wi-Fi-only AVDs (including tablets) do not expose the telephony service.
+  const phoneService = execFileSync(adb, ['-s', serial, 'shell', 'service', 'check', 'phone'], { encoding: 'utf8' });
+  if (phoneService.includes(': found')) execFileSync(adb, ['-s', serial, 'shell', 'svc', 'data', enabled ? 'enable' : 'disable']);
+}
 
 const serial = process.env.DEVICE_UDID || 'emulator-5558';
 const apiBase = process.env.TEST_API_URL;
@@ -75,14 +101,20 @@ async function pageStates(driver) {
   return driver.execute(() => [...document.querySelectorAll('[data-testid="photofill-page"]')]
     .map((p) => ({ state: p.dataset.state, refusal: p.dataset.refusal || '', caption: p.querySelector('[data-testid="photofill-page-caption"]')?.textContent.trim() })));
 }
-async function waitReadingDone(driver, count, label, { onReading } = {}) {
+async function waitReadingDone(driver, count, label, { onReading, second = Boolean(standIn) } = {}) {
   let shot = false;
   await driver.waitUntil(async () => {
     const pages = await pageStates(driver);
     if (!shot && onReading && pages.some((p) => p.state === 'reading')) { shot = true; await onReading(); }
     return pages.length === count && pages.every((p) => p.state !== 'waiting' && p.state !== 'reading');
   }, { timeout: 180000, interval: 1500, timeoutMsg: `${label}: the photos were not all read` });
+  if (second) await waitSecondReadings(driver, label);
   return pageStates(driver);
+}
+// Every paper's second reading is in: no paper says it is waiting for it.
+async function waitSecondReadings(driver, label) {
+  await driver.waitUntil(async () => !(await driver.execute(() => Boolean(document.querySelector('[data-testid="review-second-waiting"]')))),
+    { timeout: 120000, interval: 1500, timeoutMsg: `${label}: the second reading did not come in` });
 }
 
 // Ticks every photo the picker shows, checking each tick took, then taps Done.
@@ -150,6 +182,8 @@ async function run() {
   const n = Number(String(Date.now()).slice(-5));
   const made = JSON.parse(execFileSync('node', [path.join(here, '../fixtures/make-photofill-papers.mjs'), `${output}/papers`, String(n)], { encoding: 'utf8' }));
   const file = (name) => made.files.find((f) => f.endsWith(name));
+  // Both readers read the first truck alike: the papers are Ready with no mark, as before.
+  answerCleanTruck(made);
 
   // What each article on these papers should land on: a match the backend already
   // remembers, or a throwaway product this run answers the question with.
@@ -324,6 +358,7 @@ async function run() {
     const n2 = (n + 50000) % 100000;
     const made2 = JSON.parse(execFileSync('node', [path.join(here, '../fixtures/make-photofill-papers.mjs'), `${output}/papers2`, String(n2)], { encoding: 'utf8' }));
     const file2 = (name) => made2.files.find((f) => f.endsWith(name));
+    answerCleanTruck(made2);
     const [sivA2, sivB2] = made2.delivery_nos;
 
     // One SIV from the list: no truckload is started first, the SIV starts the truckload
@@ -435,10 +470,136 @@ async function run() {
     await clickTestId(driver, 'photofill-discard-yes');
     await driver.waitUntil(async () => (await cardCount(driver)) === before2, { timeout: 10000, timeoutMsg: 'the left-behind card is still on the Incoming list' });
     assert(true, 'a card left behind with its photo file gone opens and is thrown away');
+
+    if (standIn) await secondReader(driver, n);
   } finally {
     await driver.deleteSession().catch(() => {});
     removeTestPhotos();
   }
+}
+
+// ── The second reader ─────────────────────────────────────────────────────────
+// A third truck. SIV B: the second reader reads a price otherwise, and the paper's own
+// sums settle it on the device's reading — no mark. The SIV of another truck: the two
+// read its Load No differently and nothing settles it — one mark with the two values to
+// tap. Then the photo the server kept is shown on the SIV's page when this device no
+// longer holds it. Last, SIV A read with no connection: the paper waits, says so, Confirm
+// waits, and it finishes by itself when the connection is back.
+async function secondReader(driver, n) {
+  const n3 = (n + 25000) % 100000;
+  const made3 = JSON.parse(execFileSync('node', [path.join(here, '../fixtures/make-photofill-papers.mjs'), `${output}/papers3`, String(n3)], { encoding: 'utf8' }));
+  const file3 = (name) => made3.files.find((f) => f.endsWith(name));
+  const truck = makeTruck(made3.n);
+  const otherLoad = `57${String(made3.n).padStart(5, '0')}`;
+  addStandInAnswers(standIn, [
+    [file3('clean/3-siv-b.jpg'), sivAnswers(truck.sivB, ([p]) => [{ ...p, items: p.items.map((it, i) => (i === 0 ? { ...it, unit_price: '430.00', amount: null } : it)) }])[0]],
+    [file3('marks/3-siv-other-truck.jpg'), sivAnswers(truck.sivOther, ([p]) => [{ ...p, load_no: otherLoad }])[0]],
+  ]);
+
+  await clickTestId(driver, 'truckload-photo');
+  await waitForTestId(driver, 'photofill-take');
+  onlyThesePhotos([file3('clean/3-siv-b.jpg'), file3('marks/3-siv-other-truck.jpg')]);
+  await pickAll(driver, 2);
+  await waitReadingDone(driver, 2, 'second reader: two SIVs');
+  const cards = await driver.execute(() => [...document.querySelectorAll('[data-testid="review-siv"]')].map((c) => ({
+    no: c.dataset.deliveryNo,
+    marks: [...c.querySelectorAll('[data-testid="review-mark"]')].map((m) => m.dataset.mark),
+    choices: [...c.querySelectorAll('[data-testid="review-mark-choice"]')].map((b) => b.textContent.trim()),
+  })));
+  const b = cards.find((c) => c.no === truck.sivB.delivery_no);
+  const other = cards.find((c) => c.no === truck.sivOther.delivery_no);
+  assert(b && b.marks.length === 0, `a price the two read differently, settled by the paper's sums: no mark (${JSON.stringify(b)})`);
+  assert(other && other.marks.join() === 'differ' && other.choices.join() === `${truck.sivOther.load_no},${otherLoad}`,
+    `a Load No the two read differently: one mark, its two values to tap (${JSON.stringify(other)})`);
+  await driver.execute((no) => document.querySelector(`[data-testid="review-siv"][data-delivery-no="${no}"]`)?.scrollIntoView({ block: 'start' }), truck.sivOther.delivery_no);
+  await driver.saveScreenshot(`${shots}/photofill-second-two-values.png`);
+  // Tap the Load No the paper really has.
+  await driver.execute((no, value) => {
+    const card = document.querySelector(`[data-testid="review-siv"][data-delivery-no="${no}"]`);
+    [...card.querySelectorAll('[data-testid="review-mark-choice"]')].find((x) => x.textContent.trim() === value).click();
+  }, truck.sivOther.delivery_no, truck.sivOther.load_no);
+  await driver.waitUntil(async () => !(await driver.execute(() => Boolean(document.querySelector('[data-testid="review-mark-choice"]')))),
+    { timeout: 10000, timeoutMsg: 'the tapped value did not settle the mark' });
+  // SIV B's price is the device's — the one the paper's Total adds up with.
+  await driver.execute((no) => document.querySelector(`[data-testid="review-siv"][data-delivery-no="${no}"] [data-testid="review-siv-toggle"]`).click(), truck.sivB.delivery_no);
+  const prices = await driver.execute((no) => [...document.querySelectorAll(`[data-testid="review-siv"][data-delivery-no="${no}"] [data-testid="review-unit-price"]`)].map((i) => i.value), truck.sivB.delivery_no);
+  assert(prices[0] === '480.00', `the price the sums settle is the one filled (${prices.join(', ')})`);
+  await driver.execute((no) => document.querySelector(`[data-testid="review-siv"][data-delivery-no="${no}"] [data-testid="review-siv-toggle"]`).click(), truck.sivB.delivery_no);
+  while (await answerDayIfAsked(driver)) { /* one per truckload */ }
+  await driver.saveScreenshot(`${shots}/photofill-second-clean.png`);
+  await confirmAndDone(driver);
+
+  // The server kept SIV B's photo, linked at Confirm, with its own second reading.
+  let sivB = null;
+  await driver.waitUntil(async () => {
+    const list = await api(`/incoming/truckloads?q=${truck.sivB.load_no}`);
+    sivB = list.flatMap((t) => t.sivs || []).find((s) => s.delivery_no === truck.sivB.delivery_no) || null;
+    return Boolean(sivB?.id);
+  }, { timeout: 60000, interval: 2000, timeoutMsg: 'SIV B did not reach the server' });
+  const kept = await api(`/incoming/photos?delivery_id=${sivB.id}`);
+  assert(kept.length === 1, `the server holds SIV B's photo, linked to it at Confirm (${kept.length})`);
+  const reread = await api(`/incoming/photos/${kept[0].id}/reading`, { method: 'POST', body: {} });
+  assert(reread.reading?.items?.[0]?.unit_price === 43000, 'and the second reading it kept is the one that read the price otherwise');
+
+  // On a device that does not hold the photo, the SIV's page shows the server's.
+  await driver.executeAsync((done) => {
+    const prefs = window.Capacitor.Plugins.Preferences;
+    prefs.keys().then(({ keys }) => Promise.all(keys.filter((k) => k.startsWith('v25.paperphoto.')).map((key) => prefs.remove({ key }))))
+      .then(() => done(true), () => done(false));
+  });
+  await navigateTo(driver, 'dashboard');
+  await navigateTo(driver, 'incoming');
+  await driver.waitUntil(async () => driver.execute((no) => {
+    const row = [...document.querySelectorAll('[data-testid="siv-list-row"]')].find((r) => r.offsetParent && r.dataset.deliveryNo === no);
+    if (!row) return false;
+    row.click();
+    return true;
+  }, truck.sivB.delivery_no), { timeout: 30000, interval: 2000, timeoutMsg: 'SIV B is not on the Incoming sheet' });
+  await waitForTestId(driver, 'truckload-panel');
+  await driver.execute((no) => {
+    const li = [...document.querySelectorAll('[data-testid="truckload-siv"]')].find((x) => x.textContent.includes(no));
+    if (li && !li.querySelector('[data-testid="siv-server-photo"], [data-testid="siv-photos"]')) li.querySelector('[data-testid="truckload-siv-toggle"]').click();
+  }, truck.sivB.delivery_no);
+  await driver.waitUntil(async () => driver.execute(() => Boolean(document.querySelector('[data-testid="siv-server-photo-thumb"] img'))),
+    { timeout: 30000, interval: 1000, timeoutMsg: 'the SIV page did not show the photo kept on the server' });
+  await driver.execute(() => document.querySelector('[data-testid="siv-server-photo"]')?.scrollIntoView({ block: 'center' }));
+  await driver.saveScreenshot(`${shots}/photofill-second-kept-photo.png`);
+  assert(true, 'the SIV page shows its photo from the server, fetched when opened');
+  await driver.execute(() => document.querySelector('[aria-label="Close truckload"]')?.click());
+  await driver.waitUntil(async () => !(await (await driver.$('[data-testid="truckload-panel"]')).isExisting()), { timeout: 10000 });
+
+  // No connection: read on the device at once; the paper waits for its second reading.
+  const a = sivAnswers(truck.sivA);
+  addStandInAnswers(standIn, [[file3('clean/2-siv-a-page2.jpg'), a[1]], [file3('clean/4-siv-a-page1-sideways.jpg'), a[0]]]);
+  await clickTestId(driver, 'truckload-photo');
+  await waitForTestId(driver, 'photofill-take');
+  onlyThesePhotos([file3('clean/2-siv-a-page2.jpg'), file3('clean/4-siv-a-page1-sideways.jpg')]);
+  connection(false);
+  try {
+    await pickAll(driver, 2);
+    await waitReadingDone(driver, 2, 'second reader: no connection', { second: false });
+    await waitForTestId(driver, 'review-second-waiting');
+    const waitingText = await driver.execute(() => document.querySelector('[data-testid="review-second-waiting"]').textContent.trim());
+    assert(waitingText === 'Waiting for the second reading.', `the paper says it waits for its second reading ("${waitingText}")`);
+    const filled = await driver.execute(() => document.querySelector('[data-testid="review-delivery-no"]')?.value);
+    assert(filled === truck.sivA.delivery_no, `the device's own reading shows at once (${filled})`);
+    await answerDayIfAsked(driver);
+    await driver.saveScreenshot(`${shots}/photofill-second-waiting.png`);
+    const summary = await driver.execute(() => document.querySelector('[data-testid="photofill-summary"]').textContent.trim());
+    assert(/Waiting for the second reading of 1 SIV/.test(summary), `the Confirm area says what it waits for ("${summary}")`);
+    assert(await driver.execute(() => document.querySelector('[data-testid="photofill-confirm"]').disabled), 'Confirm waits');
+    await driver.execute(() => document.querySelector('[data-testid="photofill-confirm"]').scrollIntoView({ block: 'end' }));
+    await driver.saveScreenshot(`${shots}/photofill-second-confirm-waits.png`);
+  } finally {
+    connection(true);
+  }
+  // Back: it is sent by itself, and the paper is Ready.
+  await waitSecondReadings(driver, 'second reader: connection back');
+  await driver.waitUntil(async () => !(await driver.execute(() => document.querySelector('[data-testid="photofill-confirm"]').disabled)),
+    { timeout: 30000, interval: 1000, timeoutMsg: 'Confirm did not open once the second reading came in' });
+  const status = await driver.execute(() => document.querySelector('[data-testid="review-paper-status"]').textContent.trim());
+  assert(status === 'Ready', `with the connection back the second reading came in by itself: ${status}`);
+  await confirmAndDone(driver);
 }
 
 run().then(() => console.log('photofill: all passed')).catch((err) => {

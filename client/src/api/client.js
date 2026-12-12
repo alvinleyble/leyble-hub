@@ -191,7 +191,13 @@ async function request(path, options = {}) {
   // rather than the impersonation header ADR 0017 §5 deleted. A 401 on such a request
   // forgets THAT account's token and nothing else: it is a stale credential for someone
   // who is not even using the device, not a reason to sign the current person out.
-  const { profileKey: _localAuthor, accountKey, ...fetchOptions } = options;
+  //
+  // `timeoutMs` gives one request a longer deadline than REQUEST_TIMEOUT_MS — only for a
+  // call that is slow by its nature (a photo's second reading), never for an order write.
+  // `binary: true` answers with the body as a Blob (a kept photo) instead of JSON.
+  const {
+    profileKey: _localAuthor, accountKey, timeoutMs = REQUEST_TIMEOUT_MS, binary = false, ...fetchOptions
+  } = options;
   const asAccount = Boolean(accountKey);
   const appVer = getAppVersion();
   const appBld = getAppBuild();
@@ -254,7 +260,7 @@ async function request(path, options = {}) {
     let timedOut = false;
     let callerAborted = false;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, REQUEST_TIMEOUT_MS);
+    const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
     let onCallerAbort;
     if (callerSignal) {
       if (callerSignal.aborted) {
@@ -362,6 +368,7 @@ async function request(path, options = {}) {
   }
 
   const contentType = res.headers.get('Content-Type') || '';
+  if (binary && res.ok && !contentType.includes('application/json')) return res.blob();
   const data = contentType.includes('application/json') ? await res.json() : null;
 
   if (!res.ok) {

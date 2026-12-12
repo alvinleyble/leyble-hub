@@ -17,9 +17,9 @@ import { paperNumberKey } from '../utils/sivTotals.js';
 //    Delivery No) or load manifest (by Shipment Number) it belongs to. Found again by
 //    those numbers, so a paper moved to another truckload takes its photos with it.
 //
-// Nothing here is ever sent anywhere. A later server copy would read these records and
-// upload the files they name; the records already carry everything it would need, and
-// nothing is built for it now.
+// The server keeps a copy too (migration 059): each read page's photo is sent once, in
+// the background, by offline/secondReadings.js, which reads the session's files and
+// keeps its own records — nothing here is sent from this module.
 
 const sessionKey = (id) => `${PHOTO_SESSION_PREFIX}${id}`;
 const photoKey = (id) => `${PAPER_PHOTO_PREFIX}${id}`;
