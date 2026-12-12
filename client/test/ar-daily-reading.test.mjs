@@ -27,7 +27,7 @@ const require = createRequire(import.meta.url);
 const ArDailyReadingRow = (await import('../src/pages/settings/ArDailyReadingRow.jsx')).default;
 const SettingsList = (await import('../src/pages/settings/SettingsList.jsx')).default;
 const NeedsAttentionModal = (await import('../src/components/pos/NeedsAttentionModal.jsx')).default;
-const { StatusLightButton } = await import('../src/components/layout/StatusLight.jsx');
+const { StatusLightButton, lightStatus } = await import('../src/components/layout/StatusLight.jsx');
 
 const h = React.createElement;
 const settle = () => act(async () => { for (let i = 0; i < 30; i++) await new Promise((r) => setTimeout(r, 0)); });
@@ -91,8 +91,11 @@ beforeEach(async () => {
   };
   api.del = async (path) => { calls.push(['DELETE', path]); return status(); };
 });
+const setOnLine = (value) => Object.defineProperty(navigator, 'onLine', { value, configurable: true });
+
 afterEach(() => {
   while (mounted.length) mounted.pop()();
+  setOnLine(true);
   Object.assign(api, saved_);
   stopReachabilityWatcher();
   __resetStatusState();
@@ -331,6 +334,28 @@ test('the light turns red for a failed day, and goes back once a later reading i
   await settle();
   assert.equal(q(light, 'attention-ar-daily'), null, 'gone after a later reading');
   assert.equal(q(light, 'status-light').dataset.tone, 'green');
+});
+
+test('offline, the light stays orange Offline over a failed day, and a tap opens the connection popup', async () => {
+  setOnLine(false);
+  answers.daily = () => saved({ failure: { day: '2026-12-14', kind: 'page' } });
+  const light = render(h(StatusLightButton));
+  await settle();
+  assert.equal(q(light, 'status-light').dataset.tone, 'orange');
+  assert.equal(q(light, 'status-light').getAttribute('aria-label'), 'Connection status: Offline');
+  light.click(q(light, 'status-light'));
+  await settle();
+  assert.ok(q(light, 'status-light-popup'), 'the same connection and sync popup as before');
+  assert.equal(q(light, 'attention-ar-daily'), null);
+});
+
+test('the light: the daily reading counts only while online; receipts needing attention outrank offline as before', () => {
+  assert.deepEqual(lightStatus({ isOnline: true, arAttention: true }), { tone: 'red', label: '1 needs attention' });
+  assert.deepEqual(lightStatus({ isOnline: true, needsAttentionCount: 1, arAttention: true }), { tone: 'red', label: '2 need attention' });
+  assert.deepEqual(lightStatus({ isOnline: false, arAttention: true, waitingCount: 2 }), { tone: 'orange', label: 'Offline · 2 waiting' });
+  assert.deepEqual(lightStatus({ isOnline: false, needsAttentionCount: 2 }), { tone: 'red', label: '2 need attention' });
+  assert.deepEqual(lightStatus({ isOnline: false, needsAttentionCount: 2, arAttention: true }), { tone: 'red', label: '2 need attention' },
+    'offline, only the receipts count, exactly as before');
 });
 
 test('offline, the last answer held on this device is shown', async () => {

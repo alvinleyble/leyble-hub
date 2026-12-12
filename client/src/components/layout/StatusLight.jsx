@@ -41,9 +41,14 @@ const TONES = {
  * Maps the offline core's state onto one of the light's four colours and the words the
  * tap shows. Precedence is the old marker's: attention, then offline, then checking,
  * then waiting. "Updated just now" stays green only once nothing is left to send.
+ * `arAttention` (the AR daily reading's failed day or stop) counts as one more item
+ * needing attention only while online: offline outranks it, never the receipts.
  */
-export function lightStatus({ isOnline, waitingCount = 0, needsAttentionCount = 0, checking = false, recentlyUpdated = false }) {
+export function lightStatus({
+  isOnline, waitingCount = 0, needsAttentionCount: receipts = 0, arAttention = false, checking = false, recentlyUpdated = false,
+}) {
   const waiting = waitingCount > 0 ? ` · ${waitingCount} waiting` : '';
+  const needsAttentionCount = receipts + (arAttention && isOnline ? 1 : 0);
   if (needsAttentionCount > 0) {
     return { tone: 'red', label: `${needsAttentionCount} ${needsAttentionCount === 1 ? 'needs' : 'need'} attention${waiting}` };
   }
@@ -69,12 +74,13 @@ export function StatusLightButton() {
   const [syncDetailsOpen, setSyncDetailsOpen] = useState(false);
   const wrapRef = useRef(null);
   const { pathname } = useLocation();
-  const { isOnline, waitingCount, needsAttentionCount: receiptsNeedingAttention } = useOfflineStatus();
-  // A failed day of the AR daily reading, or its stop, counts as one more (only with Show everything on).
+  const { isOnline, waitingCount, needsAttentionCount } = useOfflineStatus();
+  // The AR daily reading's failed day or stop (only with Show everything on).
   const arFailure = useArDailyFailure();
-  const needsAttentionCount = receiptsNeedingAttention + (arFailure ? 1 : 0);
   const { checking, recentlyUpdated } = useSyncActivity();
-  const { tone, label } = lightStatus({ isOnline, waitingCount, needsAttentionCount, checking, recentlyUpdated });
+  const { tone, label } = lightStatus({
+    isOnline, waitingCount, needsAttentionCount, arAttention: Boolean(arFailure), checking, recentlyUpdated,
+  });
   const hasAttention = tone === 'red';
 
   // Moving to another page puts the popup away, like any tap outside it.

@@ -54,8 +54,9 @@ sign-in is unchanged.
   failure, its day and its kind, and gone after a later reading by the server. While the
   job has stopped itself, the line says so instead, with the cause in a few words, and
   asks for the AR login to be typed again in Settings; it never reads as a plain failure
-  while nothing will run again. Behind Settings > Show everything, like the rest of
-  Incoming Supplies.
+  while nothing will run again. The status light turns red for it only while the device
+  is online: offline, the light stays orange as before. Behind Settings > Show
+  everything, like the rest of Incoming Supplies.
 
 ## Considered
 
