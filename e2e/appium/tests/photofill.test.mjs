@@ -215,8 +215,8 @@ async function run() {
     pages = await waitReadingDone(driver, 6, 'second pick');
     const refusals = pages.filter((p) => p.state === 'refused').map((p) => p.refusal).sort();
     assert(JSON.stringify(refusals) === JSON.stringify(['not-paper']), `the page that is no paper was refused, and nothing for its size (${refusals.join(', ')})`);
-    const repeats = await driver.$('[data-testid="photofill-repeats"]');
-    assert(await repeats.isDisplayed(), `the person is told SIV B was photographed twice: "${(await repeats.getText()).trim()}"`);
+    assert(await driver.execute(() => document.querySelectorAll('[data-testid="review-siv"]').length) === 2,
+      'SIV B photographed twice is counted once: still two SIVs to review');
     await driver.execute(() => document.querySelector('[data-testid="photofill-page"][data-state="refused"]')?.scrollIntoView({ block: 'center' }));
     await driver.saveScreenshot(`${shots}/photofill-refused.png`);
 

@@ -140,8 +140,8 @@ async function run() {
     const sizes = await api('/incoming/empty-sizes');
     assert(sizes.some((s) => s.name === sizeName), 'the new size is remembered for every device');
 
-    // The list by SIV, found with PartnerKonnect's leading zero.
-    await driver.execute(() => document.querySelector('[aria-label="Close truckload"]').click());
+    // The list by SIV, found with PartnerKonnect's leading zero. The SIV was typed from
+    // the Incoming list, so that list is what the form closed back to.
     await clickTestId(driver, 'siv-list-open');
     await waitForTestId(driver, 'siv-list-screen');
     await setInputValue(driver, 'siv-list-search', `0${deliveryNo}`);
