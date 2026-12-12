@@ -409,6 +409,37 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
   };
 }
 
+/**
+ * The Doc. Date of each Delivery No.'s own line — its earliest bill line, the same line
+ * the check's due date comes from — among the documents given (one reading's). A
+ * Delivery No. with no bill line there (only a credit, or only what an offset left) is
+ * not in the answer. Used to date a truckload whose day is still a first guess
+ * (lib/truckDays.js); nothing here is compared.
+ *
+ * @param {object} o
+ * @param {object[]} o.documents   documents as documentsFrom (lib/partnerKonnect.js) gives them
+ * @param {object[]} o.offsetting  every kept offsetting record
+ * @returns {Map<string, string>}  Delivery No. key → 'YYYY-MM-DD'
+ */
+function ownBillDocDates({ documents = [], offsetting = [] } = {}) {
+  const docKeys = new Set(documents.map((d) => paperNumberKey(d?.document_no)).filter(Boolean));
+  const remainders = remainderDocumentKeys(offsetting, docKeys);
+  const linesByKey = new Map();
+  for (const doc of documents) {
+    if (!doc?.document_no) continue;
+    const key = paperNumberKey(doc.delivery_no || deliveryNoFrom(doc.assignment_no));
+    if (!key) continue;
+    if (!linesByKey.has(key)) linesByKey.set(key, []);
+    linesByKey.get(key).push(lineFrom(doc, remainders));
+  }
+  const out = new Map();
+  for (const [key, lines] of linesByKey) {
+    const own = billLines(lines)[0];
+    if (own?.doc_date) out.set(key, own.doc_date);
+  }
+  return out;
+}
+
 const COMPACT_FIELDS = ['outcome', 'why', 'reading_at', 'pk_total', 'pk_due_date', 'should_ask', 'gap',
   'amount_differs', 'due_compared', 'due_gap_days', 'due_differs', 'reason', 'missing', 'maybe', 'on_statement'];
 
@@ -421,5 +452,5 @@ function compactCheck(result) {
 }
 
 module.exports = {
-  BUSINESS_DAYS_TO_REACH, manilaDay, addBusinessDays, comparePartnerKonnect, compactCheck,
+  BUSINESS_DAYS_TO_REACH, manilaDay, addBusinessDays, comparePartnerKonnect, compactCheck, ownBillDocDates,
 };

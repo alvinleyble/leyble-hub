@@ -1077,7 +1077,8 @@ describe('GET /partnerkonnect/check and each SIV\'s outcome on GET /incoming/siv
       n = 0;
       await call('/partnerkonnect/check');
       assert.equal(n, first);
-      assert.ok(n <= 8, `${n} queries (the sign-in check, the SIVs and their parts, the kept documents, records and readings)`);
+      // + 1, in parallel with the rest: how often the truck's first-guess day was right.
+      assert.ok(n <= 9, `${n} queries (the sign-in check, the SIVs and their parts, the kept documents, records and readings, the guesses)`);
     } finally {
       db.query = realQuery;
     }

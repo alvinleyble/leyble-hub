@@ -21,6 +21,7 @@ import PhotoFillScreen from './photo/PhotoFillScreen.jsx';
 import PartnerKonnectScreen from './partnerkonnect/PartnerKonnectScreen.jsx';
 import SivSheet, { dayOf, filterLines, sheetLines } from './SivSheet.jsx';
 import { listSessions, subscribePhotoSessions } from '../../offline/paperPhotos.js';
+import { loadPartnerKonnectCheck } from '../../offline/partnerKonnectCheck.js';
 import { fmtDay } from './TruckloadDialogs.jsx';
 import { plural } from './truckloadStatus.js';
 
@@ -57,16 +58,20 @@ export default function IncomingPage() {
   const [photosClosed, setPhotosClosed] = useState(0);
   // The AR itself, inside the app: sign in, and its statement is read and kept.
   const [partnerKonnect, setPartnerKonnect] = useState(false);
+  const [arCheck, setArCheck] = useState(null);
 
   // ADR 0015 §9 — both lists read offline from the copy held last. The find box and
   // the filters work on the sheet's lines here, online or not.
   const load = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
-    const [held, sivs] = await Promise.all([
+    const [held, sivs, ar] = await Promise.all([
       loadWithCache(TRUCKLOADS_CACHE, () => api.get('/incoming/truckloads'), { dateField: 'received_at' })
         .catch(() => null),
       loadSivList(),
+      // An older server, or nothing held offline: no line, nothing else changes.
+      loadPartnerKonnectCheck().catch(() => null),
     ]);
+    setArCheck(ar?.data || null);
     if (held) setTruckloads(Array.isArray(held.data) ? held.data : []);
     else addToast('Offline and this device has no deliveries saved yet — connect once to set it up.', 'error');
     setSivRows(sivs.rows);
@@ -171,6 +176,7 @@ export default function IncomingPage() {
           Coca-Cola articles and prices
         </Button>
       </div>
+      <ArNotEnteredLine check={arCheck} />
 
       {sessions.length > 0 && (
         <div className={`${SECTION_GAP} space-y-2`} data-testid="photofill-unfinished">
@@ -275,5 +281,21 @@ export default function IncomingPage() {
         />
       )}
     </Page>
+  );
+}
+
+/**
+ * One quiet line once there is an AR reading: how many of its bills have no papers in the
+ * app yet — the AR check's own "not entered" count, never worked out a second way — and
+ * the day of the reading it rests on. None before a reading, none at 0.
+ */
+export function ArNotEnteredLine({ check }) {
+  const n = check?.counts?.not_entered || 0;
+  const readAt = check?.statement?.read_at;
+  if (!readAt || n <= 0) return null;
+  return (
+    <p className={`${SECTION_GAP} text-base text-slate-700`} data-testid="incoming-ar-not-entered">
+      {n === 1 ? '1 bill on the AR has' : `${n} bills on the AR have`} no papers yet · reading of {fmtDay(readAt)}
+    </p>
   );
 }

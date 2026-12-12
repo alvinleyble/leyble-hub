@@ -7,7 +7,7 @@ import { useToast } from '../../../components/ui/Toast';
 import { checkIsOnline } from '../../../offline/status.js';
 import { getCachedProducts } from '../../../offline/catalogue.js';
 import { loadArticleMatches } from '../../../offline/articleMatches.js';
-import { changeTruckloadDay, logSivIntoTruckload, queuedPapers } from '../../../offline/truckloads.js';
+import { logSivIntoTruckload, queuedPapers } from '../../../offline/truckloads.js';
 import { keepPhotos, loadSession, removeSession, saveSession } from '../../../offline/paperPhotos.js';
 import { drainOutbox } from '../../../offline/outbox.js';
 import { paperNumberKey } from '../../../utils/sivTotals.js';
@@ -17,7 +17,7 @@ import { loadEmptySizes } from '../../../offline/emptySizes.js';
 import { TruckloadDayDialog, fmtDay } from '../TruckloadDialogs.jsx';
 import { plural, truckloadNumber } from '../truckloadStatus.js';
 import {
-  addPhotos, answerDay, applyAnswers, confirmSession, finished, matchQuestions, newSession, pagesToDiscard,
+  addPhotos, answerDay, applyAnswers, confirmSession, enteredWhere, finished, matchQuestions, newSession, pagesToDiscard,
   readWaiting, rebuild, removePage, resumeSession, reviewState,
 } from './photoSession.js';
 import { chooseValue } from './reviewMarks.js';
@@ -28,11 +28,14 @@ import { isSmallPhoto, pickPhotos, photoSrc, readerAvailable, removePhoto, scree
 import { SivReviewCard } from './ReviewPaperCard.jsx';
 import PhotoViewer from './PhotoViewer.jsx';
 
-// Papers by photo: take or choose photos of every page, in any order; each is read on
-// the device; then ONE review screen lists each SIV as read, every doubt marked; ONE
-// Confirm enters them all, each into the truckload of its Load No. A load manifest
-// page is set aside in one line. Nothing is entered and no stock moves until Confirm.
-// The logic is in photoSession.js; this file is the screen.
+// Papers by photo: take or choose photos of every page, in any order — one truck's, or a
+// whole dump of them; each is read on the device; then ONE review screen lists each SIV
+// as read, every doubt marked. The day each truck came is never asked (its SIVs' printed
+// date minus one); only a truck nobody could date is marked, alone. Confirm enters every
+// clean SIV, each into the truckload of its Load No; the rest stay here for the same
+// Confirm once they are clean. A load manifest page is set aside in one line. Nothing is
+// entered and no stock moves until Confirm. The logic is in photoSession.js; this file
+// is the screen.
 
 const SECTION = 'px-4 sm:px-6 py-5 border-b border-slate-300 bg-white';
 const SECTION_TITLE = 'text-sm font-bold text-slate-600 uppercase tracking-widest';
@@ -70,7 +73,9 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const [products, setProducts] = useState([]);
   const [matches, setMatches] = useState(new Map());
   const [question, setQuestion] = useState(null);
-  const [askDay, setAskDay] = useState(null); // 'session' | a day question
+  const [askDay, setAskDay] = useState(null); // a truck marked for its day
+  // What the last Confirm entered while papers remain: { entered, waiting }.
+  const [lastTap, setLastTap] = useState(null);
   const [viewer, setViewer] = useState(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
@@ -206,16 +211,16 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const view = state.view;
   const hasPapers = view.length > 0;
   const setAside = state.setAside;
-  // Opened inside a truckload: named by its number and day. From the list: the day a new
-  // truckload of these papers came, as a value with a way to change it.
+  // Opened inside a truckload: named by its number and day. From the list each truck has
+  // its own day, shown on its SIVs.
   const targetRow = session.target
     ? truckloads.find((t) => (session.target.kind === 'existing' ? !t._local && String(t.id) === String(session.target.id)
       : t._local && t.client_key === session.target.client_key)) || null
     : null;
   const heading = session.target
     ? `${truckloadNumber(targetRow || {})} · came ${fmtDay(targetRow?.received_at || session.target.received_at)}`
-    : `Truck came ${fmtDay(session.day)}`;
-  const dayOfPaper = (p) => state.dests.get(state.destOf.get(p.id))?.day || session.day;
+    : null;
+  const dayOfPaper = (p) => state.dests.get(state.destOf.get(p.id))?.day || null;
 
   // ── Photos in ──
   const addFrom = async (source) => {
@@ -256,7 +261,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     papers: s.papers.map((p) => (p.id === id ? { ...p, accepted: { ...p.accepted, [markId]: on } } : p)),
   }));
   const setTarget = (id, t) => update((s) => ({ ...s, papers: s.papers.map((p) => (p.id === id ? { ...p, target: t } : p)) }));
-  const chooseDay = (q, day) => update((s) => answerDay(s, q.destKey, day), { now: true });
+  const chooseDay = (d, day) => update((s) => answerDay(s, d.key, day), { now: true });
 
   // ── The match question ──
   const askMatches = (thenConfirm) => {
@@ -311,25 +316,31 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
         logSiv: logSivIntoTruckload,
         save: (next) => update(() => next, { now: true }),
         keepPhotos,
-        setDay: (t, day) => changeTruckloadDay(t, day, { patch: (u, b) => api.patch(u, b) }),
         photoIdOf: (pageId) => secondsRef.current?.records.get(pageId)?.photo_id || null,
       });
       const after = reviewState(out.session, { truckloads, findDuplicate: null });
       const done = finished(out.session, after) && !out.refused.length;
-      if (done) {
-        const dropped = pagesToDiscard(out.session);
-        for (const pg of dropped) await removePhoto(pg.photo?.path);
-        ref.current = { ...out.session, _done: true };
-        await removeSession(out.session.id);
-        // A refused or repeated page's photo kept on the server goes; the rest are the
-        // SIVs' now, and this device no longer needs to know about any of them.
-        const droppedIds = dropped.map((pg) => pg.id);
-        await discardServerPhotos(droppedIds, out.session.pages.map((pg) => pg.id).filter((id) => !droppedIds.includes(id)))
-          .catch(() => {});
-        await forgetSecondReadings(out.session.pages.map((pg) => pg.id)).catch(() => {});
+      if (!done) {
+        // Papers remain: the screen stays on them, saying what this tap entered.
+        await settleSync();
+        setLastTap({ entered: out.entered.length, refused: out.refused.length, waiting: (await papersWaiting()) > 0 });
+        await onChanged?.();
+        return;
       }
+      // Nothing remains: the set is done.
+      const dropped = pagesToDiscard(out.session);
+      for (const pg of dropped) await removePhoto(pg.photo?.path);
+      ref.current = { ...out.session, _done: true };
+      await removeSession(out.session.id);
+      // A refused or repeated page's photo kept on the server goes; the rest are the
+      // SIVs' now, and this device no longer needs to know about any of them.
+      const droppedIds = dropped.map((pg) => pg.id);
+      await discardServerPhotos(droppedIds, out.session.pages.map((pg) => pg.id).filter((id) => !droppedIds.includes(id)))
+        .catch(() => {});
+      await forgetSecondReadings(out.session.pages.map((pg) => pg.id)).catch(() => {});
       await settleSync();
-      setResult({ ...out, done, waiting: (await papersWaiting()) > 0 });
+      // Every SIV of the set, whichever Confirm entered it.
+      setResult({ ...out, ...enteredWhere(out.session), done, waiting: (await papersWaiting()) > 0 });
       await onChanged?.();
     } catch (err) {
       addToast(err?.message || 'That did not save.', 'error');
@@ -379,9 +390,10 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     );
   };
 
-  const here = view.filter((v) => !v.leftOut);
+  // The papers still to enter first; the ones a Confirm entered under them.
+  const waitingHere = view.filter((v) => !v.leftOut && !v.paper.entered);
+  const enteredHere = view.filter((v) => !v.leftOut && v.paper.entered);
   const out = view.filter((v) => v.leftOut);
-  const manyTrucks = state.dests.size > 1;
   const questionsLeft = matchQuestions(state).length;
 
   return (
@@ -391,15 +403,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       <div className="flex items-start justify-between gap-3 px-4 sm:px-6 py-3 border-b border-slate-400 bg-white shrink-0">
         <div className="min-w-0">
           <h2 id="photofill-title" className="text-xl font-bold text-slate-900">Papers by photo</h2>
-          <div className="flex flex-wrap items-center gap-x-3">
-            <p className="text-base text-slate-700 break-words" data-testid="photofill-target">{heading}</p>
-            {!session.target && !result && (
-              <Button size="sm" variant="ghost" className="text-blue-800 underline" onClick={() => setAskDay('session')}
-                      data-testid="photofill-change-day">
-                Change day
-              </Button>
-            )}
-          </div>
+          {heading && <p className="text-base text-slate-700 break-words" data-testid="photofill-target">{heading}</p>}
         </div>
         <button onClick={onClose} aria-label="Close" data-testid="photofill-close"
                 className="w-12 h-12 shrink-0 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-700
@@ -485,11 +489,23 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
 
             {hasPapers && toRead.length === 0 && (
               <>
-                {state.dayQuestions.length > 0 && (
+                {lastTap && (
+                  <div className="mx-4 sm:mx-6 mt-5 p-4 rounded-xl border border-green-300 bg-green-50" role="status"
+                       data-testid="photofill-entered-some">
+                    <p className="text-base font-semibold text-green-950">
+                      {lastTap.entered ? `Entered: ${plural(lastTap.entered, 'SIV')}.` : 'Nothing was entered.'}
+                      {' '}{plural(state.toEnter.length, 'SIV')} still to enter.
+                    </p>
+                    {lastTap.entered > 0 && lastTap.waiting && (
+                      <p className="text-base text-green-950">Saved on this device. They will sync when connected.</p>
+                    )}
+                  </div>
+                )}
+
+                {state.dayMarks.length > 0 && (
                   <section className="px-4 sm:px-6 pt-5 space-y-3">
-                    {state.dayQuestions.map((q) => (
-                      <DayQuestion key={q.destKey} question={q} named={manyTrucks}
-                                   onChoose={(day) => chooseDay(q, day)} onOther={() => setAskDay(q)} />
+                    {state.dayMarks.map((d) => (
+                      <DayMark key={d.key} dest={d} onChoose={(day) => chooseDay(d, day)} onOther={() => setAskDay(d)} />
                     ))}
                   </section>
                 )}
@@ -498,8 +514,15 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                   {setAside.length > 0 && (
                     <p className="text-base text-slate-800" data-testid="photofill-set-aside">Load manifest set aside — not entered.</p>
                   )}
-                  {here.map(card)}
+                  {waitingHere.map(card)}
                 </section>
+
+                {enteredHere.length > 0 && (
+                  <section className="px-4 sm:px-6 pb-5 space-y-4" data-testid="photofill-entered">
+                    <p className={SECTION_TITLE}>Entered</p>
+                    {enteredHere.map(card)}
+                  </section>
+                )}
 
                 {out.length > 0 && (
                   <section className="px-4 sm:px-6 pb-5 space-y-4" data-testid="photofill-left-out">
@@ -540,21 +563,24 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
               <p className="text-base text-slate-800 min-w-0" data-testid="photofill-summary">
                 {toRead.length > 0
                   ? 'Reading the photos…'
-                  : state.unresolved > 0
-                    ? <span className="text-amber-900 font-semibold">
-                        {plural(state.unresolved, 'thing')} to check before Confirm
-                        {state.waitingSecond.length > 0 ? ' · waiting for the second reading' : ''}
-                      </span>
+                  : state.toEnter.length === 0
+                    ? 'Nothing left to enter.'
+                    : state.clean.length > 0
+                      ? <span data-testid="photofill-summary-clean">
+                          <b>{plural(state.clean.length, 'SIV')} clean</b>
+                          {state.remain > 0 ? ` · ${state.remain} not yet` : ''}
+                          {questionsLeft > 0 ? ` · ${plural(questionsLeft, 'product question')} first` : ''}
+                        </span>
+                    : state.unresolved > 0
+                      ? <span className="text-amber-900 font-semibold">
+                          {plural(state.unresolved, 'thing')} to check before Confirm
+                          {state.waitingSecond.length > 0 ? ' · waiting for the second reading' : ''}
+                        </span>
                     : state.waitingSecond.length > 0
                       ? <span className="font-semibold" data-testid="photofill-summary-waiting">
                           Waiting for the second reading of {plural(state.waitingSecond.length, 'SIV')}.
                         </span>
-                    : state.toEnter.length === 0
-                      ? 'Nothing left to enter.'
-                      : <>
-                          {plural(state.toEnter.length, 'SIV')} ready
-                          {questionsLeft > 0 ? ` · ${plural(questionsLeft, 'product question')} first` : ''}
-                        </>}
+                      : <span className="font-semibold">Waiting for the date on the SIV.</span>}
               </p>
               <Button size="lg" onClick={onConfirmClick} disabled={!state.canConfirm} loading={busy} data-testid="photofill-confirm">
                 Confirm
@@ -575,13 +601,9 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       {askDay && (
         <TruckloadDayDialog
           title="Day the truck came" confirmLabel="Use this day"
-          initial={askDay === 'session' ? session.day : askDay.taken}
+          initial={askDay.dayMark?.choices?.[0] || null}
           onClose={() => setAskDay(null)}
-          onSave={(day) => {
-            if (askDay === 'session') update((s) => ({ ...s, day }), { now: true });
-            else chooseDay(askDay, day);
-            setAskDay(null);
-          }}
+          onSave={(day) => { chooseDay(askDay, day); setAskDay(null); }}
         />
       )}
       {viewer && <PhotoViewer items={viewer.items} start={viewer.start} onClose={() => setViewer(null)} />}
@@ -590,21 +612,29 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
 }
 
 /**
- * The one question this screen adds: an SIV's printed date was read and the day taken
- * is not the day before it. Tapping a day sets that truckload's day; nothing changes
- * without a tap.
+ * A truck whose day waits on the person, alone: no SIV of it has a date either reader
+ * read, or its SIVs carry different dates. Every other truck of the set went through
+ * unasked. Tapping a day sets that truck's day; nothing changes without a tap.
  */
-function DayQuestion({ question: q, named, onChoose, onOther }) {
+function DayMark({ dest: d, onChoose, onOther }) {
+  const truck = d.number ? `Load No ${d.number}` : 'An SIV with no Load No';
+  const { reason, printed, choices } = d.dayMark;
   return (
     <div className="p-4 rounded-xl border-2 border-amber-400 bg-amber-50" role="group" aria-label="Day the truck came"
-         data-testid="photofill-day-question">
+         data-testid="photofill-day-mark" data-reason={reason} data-load-no={d.number || ''}>
       <p className="text-base font-semibold text-amber-950">
-        {named ? `Load No ${q.number || '—'}: the SIV` : 'The SIV'} is dated {fmtDay(q.printed)}. When did the truck come?
+        {reason === 'disagree'
+          ? `${truck}: its SIVs are dated ${printed.map(fmtDay).join(' and ')}. When did the truck come?`
+          : `${truck}: the date on the SIV could not be read. When did the truck come?`}
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
-        <Button variant="secondary" onClick={() => onChoose(q.expected)} data-testid="photofill-day-expected">{fmtDay(q.expected)}</Button>
-        <Button variant="secondary" onClick={() => onChoose(q.taken)} data-testid="photofill-day-taken">{fmtDay(q.taken)}</Button>
-        <Button variant="ghost" className="text-blue-800 underline" onClick={onOther} data-testid="photofill-day-other">Another day</Button>
+        {choices.map((day) => (
+          <Button key={day} variant="secondary" onClick={() => onChoose(day)} data-testid="photofill-day-choice">{fmtDay(day)}</Button>
+        ))}
+        <Button variant={choices.length ? 'ghost' : 'secondary'} className={choices.length ? 'text-blue-800 underline' : ''}
+                onClick={onOther} data-testid="photofill-day-pick">
+          {choices.length ? 'Another day' : 'Pick the day'}
+        </Button>
       </div>
     </div>
   );
@@ -619,9 +649,6 @@ function ResultView({ result, onClose, onBack }) {
   const { waiting } = result;
   const todo = [];
   for (const r of result.refused) todo.push(`SIV ${r.paper.form.delivery_no} was not saved: ${r.reason}`);
-  for (const d of result.dayNotChanged || []) {
-    todo.push(`The day the truck came for Load No ${d.number || '—'} did not change: that needs a connection. Change it on the truckload.`);
-  }
   return (
     <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6" data-testid="photofill-result">
       <div className="max-w-xl mx-auto bg-white rounded-xl border border-slate-300 p-5 space-y-4">
