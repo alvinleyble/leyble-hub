@@ -422,6 +422,17 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                       );
                     })}
                   </ul>
+                  {/* A slip and what the app did about it. Only SIVs: a load manifest is
+                      set aside, so it is not counted at all. */}
+                  {(session.repeats || []).some((r) => r.kind === 'siv') && (
+                    <ul className="mt-3 space-y-1" data-testid="photofill-repeats">
+                      {session.repeats.filter((r) => r.kind === 'siv').map((r) => (
+                        <li key={r.pageId} className="text-base text-slate-800">
+                          SIV {r.number || ''}{r.n ? `, page ${r.n},` : ''} was photographed twice. It is counted once.
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </>
               )}
             </section>

@@ -1,7 +1,8 @@
-// What went back on the truck and what PartnerKonnect should ask — the client half:
+// What went back on the truck and what the AR should ask — the client half:
 // form state, entering and changing what went back on the SIV form, Correct SIV and the
 // photo review screen, asking once for a new size, the amount and its parts following
-// the typing, and the list by SIV with its search. Every number is invented.
+// the typing, and the sheet on Incoming Supplies' first screen with its find box. Every
+// number is invented.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { render, React, act } from './render.mjs';
@@ -13,14 +14,15 @@ import { __clearOutbox, listRecords } from '../src/offline/outbox.js';
 import { __resetIssuance, ensureStationRegistered } from '../src/offline/station.js';
 import { __clearBackOfficeCache } from '../src/offline/backOfficeCache.js';
 import { loadEmptySizes } from '../src/offline/emptySizes.js';
-import { filterSivRows, mergeSivRows } from '../src/offline/sivList.js';
+import { mergeSivRows } from '../src/offline/sivList.js';
 import { logDeliveryLocalFirst, queuedDeliveriesFromOutbox } from '../src/offline/deliveries.js';
 import {
   sivToFormState, formToPayload, validateSivForm, formAmount, emptyReturnedRow, emptyFullRow, deliveryToSiv,
 } from '../src/pages/incoming/sivForm.js';
 
 const DeliveryFormModal = (await import('../src/pages/incoming/DeliveryFormModal.jsx')).default;
-const SivListScreen = (await import('../src/pages/incoming/SivListScreen.jsx')).default;
+const IncomingPage = (await import('../src/pages/incoming/IncomingPage.jsx')).default;
+const { sheetLines, filterLines } = await import('../src/pages/incoming/SivSheet.jsx');
 const { SivReviewCard } = await import('../src/pages/incoming/photo/ReviewPaperCard.jsx');
 const { SivDetail } = await import('../src/pages/incoming/SivDetail.jsx');
 
@@ -352,50 +354,103 @@ test('on the photo review screen what went back is typed and the amount follows 
   r.unmount();
 });
 
-// ── The list by SIV ───────────────────────────────────────────────────────────
+// ── The sheet: Incoming Supplies' first screen, one line per SIV ──────────────
 
 const ROWS = [
-  { id: 1, delivery_no: '801000111', delivery_no_key: '801000111', truck_day: '2026-12-03', received_at: '2026-12-03T00:00:00Z',
+  { id: 1, delivery_no: '801000111', delivery_no_key: '801000111', load_no: '0009001', load_no_key: '9001',
+    truck_day: '2026-12-03', received_at: '2026-12-03T00:00:00Z', truckload_id: 41,
     due_date: '2026-12-10', printed: 2225357, taken_off: 493741, amount: 1731616, missing: [], bo_cases: 1,
+    printed_total: '22253.57', total_rule: null,
     cancelled_cases: 0, empties_back: [{ size_name: 'Test Kasalo', cases: 30 }], empties_back_cases: 30, delivery_ref: '1A-DEL-00001' },
-  { id: 2, delivery_no: '801000222', delivery_no_key: '801000222', truck_day: '2026-12-02', received_at: '2026-12-02T00:00:00Z',
+  { id: 2, delivery_no: '801000222', delivery_no_key: '801000222', load_no: '0009002', load_no_key: '9002',
+    truck_day: '2026-12-02', received_at: '2026-12-02T00:00:00Z', truckload_id: 41,
     due_date: null, printed: null, taken_off: 0, amount: null, missing: ['printed_total'], bo_cases: 0,
     cancelled_cases: 0, empties_back: [], empties_back_cases: 0, delivery_ref: '1A-DEL-00002' },
 ];
+// The truckload list: the SIVs' own, and a voided one, which has no SIV line of its own.
+const TRUCKLOADS = [
+  { id: 41, received_at: '2026-12-28', status: 'incomplete', client_keys: [], siv_count: 2,
+    sivs: [{ id: 1, delivery_no: '801000111', load_no: '0009001' }, { id: 2, delivery_no: '801000222', load_no: '0009002' }] },
+  { id: 40, received_at: '2026-11-30T02:00:00Z', status: 'voided', number_key: '9100', client_keys: [], siv_count: 0, sivs: [] },
+];
 
-test('the list by SIV finds an SIV by its Delivery No with or without leading zeros', () => {
-  assert.deepEqual(filterSivRows(ROWS, '0801000111').map((r) => r.id), [1], 'PartnerKonnect\'s leading zero');
-  assert.deepEqual(filterSivRows(ROWS, '801000111').map((r) => r.id), [1]);
-  assert.deepEqual(filterSivRows(ROWS, '000222').map((r) => r.id), [2], 'part of it');
-  assert.equal(filterSivRows(ROWS, '').length, 2);
+test('the sheet\'s find box: a Delivery No with or without the AR\'s leading zero, part of it, or a Load No', () => {
+  const lines = sheetLines(ROWS, TRUCKLOADS);
+  const found = (query) => filterLines(lines, { query }).map((l) => l.row?.id ?? l.key);
+  assert.deepEqual(found('0801000111'), [1], 'the leading zero the AR shows');
+  assert.deepEqual(found('801000111'), [1]);
+  assert.deepEqual(found('000222'), [2], 'part of it');
+  assert.deepEqual(found('0009002'), [2], 'a Load No');
+  assert.deepEqual(found('9100'), ['voided-40'], 'a voided truckload by its number');
+  assert.equal(found('').length, 3);
+  assert.deepEqual(filterLines(lines, { fromDate: '2026-12-03' }).map((l) => l.row?.id), [1], 'the From filter, on Doc. Date');
+  assert.deepEqual(filterLines(lines, { toDate: '2026-12-02' }).map((l) => l.key), ['voided-40', 'siv-2'], 'the To filter');
 });
 
-test('the list by SIV on screen: each row\'s due date, what went back and the amount; a waiting SIV merged in', async () => {
+test('the first screen is the sheet: every SIV and a waiting one, oldest first, the old marks small on the line', async () => {
   await registerStation();
   api.request = async () => { throw new Error('Failed to fetch'); };
   const payload = formToPayload({ ...sivToFormState({ ...PAPER, delivery_no: '801000333' }),
     returned_empties: [emptyReturnedRow({ size_name: 'Test 8z', cases: '4', deposit_per_case: '75.00' })] });
   payload.items.forEach((it, i) => { it.product_id = i + 1; });
   await logDeliveryLocalFirst({ ...payload, truckload_id: 41 }, { profileKey: 'josie' });
-  api.get = async (path) => (path === '/incoming/sivs' ? ROWS : []);
+  api.get = async (path) => {
+    if (path === '/incoming/sivs') return ROWS;
+    if (path === '/incoming/truckloads') return TRUCKLOADS;
+    return [];
+  };
 
-  const r = render(React.createElement(ToastProvider, null, React.createElement(SivListScreen, {
-    truckloads: [{ id: 41, received_at: '2026-12-28' }], onClose: () => {},
-  })));
-  await settle(60);
-  const rows = $$(r.container, 'siv-list-row');
-  assert.deepEqual(rows.map((x) => x.dataset.deliveryNo), ['801000333', '801000111', '801000222']);
-  const waiting = rows[0];
-  assert.match($(waiting, 'siv-list-amount').textContent, /₱21,953\.57/, 'worked out on the device by the same rule');
-  assert.match($(waiting, 'siv-list-due').textContent, /Jan 4, 2027/, 'from its truckload\'s day');
-  assert.match($(rows[1], 'siv-list-back').textContent, /BO 1 · Empties 30 cases/);
-  assert.match($(rows[1], 'siv-list-amount').textContent, /₱17,316\.16/);
-  assert.match($(rows[2], 'siv-list-amount').textContent, /Needs the printed Total/);
-  assert.match($(rows[2], 'siv-list-due').textContent, /Needs the payment terms/);
+  const r = render(React.createElement(ToastProvider, null, React.createElement(IncomingPage)));
+  await settle(80);
+  assert.equal($(r.container, 'siv-list-open'), null, 'no List by SIV button: the sheet is the first screen');
+  assert.equal($(r.container, 'truckload-row'), null, 'and no list of truckloads');
+  assert.equal($(r.container, 'partnerkonnect-open').textContent.trim(), 'AR');
+  assert.ok($(r.container, 'truckload-photo') && $(r.container, 'siv-type') && $(r.container, 'incoming-articles'));
+
+  const rows = () => $$(r.container, 'siv-list-row').filter((x) => x.tagName === 'TR');
+  assert.equal(rows().length, 4);
+  assert.equal(rows()[0].dataset.deliveryNo, undefined, 'the voided truckload first: the oldest');
+  assert.equal($(rows()[0], 'siv-list-voided').textContent, 'Voided');
+  assert.match(rows()[0].textContent, /^11\/30\/26Load No 9100/);
+  assert.deepEqual(rows().slice(1).map((x) => x.dataset.deliveryNo), ['801000222', '801000111', '801000333']);
+
+  const [, noTotal, back, waiting] = rows();
+  assert.match($(waiting, 'siv-list-amount').textContent, /^21,953\.57$/, 'worked out on the device by the same rule');
+  assert.equal($(waiting, 'siv-list-due').textContent, '01/04/27', 'from its truckload\'s day');
+  assert.equal($(waiting, 'siv-list-assignment').textContent, '0801000333');
+  assert.match(waiting.textContent, /Waiting to sync/);
+  assert.equal($(back, 'siv-list-amount').textContent, '17,316.16');
+  assert.equal($(back, 'siv-list-due').textContent, '12/10/26');
+  assert.equal($(back, 'siv-list-total-differs').textContent, 'Total differs');
+  assert.equal($(back, 'siv-list-back'), null, 'what went back stays on the SIV page');
+  assert.doesNotMatch(r.container.textContent, /Total as printed|What went back/);
+  assert.match($(noTotal, 'siv-list-amount').textContent, /Needs the printed Total/);
+  assert.equal($(noTotal, 'siv-list-due').textContent, 'Needs the payment terms');
 
   input($(r.container, 'siv-list-search'), '0801000111');
   await settle();
-  assert.deepEqual($$(r.container, 'siv-list-row').map((x) => x.dataset.deliveryNo), ['801000111']);
+  assert.deepEqual(rows().map((x) => x.dataset.deliveryNo), ['801000111']);
+  input($(r.container, 'siv-list-search'), '9001');
+  await settle();
+  assert.deepEqual(rows().map((x) => x.dataset.deliveryNo), ['801000111', '801000333'], 'by Load No, the waiting SIV too');
+  r.unmount();
+});
+
+test('without a connection the sheet reads the copy held last, and says so', async () => {
+  api.get = async (path) => {
+    if (path === '/incoming/sivs') return ROWS;
+    if (path === '/incoming/truckloads') return TRUCKLOADS;
+    return [];
+  };
+  let r = render(React.createElement(ToastProvider, null, React.createElement(IncomingPage)));
+  await settle(60);
+  r.unmount();
+  api.get = async () => { throw new Error('Failed to fetch'); };
+  r = render(React.createElement(ToastProvider, null, React.createElement(IncomingPage)));
+  await settle(60);
+  assert.match(r.container.textContent, /Viewing offline data/);
+  assert.deepEqual($$(r.container, 'siv-list-row').filter((x) => x.tagName === 'TR').map((x) => x.dataset.deliveryNo),
+    [undefined, '801000222', '801000111']);
   r.unmount();
 });
 

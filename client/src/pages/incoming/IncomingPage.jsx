@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useRefreshListener } from '../../offline/refresh';
 import { api } from '../../api/client';
@@ -6,85 +6,42 @@ import { useToast } from '../../components/ui/Toast';
 import Page, { SECTION_GAP } from '../../components/ui/Page';
 import PageHeader from '../../components/ui/PageHeader';
 import SearchFilterBar, { FilterField, FILTER_INPUT } from '../../components/ui/SearchFilterBar';
-import ListCard from '../../components/ui/ListCard';
-import { TagBadge } from '../../components/ui/Badge';
 import Spinner from '../../components/ui/Spinner';
 import Button from '../../components/ui/Button';
 import OfflineBanner from '../../components/ui/OfflineBanner';
 import { loadWithCache, TRUCKLOADS_CACHE } from '../../offline/backOfficeCache.js';
 import { mergeTruckloads, queuedPapers } from '../../offline/truckloads.js';
+import { loadSivList, mergeSivRows } from '../../offline/sivList.js';
 import { subscribeOutbox } from '../../offline/outbox.js';
 import { loadArticleMatches } from '../../offline/articleMatches.js';
 import { paperNumberKey } from '../../utils/sivTotals.js';
-import TruckloadPanel, { Pill } from './TruckloadPanel.jsx';
+import TruckloadPanel from './TruckloadPanel.jsx';
 import DeliveryFormModal from './DeliveryFormModal.jsx';
 import PhotoFillScreen from './photo/PhotoFillScreen.jsx';
-import SivListScreen from './SivListScreen.jsx';
 import PartnerKonnectScreen from './partnerkonnect/PartnerKonnectScreen.jsx';
+import SivSheet, { dayOf, filterLines, sheetLines } from './SivSheet.jsx';
 import { listSessions, subscribePhotoSessions } from '../../offline/paperPhotos.js';
 import { fmtDay } from './TruckloadDialogs.jsx';
-import {
-  MARKS, plural, statusLabel, statusTone, truckloadNumber,
-} from './truckloadStatus.js';
+import { plural } from './truckloadStatus.js';
 
-// The Incoming list: one row per truckload (migration 054) — the day the truck came, its
-// Load No, its marks, how many SIVs and cases. There is no step to start a truckload: an
-// SIV goes to the live truckload with its Load No, or starts one.
-
-/**
- * A truckload with nothing on it is not shown: one left behind when its last SIV was
- * voided or moved to the truckload of its corrected Load No, or one holding only a load
- * manifest (those are no longer entered). `siv_count` counts live SIVs only. Nothing is
- * deleted; a voided truckload shows.
- */
-export const shownOnList = (t) => t.status === 'voided' || t._waiting > 0 || Number(t.siv_count || 0) > 0;
-
-/**
- * The filters GET /incoming/truckloads applies, applied here instead when the rows came
- * from the local copy or the outbox. `q` finds a truckload by any paper number on it
- * (Delivery No, Load No, Ord.No, Shipment Number — leading zeros ignored) or its supplier.
- */
-export function filterTruckloads(rows, { query, status, fromDate, toDate }) {
-  const needle = (query || '').trim().toLowerCase();
-  const key = paperNumberKey(query);
-  return rows.filter((t) => {
-    if (status && t.status !== status) return false;
-    if (needle) {
-      const numbers = [t.shipment_no, ...(t.sivs || []).flatMap((s) => [s.delivery_no, s.load_no, s.order_no])]
-        .filter(Boolean);
-      const hit = numbers.some((n) => String(n).toLowerCase().includes(needle) || (key && paperNumberKey(n) === key))
-        || (t.sivs || []).some((s) => String(s.supplier_name || '').toLowerCase().includes(needle));
-      if (!hit) return false;
-    }
-    const at = Date.parse(t.received_at);
-    if (Number.isNaN(at)) return true;
-    if (fromDate && at < Date.parse(fromDate)) return false;
-    if (toDate && at >= Date.parse(toDate) + 24 * 60 * 60 * 1000) return false;
-    return true;
-  });
-}
-
-function Marks({ t }) {
-  return (
-    <>
-      {t.status === 'voided' && <Pill tone={statusTone(t.status)} testId="truckload-row-status">{statusLabel(t.status)}</Pill>}
-      {t.total_differs && <Pill tone={MARKS.totalDiffers.tone} testId="truckload-row-total-differs">{MARKS.totalDiffers.label}</Pill>}
-      {t._waiting > 0 && <TagBadge kind="unsynced" />}
-    </>
-  );
-}
+// Incoming Supplies opens on the sheet: one line per SIV, arranged as the AR's Payment
+// page is (SivSheet.jsx). A line opens its SIV's truckload. There is no step to start a
+// truckload: an SIV goes to the live truckload with its Load No, or starts one.
+//
+// The truckload list (migration 054) is still read, not shown: entering papers, the
+// duplicate Delivery No check and opening a line all need it.
 
 export default function IncomingPage() {
   const { addToast } = useToast();
   const navigate = useNavigate();
 
   const [truckloads, setTruckloads] = useState([]);
+  const [sivRows, setSivRows]       = useState([]);
   const [loading, setLoading]       = useState(true);
   const [opened, setOpened]         = useState(null);
   const [typing, setTyping]         = useState(false);
 
   const [query, setQuery]       = useState('');
-  const status = '';
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate]     = useState('');
 
@@ -98,34 +55,25 @@ export default function IncomingPage() {
   // Counts the times the photo screen closed, so a truckload open under it reads its
   // papers again and shows the ones just added.
   const [photosClosed, setPhotosClosed] = useState(0);
-  // The list by SIV, for holding beside PartnerKonnect.
-  const [sivList, setSivList]     = useState(false);
-  // PartnerKonnect itself, inside the app: sign in, and its statement is read and kept.
+  // The AR itself, inside the app: sign in, and its statement is read and kept.
   const [partnerKonnect, setPartnerKonnect] = useState(false);
 
-  const hasFilters = Boolean(query.trim() || fromDate || toDate);
-
-  // ADR 0015 §9 — readable offline from a bounded local copy. Only the unfiltered list
-  // is cached; offline, the filters are applied to that copy here.
-  const load = useCallback(({ silent = false } = {}) => {
+  // ADR 0015 §9 — both lists read offline from the copy held last. The find box and
+  // the filters work on the sheet's lines here, online or not.
+  const load = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
-    const params = new URLSearchParams();
-    if (query.trim()) params.set('q', query.trim());
-    if (fromDate) params.set('from_date', fromDate);
-    if (toDate) params.set('to_date', toDate);
-    const qs = params.toString();
-    return loadWithCache(TRUCKLOADS_CACHE, () => api.get(`/incoming/truckloads${qs ? `?${qs}` : ''}`), {
-      cacheable: !hasFilters, dateField: 'received_at',
-    })
-      .then(({ data, fromCache: cached, cachedAt: at }) => {
-        const rows = Array.isArray(data) ? data : [];
-        setTruckloads(cached ? filterTruckloads(rows, { query, status, fromDate, toDate }) : rows);
-        setFromCache(cached);
-        setCachedAt(at);
-      })
-      .catch(() => addToast('Offline and this device has no deliveries saved yet — connect once to set it up.', 'error'))
-      .finally(() => { if (!silent) setLoading(false); });
-  }, [query, status, fromDate, toDate, hasFilters, addToast]);
+    const [held, sivs] = await Promise.all([
+      loadWithCache(TRUCKLOADS_CACHE, () => api.get('/incoming/truckloads'), { dateField: 'received_at' })
+        .catch(() => null),
+      loadSivList(),
+    ]);
+    if (held) setTruckloads(Array.isArray(held.data) ? held.data : []);
+    else addToast('Offline and this device has no deliveries saved yet — connect once to set it up.', 'error');
+    setSivRows(sivs.rows);
+    setFromCache(Boolean(held?.fromCache || sivs.fromCache));
+    setCachedAt(sivs.cachedAt || held?.cachedAt || null);
+    if (!silent) setLoading(false);
+  }, [addToast]);
 
   useEffect(() => { load(); }, [load]);
   // Hold the remembered article matches while the line is up, so an SIV entered here
@@ -150,9 +98,9 @@ export default function IncomingPage() {
 
   useRefreshListener(() => Promise.all([load({ silent: true }), loadQueued()]));
 
-  // A paper entered blind leaves the outbox when it syncs, taking its waiting row with
+  // A paper entered blind leaves the outbox when it syncs, taking its waiting line with
   // it; the server's copy has to replace it then, not on the next manual refresh — or
-  // the truck just entered vanishes from the list. Same for coming back online.
+  // the SIV just entered vanishes from the sheet. Same for coming back online.
   useEffect(() => {
     const refresh = () => { load({ silent: true }); loadQueued(); };
     if (typeof window === 'undefined') return undefined;
@@ -164,8 +112,26 @@ export default function IncomingPage() {
     };
   }, [load, loadQueued]);
 
-  const all = mergeTruckloads(truckloads, queued);
-  const display = filterTruckloads(all, { query, status, fromDate, toDate }).filter(shownOnList);
+  const all = useMemo(() => mergeTruckloads(truckloads, queued), [truckloads, queued]);
+
+  // The truckload an SIV belongs to, as far as this device can see.
+  const truckFor = useCallback((s) => all.find((t) => (s.truckload_id && String(t.id) === String(s.truckload_id))
+    || (s.truckload_key && (t.client_key === s.truckload_key || (t.client_keys || []).includes(s.truckload_key)))) || null,
+  [all]);
+
+  const lines = useMemo(() => {
+    const rows = mergeSivRows(sivRows, queued.sivs, (s) => dayOf(truckFor(s)?.received_at));
+    return sheetLines(rows, all);
+  }, [sivRows, queued, all, truckFor]);
+  const shown = useMemo(() => filterLines(lines, { query, fromDate, toDate }), [lines, query, fromDate, toDate]);
+  const hasFilters = Boolean(query.trim() || fromDate || toDate);
+
+  const openLine = (l) => {
+    if (l.truckload) { setOpened(l.truckload); return; }
+    const r = l.row;
+    const t = truckFor(r) || (r.truckload_id ? { id: r.truckload_id } : null);
+    if (t) setOpened(t);
+  };
 
   // The live SIV already holding a Delivery No, as far as this device can see. The
   // server is the final word.
@@ -195,9 +161,13 @@ export default function IncomingPage() {
         actions={[{ label: 'Type an SIV', icon: 'edit', onClick: () => setTyping(true), testId: 'siv-type' }]}
       />
 
-      {/* The list of Coca-Cola articles: latest MSRP per article, and the pairs. */}
-      <div className={SECTION_GAP}>
-        <Button variant="secondary" onClick={() => navigate('/incoming/articles')} data-testid="incoming-articles">
+      {/* The AR, inside the app; and the list of Coca-Cola articles: latest MSRP per
+          article, and the pairs. */}
+      <div className={`${SECTION_GAP} flex flex-col gap-3 sm:flex-row sm:flex-wrap`}>
+        <Button variant="secondary" className="w-full sm:w-auto" onClick={() => setPartnerKonnect(true)} data-testid="partnerkonnect-open">
+          AR
+        </Button>
+        <Button variant="secondary" className="w-full sm:w-auto" onClick={() => navigate('/incoming/articles')} data-testid="incoming-articles">
           Coca-Cola articles and prices
         </Button>
       </div>
@@ -222,15 +192,6 @@ export default function IncomingPage() {
         </div>
       )}
 
-      <div className={`${SECTION_GAP} flex flex-col gap-3 sm:flex-row sm:flex-wrap`}>
-        <Button variant="secondary" className="w-full sm:w-auto" onClick={() => setSivList(true)} data-testid="siv-list-open">
-          List by SIV, for PartnerKonnect
-        </Button>
-        <Button variant="secondary" className="w-full sm:w-auto" onClick={() => setPartnerKonnect(true)} data-testid="partnerkonnect-open">
-          PartnerKonnect
-        </Button>
-      </div>
-
       {fromCache && <OfflineBanner cachedAt={cachedAt} />}
 
       <SearchFilterBar
@@ -238,7 +199,8 @@ export default function IncomingPage() {
         value={query}
         onChange={setQuery}
         placeholder="Delivery No or Load No"
-        ariaLabel="Search by Delivery No or Load No"
+        ariaLabel="Find an SIV by its Delivery No, with or without the leading zero, or its Load No"
+        testId="siv-list-search"
         active={activeFilters}
         panel={(
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -256,53 +218,12 @@ export default function IncomingPage() {
 
       {loading ? (
         <div className="flex items-center justify-center h-64"><Spinner size="lg" /></div>
-      ) : display.length === 0 ? (
-        <p className="text-center text-slate-500 text-base py-20">
-          {hasFilters ? 'No truckloads match your search.' : 'No truckloads entered yet.'}
+      ) : shown.length === 0 ? (
+        <p className="text-center text-slate-600 text-base py-20" data-testid="siv-list-empty">
+          {hasFilters ? 'No SIV matches your search.' : 'No SIVs entered yet.'}
         </p>
       ) : (
-        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-          {/* Phone + upright-tablet cards */}
-          <div className="lg:hidden divide-y divide-slate-200">
-            {display.map((t) => (
-              <ListCard
-                key={t.id}
-                onClick={() => setOpened(t)}
-                data-testid="truckload-row"
-                title={truckloadNumber(t)}
-                titleRight={plural(Number(t.cases_total || 0), 'case')}
-                meta={`Came ${fmtDay(t.received_at)} · ${plural(Number(t.siv_count || 0), 'SIV')}`}
-                badges={[<Marks key="m" t={t} />]}
-              />
-            ))}
-          </div>
-
-          <table className="hidden lg:table w-full text-base">
-            <thead>
-              <tr className="bg-slate-50 text-slate-600 text-sm uppercase tracking-wider border-b border-slate-400">
-                <th className="text-left px-5 py-3 font-semibold">Truck came</th>
-                <th className="text-left px-5 py-3 font-semibold">Truckload</th>
-                <th className="text-right px-5 py-3 font-semibold">SIVs</th>
-                <th className="text-right px-5 py-3 font-semibold">Cases</th>
-                <th className="text-left px-5 py-3 font-semibold"><span className="sr-only">Marks</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              {display.map((t) => (
-                <tr
-                  key={t.id} onClick={() => setOpened(t)} data-testid="truckload-row"
-                  className={`border-t border-slate-300 hover:bg-blue-50 cursor-pointer transition-colors ${t.status === 'voided' ? 'text-slate-600' : ''}`}
-                >
-                  <td className="px-5 py-4 whitespace-nowrap">{fmtDay(t.received_at)}</td>
-                  <td className="px-5 py-4 font-semibold text-slate-900">{truckloadNumber(t)}</td>
-                  <td className="px-5 py-4 text-right tabular-nums">{Number(t.siv_count || 0)}</td>
-                  <td className="px-5 py-4 text-right tabular-nums">{Number(t.cases_total || 0)}</td>
-                  <td className="px-5 py-4"><div className="flex flex-wrap gap-1.5"><Marks t={t} /></div></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <SivSheet lines={shown} onOpen={openLine} />
       )}
 
       {typing && (
@@ -314,14 +235,6 @@ export default function IncomingPage() {
         />
       )}
 
-      {sivList && (
-        <SivListScreen
-          truckloads={all}
-          onClose={() => setSivList(false)}
-          onOpenTruckload={(t) => { setSivList(false); setOpened(t); }}
-        />
-      )}
-
       {partnerKonnect && (
         <PartnerKonnectScreen
           onClose={() => setPartnerKonnect(false)}
@@ -330,8 +243,8 @@ export default function IncomingPage() {
         />
       )}
 
-      {/* Over the PartnerKonnect screen when an SIV is opened from its check: there it is
-          for correcting figures by hand, so papers by photo are not offered. */}
+      {/* Over the AR screen when an SIV is opened from its check: there it is for
+          correcting figures by hand, so papers by photo are not offered. */}
       {opened && (
         <div className={partnerKonnect ? 'relative z-[60]' : undefined}>
           <TruckloadPanel

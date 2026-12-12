@@ -267,7 +267,7 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onVoided }) {
               )}
             </div>
             <div className={SECTION}>
-              <p className={SECTION_TITLE}>What PartnerKonnect should ask</p>
+              <p className={SECTION_TITLE}>What the AR should ask</p>
               <AmountToPay result={amount} truckDay={truckDayOf(delivery.received_at)} terms={delivery.payment_terms_days} />
             </div>
           </>

@@ -1,18 +1,26 @@
-// The PartnerKonnect check in words: every outcome the server works out
+// The AR check in words: every outcome the server works out
 // (server/src/lib/partnerKonnectCheck.js), said the same way on the bar, the full list
-// and List by SIV.
+// and the sheet on Incoming Supplies' first screen.
 //
-// The store's own words: SIV, Delivery No., BO, empties, PartnerKonnect. The app's figure
-// is "PartnerKonnect should ask", PartnerKonnect's own is "PartnerKonnect asks". Every
-// outcome is a word as well as a colour; only "Differs" and "Not seen on PartnerKonnect"
-// wear the warning colour. Everything else is plain slate: not a problem. An SIV not
-// seen leaves the bar's count and the full list once its due date has passed; List by
-// SIV goes on showing it.
+// The store's own words: SIV, Delivery No., BO, empties, and AR for Coca-Cola's portal
+// (PartnerKonnect; the owners call its statement page the AR, so every word on screen
+// does too, while code names keep the old word). The app's figure is "the AR should
+// ask", the AR's own is "the AR asks". Every outcome is a word as well as a colour; only
+// "Differs" and "Not on the AR" wear the warning colour. Everything else is plain slate:
+// not a problem. An SIV not seen leaves the bar's count and the full list once its due
+// date has passed; the sheet goes on showing it.
 
 import { formatPeso } from '../../../utils/money';
 import { toneClass } from '../../../utils/statusBadges';
 
 export const peso = (cents) => formatPeso(cents / 100);
+
+/** As the AR writes an amount: "12,345.67", "-2,500.00" — no peso sign. Centavos in. */
+export function arAmount(cents) {
+  const n = Math.abs(cents) / 100;
+  const text = n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return cents < 0 ? `-${text}` : text;
+}
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -20,7 +28,7 @@ export const OUTCOME = {
   matches:      { label: 'Matches',                    tone: 'green' },
   differs:      { label: 'Differs',                    tone: 'amber' },
   cant_compare: { label: "Can't compare yet",          tone: 'slate' },
-  not_seen:     { label: 'Not seen on PartnerKonnect', tone: 'amber' },
+  not_seen:     { label: 'Not on the AR',              tone: 'amber' },
   not_checked:  { label: 'Not checked',                tone: 'slate' },
   not_entered:  { label: 'Not entered',                tone: 'slate' },
   others:       { label: 'Others',                     tone: 'slate' },
@@ -40,21 +48,21 @@ export const NEEDS = {
 export const needsWords = (missing = []) => missing.map((m) => NEEDS[m]).filter(Boolean).join('; ');
 
 const NOT_CHECKED = {
-  too_early: 'Too early: a bill takes a few days to reach PartnerKonnect.',
-  needs_terms: 'Needs the payment terms: without a due date, the app cannot tell when this bill should be on PartnerKonnect.',
-  due_before_reach: 'This bill was due before a bill usually reaches PartnerKonnect, so the app cannot tell whether it was missing.',
-  not_read_while_open: "PartnerKonnect wasn't read while this bill was open.",
+  too_early: 'Too early: a bill takes a few days to reach the AR.',
+  needs_terms: 'Needs the payment terms: without a due date, the app cannot tell when this bill should be on the AR.',
+  due_before_reach: 'This bill was due before a bill usually reaches the AR, so the app cannot tell whether it was missing.',
+  not_read_while_open: "The AR wasn't read while this bill was open.",
 };
 
-// Under every "Not seen on PartnerKonnect": the app holds no payments, so it cannot tell
-// a bill already paid, which leaves the statement, from one that is missing.
-const NOT_SEEN_MAYBE_PAID = 'If this bill was already paid, PartnerKonnect has cleared it.';
+// Under every "Not on the AR": the app holds no payments, so it cannot tell a bill
+// already paid, which leaves the statement, from one that is missing.
+const NOT_SEEN_MAYBE_PAID = 'If this bill was already paid, the AR has cleared it.';
 
-// Why PartnerKonnect's lines under a Delivery No. give no total to compare.
+// Why the AR's lines under a Delivery No. give no total to compare.
 const NO_TOTAL = {
-  only_remainder: 'PartnerKonnect shows only what is left of this bill after an offset.',
-  no_own_line: 'PartnerKonnect shows no line of its own for this bill.',
-  extra_line_maybe_remainder: "PartnerKonnect shows more than one bill line under this Delivery No. One may be what an offset left, and the Offsetting Summary wasn't read whole.",
+  only_remainder: 'The AR shows only what is left of this bill after an offset.',
+  no_own_line: 'The AR shows no line of its own for this bill.',
+  extra_line_maybe_remainder: "The AR shows more than one bill line under this Delivery No. One may be what an offset left, and the Offsetting Summary wasn't read whole.",
   maybe_only_remainder: "This may be only what is left of the bill after an offset. The Offsetting Summary wasn't read whole.",
 };
 
@@ -64,10 +72,13 @@ export const NOT_ENTERED_MAYBE_REMAINDER = "One of these lines may be what an of
 /** Under a "Not entered" Delivery No. that shows only what an offset left of a bill. */
 export const NOT_ENTERED_ONLY_REMAINDER = "This is what is left of a bill after an offset, not a bill to enter. The amount is what is left, not the bill's total.";
 
-/** The gap in words: "₱250.00 more than it should", "₱250.00 less than it should". */
-export function gapWords(gap) {
+/**
+ * The gap in words: "₱250.00 more than it should", "₱250.00 less than it should".
+ * `money` writes the amount (the sheet passes `arAmount`, which has no peso sign).
+ */
+export function gapWords(gap, money = peso) {
   if (!gap) return 'The same as it should';
-  return `${peso(Math.abs(gap))} ${gap > 0 ? 'more' : 'less'} than it should`;
+  return `${money(Math.abs(gap))} ${gap > 0 ? 'more' : 'less'} than it should`;
 }
 
 const days = (n) => plural(Math.abs(n), 'day');
@@ -92,13 +103,13 @@ function takenOffParts(w = {}) {
 export function reasonWords(reason, working) {
   switch (reason) {
     case 'empties':
-      return 'The gap equals the empties written on this SIV. PartnerKonnect has not taken them off so far.';
+      return 'The gap equals the empties written on this SIV. The AR has not taken them off so far.';
     case 'goods':
-      return 'The gap equals the BO and cancelled goods written on this SIV. PartnerKonnect has not taken them off so far.';
+      return 'The gap equals the BO and cancelled goods written on this SIV. The AR has not taken them off so far.';
     case 'deposits':
-      return 'The gap equals the deposits of the BO and cancelled cases written on this SIV. PartnerKonnect has not taken them off so far.';
+      return 'The gap equals the deposits of the BO and cancelled cases written on this SIV. The AR has not taken them off so far.';
     case 'taken_off':
-      return `The gap equals everything written on this SIV: ${listed(takenOffParts(working))}. PartnerKonnect has not taken them off so far.`;
+      return `The gap equals everything written on this SIV: ${listed(takenOffParts(working))}. The AR has not taken them off so far.`;
     default:
       return null;
   }
@@ -106,14 +117,15 @@ export function reasonWords(reason, working) {
 
 /**
  * The short lines under an SIV's outcome: what differs, why it can't be compared, why
- * it was not checked. Each is a sentence the owners can read on its own.
+ * it was not checked. Each is a sentence the owners can read on its own. `money` writes
+ * an amount (the sheet passes `arAmount`, which has no peso sign).
  */
-export function outcomeDetails(c) {
+export function outcomeDetails(c, money = peso) {
   if (!c) return [];
   const out = [];
   if (c.outcome === 'differs') {
-    if (c.amount_differs) out.push(`PartnerKonnect asks ${peso(Math.abs(c.gap))} ${c.gap > 0 ? 'more' : 'less'}.`);
-    if (c.due_differs) out.push(`Due ${days(c.due_gap_days)} ${c.due_gap_days < 0 ? 'earlier' : 'later'} on PartnerKonnect.`);
+    if (c.amount_differs) out.push(`The AR asks ${money(Math.abs(c.gap))} ${c.gap > 0 ? 'more' : 'less'}.`);
+    if (c.due_differs) out.push(`Due ${days(c.due_gap_days)} ${c.due_gap_days < 0 ? 'earlier' : 'later'} on the AR.`);
   }
   if ((c.outcome === 'differs' || c.outcome === 'matches') && c.due_compared === false) {
     out.push('Due date not compared: this SIV has no payment terms.');
@@ -125,7 +137,7 @@ export function outcomeDetails(c) {
   if (c.outcome === 'not_checked' && NOT_CHECKED[c.why]) out.push(NOT_CHECKED[c.why]);
   if (c.outcome === 'not_seen') out.push(NOT_SEEN_MAYBE_PAID);
   if ((c.maybe || []).length && c.outcome !== 'not_entered') {
-    out.push(`The Delivery No. may have been typed wrong: PartnerKonnect has ${c.maybe.join(', ')} on the same day for the same amount.`);
+    out.push(`The Delivery No. may have been typed wrong: the AR has ${c.maybe.join(', ')} on the same day for the same amount.`);
   }
   return out;
 }

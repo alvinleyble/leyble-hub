@@ -314,7 +314,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                               const a = savedAmount(d);
                               return (
                                 <p className="text-base text-slate-800 break-words" data-testid="truckload-siv-amount">
-                                  PartnerKonnect should ask{' '}
+                                  The AR should ask{' '}
                                   <span className="font-semibold tabular-nums whitespace-nowrap">
                                     {a.amount !== null ? formatPeso(a.amount / 100) : '— not worked out yet, open the SIV'}
                                   </span>

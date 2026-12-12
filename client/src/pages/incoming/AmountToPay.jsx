@@ -122,7 +122,7 @@ export default function AmountToPay({ result, truckDay = null, terms = null, tes
       </div>
 
       <div className="border-t-2 border-slate-400 pt-2 flex items-start justify-between gap-3">
-        <span className="text-base font-bold text-slate-900">PartnerKonnect should ask</span>
+        <span className="text-base font-bold text-slate-900">The AR should ask</span>
         <span className={`text-lg font-bold tabular-nums whitespace-nowrap ${negative ? 'text-red-800' : 'text-slate-900'}`}
               data-testid="amount-result">
           {result.amount !== null ? peso(result.amount) : '—'}
