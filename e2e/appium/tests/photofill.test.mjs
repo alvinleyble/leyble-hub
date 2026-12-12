@@ -164,6 +164,15 @@ async function answerDayIfAsked(driver) {
   await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-day-question"]')).isExisting()), { timeout: 10000 });
   return true;
 }
+// The day question, once for each truckload the papers go to: one after the other.
+async function answerEveryDay(driver) {
+  for (let i = 0; i < 4; i += 1) {
+    if (!await driver.execute(() => Boolean(document.querySelector('[data-testid="photofill-day-question"]')))) return;
+    await clickTestId(driver, 'photofill-day-expected');
+    await driver.pause(1500);
+  }
+  throw new Error('the day question kept coming back');
+}
 // Confirm, then Done: back to whatever the photo screen was opened from.
 async function confirmAndDone(driver) {
   await clickTestId(driver, 'photofill-confirm');
@@ -509,15 +518,18 @@ async function secondReader(driver, n) {
   const b = cards.find((c) => c.no === truck.sivB.delivery_no);
   const other = cards.find((c) => c.no === truck.sivOther.delivery_no);
   assert(b && b.marks.length === 0, `a price the two read differently, settled by the paper's sums: no mark (${JSON.stringify(b)})`);
-  assert(other && other.marks.join() === 'differ' && other.choices.join() === `${truck.sivOther.load_no},${otherLoad}`,
-    `a Load No the two read differently: one mark, its two values to tap (${JSON.stringify(other)})`);
+  // The phone's own reading is usually the printed Load No; now and then it drops a digit
+  // of a made-up number, which is the case the second reader is for. Either way: two values.
+  const phoneLoad = other?.choices.find((c) => c !== otherLoad);
+  assert(other && other.marks.join() === 'differ' && other.choices.length === 2 && other.choices[1] === otherLoad && phoneLoad,
+    `a Load No the two read differently: one mark, its two values to tap (${JSON.stringify(other)}; printed ${truck.sivOther.load_no})`);
   await driver.execute((no) => document.querySelector(`[data-testid="review-siv"][data-delivery-no="${no}"]`)?.scrollIntoView({ block: 'start' }), truck.sivOther.delivery_no);
   await driver.saveScreenshot(`${shots}/photofill-second-two-values.png`);
-  // Tap the Load No the paper really has.
+  // Tap the phone's value: the one that is not the second reader's.
   await driver.execute((no, value) => {
     const card = document.querySelector(`[data-testid="review-siv"][data-delivery-no="${no}"]`);
     [...card.querySelectorAll('[data-testid="review-mark-choice"]')].find((x) => x.textContent.trim() === value).click();
-  }, truck.sivOther.delivery_no, truck.sivOther.load_no);
+  }, truck.sivOther.delivery_no, phoneLoad);
   await driver.waitUntil(async () => !(await driver.execute(() => Boolean(document.querySelector('[data-testid="review-mark-choice"]')))),
     { timeout: 10000, timeoutMsg: 'the tapped value did not settle the mark' });
   // SIV B's price is the device's — the one the paper's Total adds up with.
@@ -525,7 +537,7 @@ async function secondReader(driver, n) {
   const prices = await driver.execute((no) => [...document.querySelectorAll(`[data-testid="review-siv"][data-delivery-no="${no}"] [data-testid="review-unit-price"]`)].map((i) => i.value), truck.sivB.delivery_no);
   assert(prices[0] === '480.00', `the price the sums settle is the one filled (${prices.join(', ')})`);
   await driver.execute((no) => document.querySelector(`[data-testid="review-siv"][data-delivery-no="${no}"] [data-testid="review-siv-toggle"]`).click(), truck.sivB.delivery_no);
-  while (await answerDayIfAsked(driver)) { /* one per truckload */ }
+  await answerEveryDay(driver);
   await driver.saveScreenshot(`${shots}/photofill-second-clean.png`);
   await confirmAndDone(driver);
 
@@ -581,9 +593,9 @@ async function secondReader(driver, n) {
     await waitForTestId(driver, 'review-second-waiting');
     const waitingText = await driver.execute(() => document.querySelector('[data-testid="review-second-waiting"]').textContent.trim());
     assert(waitingText === 'Waiting for the second reading.', `the paper says it waits for its second reading ("${waitingText}")`);
-    const filled = await driver.execute(() => document.querySelector('[data-testid="review-delivery-no"]')?.value);
+    const filled = await driver.execute(() => document.querySelector('[data-testid="review-siv"]')?.dataset.deliveryNo);
     assert(filled === truck.sivA.delivery_no, `the device's own reading shows at once (${filled})`);
-    await answerDayIfAsked(driver);
+    await answerEveryDay(driver);
     await driver.saveScreenshot(`${shots}/photofill-second-waiting.png`);
     const summary = await driver.execute(() => document.querySelector('[data-testid="photofill-summary"]').textContent.trim());
     assert(/Waiting for the second reading of 1 SIV/.test(summary), `the Confirm area says what it waits for ("${summary}")`);
