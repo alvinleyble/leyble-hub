@@ -7,8 +7,8 @@ import {
   outcomeTone, peso, plural, readWhen, reasonWords,
 } from './checkWords.js';
 
-// The full list behind the bar on the PartnerKonnect screen: every bill on the statement
-// as last read, in this order — Differs, Not seen on PartnerKonnect (SIVs not yet past
+// The full list behind the bar on the AR screen: every bill on the statement
+// as last read, in this order — Differs, Not on the AR (SIVs not yet past
 // their due date), Can't compare yet, Matches, then Not entered and Others folded
 // closed. Tapping a bill that differs or can't be compared yet opens the app's working,
 // the reason where one fits exactly, and a way to open that SIV. Round 1's view of the
@@ -44,8 +44,8 @@ function Working({ bill, onOpenSiv }) {
         <Row label="BO and cancelled goods" value={peso(-(w.goods_total || 0))} />
         <Row label="Their deposits" value={peso(-(w.deposits_total || 0))} />
         <div className="border-t border-slate-300 pt-1" />
-        <Row label="PartnerKonnect should ask" value={money(bill.should_ask)} strong testId="pk-check-working-should" />
-        <Row label="PartnerKonnect asks" value={money(bill.pk_total)} strong testId="pk-check-working-asks" />
+        <Row label="The AR should ask" value={money(bill.should_ask)} strong testId="pk-check-working-should" />
+        <Row label="The AR asks" value={money(bill.pk_total)} strong testId="pk-check-working-asks" />
         {bill.outcome === 'differs' && bill.amount_differs && (
           <Row label="The gap" value={gapWords(bill.gap)} strong testId="pk-check-working-gap" />
         )}
@@ -53,7 +53,7 @@ function Working({ bill, onOpenSiv }) {
       {reason && <p className="text-base font-semibold text-amber-950" data-testid="pk-check-reason">{reason}</p>}
       {(bill.lines || []).length > 0 && (
         <div>
-          <p className="text-sm font-semibold text-slate-700">PartnerKonnect's lines under this Delivery No.</p>
+          <p className="text-sm font-semibold text-slate-700">The AR's lines under this Delivery No.</p>
           <ul className="mt-1 space-y-1" data-testid="pk-check-lines">
             {bill.lines.map((l) => (
               <li key={l.document_no} className="flex flex-wrap items-baseline justify-between gap-x-3 text-base text-slate-800">
@@ -98,9 +98,9 @@ function BillRow({ bill, onOpenSiv }) {
       <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-base">
         <dt className="text-slate-700">Truck came</dt>
         <dd className="text-right text-slate-900 whitespace-nowrap">{fmtDay(bill.truck_day)}</dd>
-        <dt className="text-slate-700">PartnerKonnect should ask</dt>
+        <dt className="text-slate-700">The AR should ask</dt>
         <dd className="text-right text-slate-900 tabular-nums whitespace-nowrap">{money(bill.should_ask)}</dd>
-        <dt className="text-slate-700">PartnerKonnect asks</dt>
+        <dt className="text-slate-700">The AR asks</dt>
         <dd className="text-right text-slate-900 tabular-nums whitespace-nowrap">
           {bill.outcome === 'not_seen' ? 'Not on it' : money(bill.pk_total)}
         </dd>
@@ -240,13 +240,13 @@ export default function PartnerKonnectCheckList({
           data-testid="pk-check-back"
         >
           <NavIcon name="chevronLeft" className="h-5 w-5" />
-          PartnerKonnect
+          AR
         </button>
       </div>
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-3xl mx-auto px-4 sm:px-6 py-4 space-y-5">
           <div>
-            <h2 className="text-xl font-bold text-slate-900">PartnerKonnect check</h2>
+            <h2 className="text-xl font-bold text-slate-900">AR check</h2>
             {st && (
               <p className="text-base text-slate-700" data-testid="pk-check-when">
                 Reading of {readWhen(st.read_at)}
@@ -256,8 +256,8 @@ export default function PartnerKonnectCheckList({
             <p className="mt-1 text-base font-semibold text-slate-900">{checkedWords(counts)}</p>
             {check?.pesos && (
               <p className="flex flex-wrap gap-x-3 text-base text-slate-800">
-                <span className="whitespace-nowrap">PartnerKonnect asks <b className="tabular-nums">{peso(check.pesos.pk_asks)}</b></span>
-                <span className="whitespace-nowrap">PartnerKonnect should ask <b className="tabular-nums">{peso(check.pesos.should_ask)}</b></span>
+                <span className="whitespace-nowrap">The AR asks <b className="tabular-nums">{peso(check.pesos.pk_asks)}</b></span>
+                <span className="whitespace-nowrap">The AR should ask <b className="tabular-nums">{peso(check.pesos.should_ask)}</b></span>
                 <b className={`whitespace-nowrap ${check.pesos.gap ? 'text-amber-900' : 'text-green-800'}`}>{gapWords(check.pesos.gap)}</b>
               </p>
             )}
@@ -283,7 +283,7 @@ export default function PartnerKonnectCheckList({
           <Group title="Differs" count={bills.differs?.length} outcome="differs" testId="pk-check-differs">
             {bills.differs.map((b) => <BillRow key={b.siv_id} bill={b} onOpenSiv={onOpenSiv} />)}
           </Group>
-          <Group title="Not seen on PartnerKonnect" count={bills.not_seen?.length} outcome="not_seen" testId="pk-check-not-seen">
+          <Group title={outcomeLabel('not_seen')} count={bills.not_seen?.length} outcome="not_seen" testId="pk-check-not-seen">
             {bills.not_seen.map((b) => <BillRow key={b.siv_id} bill={b} onOpenSiv={onOpenSiv} />)}
           </Group>
           <Group title="Can't compare yet" count={bills.cant_compare?.length} outcome="cant_compare" testId="pk-check-cant-compare">
@@ -293,11 +293,11 @@ export default function PartnerKonnectCheckList({
             {bills.matches.map((b) => <BillRow key={b.siv_id} bill={b} onOpenSiv={onOpenSiv} />)}
           </Group>
           <Folded title="Not entered" count={bills.not_entered?.length} testId="pk-check-not-entered"
-                  note="On PartnerKonnect, with no SIV for its Delivery No. in the app. Counted, not checked.">
+                  note="On the AR, with no SIV for its Delivery No. in the app. Counted, not checked.">
             {(bills.not_entered || []).map((b) => <NotEnteredRow key={b.delivery_no} bill={b} />)}
           </Folded>
           <Folded title="Others" count={bills.others?.length} testId="pk-check-others-group"
-                  note="Not from an SIV, as PartnerKonnect labels them. Nothing is compared.">
+                  note="Not from an SIV, as the AR labels them. Nothing is compared.">
             {(bills.others || []).map((o) => <OtherRow key={o.document_no} line={o} />)}
           </Folded>
           {!counts.bills && !bills.not_seen?.length && (

@@ -124,17 +124,15 @@ async function run() {
     const stockAfter = Number((await api('/products?include_inactive=true')).find((p) => p.id === product.product_id).current_stock);
     assert(stockAfter === stockBefore + 14, `stock went up by each SIV's 7 cases once (${stockBefore} → ${stockAfter})`);
 
-    // With no refresh by hand, the tablet's list swaps its waiting row for the synced
-    // truckload, named by its Load No; open it.
-    await tablet.waitUntil(async () => tablet.execute((l) => {
-      const rows = [...document.querySelectorAll('[data-testid="truckload-row"]')]
-        .filter((r) => r.textContent.includes(l) && r.getBoundingClientRect().height > 0);
-      // A card says "2 SIVs"; at tablet width the row is a table row with a SIVs column.
-      const sivs = rows[0]?.tagName === 'TR' ? rows[0].cells[2]?.textContent.trim() === '2' : rows[0]?.textContent.includes('2 SIVs');
-      return rows.length === 1 && sivs;
-    }, loadNo), { timeout: 60000, interval: 2000, timeoutMsg: 'the tablet list never showed the one joined truckload' });
-    await tablet.execute((l) => [...document.querySelectorAll('[data-testid="truckload-row"]')]
-      .find((r) => r.textContent.includes(l) && r.getBoundingClientRect().height > 0).click(), loadNo);
+    // With no refresh by hand, the tablet's sheet shows both SIVs, each once and neither
+    // waiting any more; a line opens the one truckload they share.
+    await tablet.waitUntil(async () => tablet.execute((nos) => {
+      const rows = [...document.querySelectorAll('[data-testid="siv-list-row"]')]
+        .filter((r) => nos.includes(r.dataset.deliveryNo) && r.getBoundingClientRect().height > 0);
+      return rows.length === 2 && rows.every((r) => !r.textContent.includes('Waiting to sync'));
+    }, deliveryNos), { timeout: 60000, interval: 2000, timeoutMsg: 'the tablet sheet never showed both synced SIVs' });
+    await tablet.execute((no) => [...document.querySelectorAll('[data-testid="siv-list-row"]')]
+      .find((r) => r.dataset.deliveryNo === no && r.getBoundingClientRect().height > 0).click(), deliveryNos[0]);
     await waitForTestId(tablet, 'truckload-panel');
     await tablet.saveScreenshot(`${output}/screenshots/device-tablet-joined-truckload.png`);
     assert(await tablet.execute(() => document.querySelectorAll('[data-testid="truckload-siv"]').length) === 2,

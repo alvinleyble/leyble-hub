@@ -26,7 +26,7 @@ import { statusLabel, truckloadNumber, TRUCKLOAD_STATUS } from '../src/pages/inc
 const TruckloadPanel = (await import('../src/pages/incoming/TruckloadPanel.jsx')).default;
 const DeliveryFormModal = (await import('../src/pages/incoming/DeliveryFormModal.jsx')).default;
 const { followLoadNo } = await import('../src/pages/incoming/DeliveryFormModal.jsx');
-const { shownOnList } = await import('../src/pages/incoming/IncomingPage.jsx');
+const { sheetLines } = await import('../src/pages/incoming/SivSheet.jsx');
 
 const settle = (ms = 40) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 const offline = () => new Error('Failed to fetch');
@@ -284,12 +284,16 @@ test('correcting an SIV’s Load No moves it to the truckload with that number, 
   ]);
 });
 
-test('a truckload left with no live SIV is not shown on the list; a voided one is', () => {
-  assert.equal(shownOnList({ siv_count: 0, status: 'incomplete' }), false, 'emptied by a move');
-  assert.equal(shownOnList({ siv_count: 0, status: 'complete', shipment_no: '51001' }), false, 'holding only an old load manifest');
-  assert.equal(shownOnList({ siv_count: 0, _waiting: 1, status: 'incomplete' }), true, 'a paper waiting to sync');
-  assert.equal(shownOnList({ siv_count: 1, status: 'incomplete' }), true);
-  assert.equal(shownOnList({ siv_count: 0, status: 'voided' }), true);
+test('the sheet: a truckload left with no live SIV is no line; a voided one is, and so is an entry from before SIVs', () => {
+  const lines = sheetLines([], [
+    { id: 1, received_at: '2026-12-01', siv_count: 0, status: 'incomplete', sivs: [] }, // emptied by a move
+    { id: 2, received_at: '2026-12-02', siv_count: 0, status: 'complete', shipment_no: '51001', sivs: [] }, // an old load manifest only
+    { id: 3, received_at: '2026-12-03', siv_count: 0, status: 'voided', number_key: '51003', sivs: [] },
+    { id: 4, received_at: '2026-12-04', siv_count: 1, status: 'incomplete', sivs: [{ id: 40, delivery_no: null, supplier_name: 'Old supplier' }] },
+    // An SIV's own line comes from the list by SIV, not from here.
+    { id: 5, received_at: '2026-12-05', siv_count: 1, status: 'incomplete', sivs: [{ id: 50, delivery_no: '800000150' }] },
+  ]);
+  assert.deepEqual(lines.map((l) => [l.kind, l.truckload.id]), [['voided', 3], ['entry', 4]]);
 });
 
 test('the SIV form inside a truckload shows its day as a value with a way to change it', async () => {

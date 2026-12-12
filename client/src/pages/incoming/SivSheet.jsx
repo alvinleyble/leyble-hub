@@ -1,0 +1,287 @@
+import React from 'react';
+import { TagBadge } from '../../components/ui/Badge';
+import { paperNumberKey } from '../../utils/sivTotals.js';
+import { assignmentNoFor } from '../../utils/partnerKonnect.js';
+import { Pill } from './TruckloadPanel.jsx';
+import { MARKS, statusLabel, statusTone, truckloadNumber } from './truckloadStatus.js';
+import { NEEDS, arAmount, gapWords, outcomeDetails } from './partnerkonnect/checkWords.js';
+import { OutcomePill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
+
+// The sheet: Incoming Supplies' first screen, one line per SIV, arranged as the AR's
+// Payment page is — Doc. Date, Assignment No., Due Date, Invoice Amount — and written the
+// way the AR writes them (11/07/26, the Delivery No. with its leading zero, no peso
+// sign), oldest first, with one Total line at the bottom. Under Invoice Amount sit two
+// figures: what the AR should ask by our papers, and what the last reading of the AR
+// holds for the SIV. Then the check's outcome for it.
+//
+// The rows are GET /incoming/sivs (offline/sivList.js) with this device's waiting SIVs
+// merged in. Two kinds of line come from the truckload list instead, because that route
+// carries no row for them and they must stay reachable: a voided truckload (its voided
+// SIVs are inside it) and an entry from before SIVs (no Delivery No.).
+
+const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** 'YYYY-MM-DD', or the day a timestamp fell on here. */
+export function dayOf(v) {
+  if (!v) return null;
+  const s = String(v);
+  if (DAY_RE.test(s)) return s;
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString('en-CA');
+}
+
+/** As the AR writes a date: "11/07/26". */
+export function arDate(v) {
+  const m = DAY_RE.exec(dayOf(v) || '');
+  return m ? `${m[2]}/${m[3]}/${m[1].slice(2)}` : '';
+}
+
+const totalDiffers = (r) => Boolean(r.delivery_no && r.printed_total != null && !r.total_rule);
+
+/**
+ * Every line of the sheet, oldest Doc. Date first.
+ * @param {object[]} sivRows    the list by SIV, waiting SIVs merged in (mergeSivRows)
+ * @param {object[]} truckloads the truckload list, waiting papers merged in
+ */
+export function sheetLines(sivRows = [], truckloads = []) {
+  const lines = sivRows.map((r) => ({
+    key: `siv-${r.id}`, kind: 'siv', row: r, day: r.truck_day || dayOf(r.received_at),
+    deliveryNo: r.delivery_no, numbers: [r.delivery_no_key || r.delivery_no, r.load_no_key || r.load_no],
+  }));
+  for (const t of truckloads) {
+    const day = dayOf(t.received_at);
+    if (t.status === 'voided') {
+      lines.push({ key: `voided-${t.id}`, kind: 'voided', truckload: t, day, numbers: [t.number_key] });
+      continue;
+    }
+    for (const s of t.sivs || []) {
+      if (s.delivery_no) continue;
+      lines.push({ key: `entry-${s.id}`, kind: 'entry', truckload: t, entry: s, day, numbers: [s.load_no] });
+    }
+  }
+  return lines.sort((a, b) => String(a.day || '').localeCompare(String(b.day || ''))
+    || String(a.deliveryNo || '').localeCompare(String(b.deliveryNo || '')));
+}
+
+/**
+ * The lines the find box and the filters leave: by Delivery No. typed with or without
+ * its leading zero, or part of it, or by Load No.; and by Doc. Date.
+ */
+export function filterLines(lines, { query = '', fromDate = '', toDate = '' } = {}) {
+  const key = paperNumberKey(String(query || '').replace(/\s+/g, ''));
+  return lines.filter((l) => {
+    if (key && !l.numbers.some((n) => {
+      const k = paperNumberKey(n);
+      return k && (k === key || k.includes(key));
+    })) return false;
+    if (fromDate && (!l.day || l.day < fromDate)) return false;
+    if (toDate && (!l.day || l.day > toDate)) return false;
+    return true;
+  });
+}
+
+/**
+ * The Total line: both figures added over the SIVs shown that have both, i.e. a figure
+ * on the AR and one by our papers. Null when there are none.
+ */
+export function sheetTotal(lines) {
+  const counted = lines.filter((l) => l.kind === 'siv' && l.row.amount != null && l.row.pk_check?.pk_total != null);
+  if (!counted.length) return null;
+  const ours = counted.reduce((s, l) => s + l.row.amount, 0);
+  const ar = counted.reduce((s, l) => s + l.row.pk_check.pk_total, 0);
+  return { count: counted.length, ours, ar, gap: ar - ours };
+}
+
+const totalLabel = (t) => `Total, ${t.count === 1 ? 'the 1 SIV' : `the ${t.count} SIVs`} on the AR`;
+
+// ── Cells ────────────────────────────────────────────────────────────────────
+
+function Ours({ r }) {
+  if (r.amount === null || r.amount === undefined) {
+    return (
+      <span className="text-base text-amber-900 font-semibold" data-testid="siv-list-amount">
+        — {(r.missing || []).map((m) => NEEDS[m]).filter(Boolean).join('; ')}
+      </span>
+    );
+  }
+  return <span className="text-base font-bold tabular-nums whitespace-nowrap text-slate-900" data-testid="siv-list-amount">{arAmount(r.amount)}</span>;
+}
+
+const OnAr = ({ r }) => (
+  <span className="text-base tabular-nums whitespace-nowrap text-slate-900" data-testid="siv-list-ar-amount">
+    {r.pk_check?.pk_total != null ? arAmount(r.pk_check.pk_total) : '—'}
+  </span>
+);
+
+const Due = ({ r }) => (r.due_date
+  ? <span className="tabular-nums whitespace-nowrap" data-testid="siv-list-due">{arDate(r.due_date)}</span>
+  : <span className="text-amber-900" data-testid="siv-list-due">Needs the payment terms</span>);
+
+function Assignment({ line, big = false }) {
+  const cls = `${big ? 'text-lg' : 'text-base'} font-bold text-slate-900 tabular-nums`;
+  if (line.kind === 'siv') return <span className={cls} data-testid="siv-list-assignment">{assignmentNoFor(line.row.delivery_no)}</span>;
+  if (line.kind === 'voided') return <span className={cls}>{truckloadNumber(line.truckload)}</span>;
+  return <span className={cls}>—</span>;
+}
+
+/** The outcome's label, or what the line is when it is not an SIV with one. */
+function Label({ line }) {
+  if (line.kind === 'voided') {
+    return <Pill tone={statusTone('voided')} testId="siv-list-voided">{statusLabel('voided')}</Pill>;
+  }
+  if (line.kind === 'siv' && line.row.pk_check?.outcome) {
+    return <OutcomePill outcome={line.row.pk_check.outcome} data-testid="siv-list-pk-outcome" />;
+  }
+  return null;
+}
+
+function Details({ line }) {
+  if (line.kind === 'entry') {
+    return (
+      <p className="text-base text-slate-800">
+        Entered before SIVs{line.entry.supplier_name ? ` · ${line.entry.supplier_name}` : ''}
+      </p>
+    );
+  }
+  if (line.kind !== 'siv') return null;
+  const details = outcomeDetails(line.row.pk_check, arAmount);
+  if (!details.length) return null;
+  return (
+    <div data-testid="siv-list-pk">
+      {details.map((d) => <p key={d} className="text-base text-slate-800">{d}</p>)}
+    </div>
+  );
+}
+
+/** Small, where the waiting-to-sync tag sits: what the truckload list used to mark. */
+function Tags({ line }) {
+  if (line.kind !== 'siv') return null;
+  const r = line.row;
+  if (!r._unsynced && !totalDiffers(r)) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {totalDiffers(r) && <Pill tone={MARKS.totalDiffers.tone} testId="siv-list-total-differs">{MARKS.totalDiffers.label}</Pill>}
+      {r._unsynced && <TagBadge kind="unsynced" />}
+    </div>
+  );
+}
+
+const GapWords = ({ total }) => (total.gap
+  ? <span className="text-base font-bold text-amber-900" data-testid="siv-list-total-gap">{gapWords(total.gap, arAmount)}</span>
+  : null);
+
+// ── The sheet ────────────────────────────────────────────────────────────────
+
+/**
+ * @param {object[]} lines   sheetLines(), already filtered
+ * @param {Function} onOpen  (line) open its truckload
+ */
+// One label and its figure on a phone card. Each pair keeps its own row, so a long figure
+// on one row never squeezes the labels of the others.
+function CardRow({ label, children }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3">
+      <dt className="min-w-0 text-slate-600">{label}</dt>
+      <dd className="text-right">{children}</dd>
+    </div>
+  );
+}
+
+export default function SivSheet({ lines, onOpen }) {
+  const total = sheetTotal(lines);
+  const sivNo = (l) => (l.kind === 'siv' ? l.row.delivery_no : undefined);
+  const dim = (l) => (l.kind === 'voided' ? 'text-slate-600' : 'text-slate-900');
+
+  return (
+    <div className="bg-white rounded-xl border border-slate-300 overflow-hidden" data-testid="siv-sheet">
+      {/* Phone + upright tablet: cards, the same words in the same order */}
+      <ul className="lg:hidden divide-y divide-slate-200">
+        {lines.map((l) => (
+          <li key={l.key}>
+            <button type="button" onClick={() => onOpen(l)} data-testid="siv-list-row" data-delivery-no={sivNo(l)}
+                    className="w-full text-left px-4 py-3 min-h-[48px] hover:bg-blue-50 focus-visible:outline-none
+                               focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-slate-600">Assignment No.</p>
+                  <Assignment line={l} big />
+                </div>
+                <div className="shrink-0"><Label line={l} /></div>
+              </div>
+              <dl className={`mt-2 space-y-1 text-base ${dim(l)}`}>
+                <CardRow label="Doc. Date"><span className="tabular-nums" data-testid="siv-list-doc-date">{arDate(l.day)}</span></CardRow>
+                {l.kind === 'siv' && (
+                  <>
+                    <CardRow label="Due Date"><Due r={l.row} /></CardRow>
+                    <CardRow label="Invoice Amount, by our papers"><Ours r={l.row} /></CardRow>
+                    <CardRow label="Invoice Amount, on the AR"><OnAr r={l.row} /></CardRow>
+                  </>
+                )}
+              </dl>
+              <div className="mt-1 space-y-1">
+                <Details line={l} />
+                <Tags line={l} />
+              </div>
+            </button>
+          </li>
+        ))}
+        {total && (
+          <li className="px-4 py-3 bg-slate-50" data-testid="siv-list-total">
+            <p className="text-base font-bold text-slate-900">{totalLabel(total)}</p>
+            <dl className="mt-1 space-y-1 text-base text-slate-900">
+              <CardRow label="By our papers"><span className="font-bold tabular-nums" data-testid="siv-list-total-ours">{arAmount(total.ours)}</span></CardRow>
+              <CardRow label="On the AR"><span className="tabular-nums" data-testid="siv-list-total-ar">{arAmount(total.ar)}</span></CardRow>
+            </dl>
+            <GapWords total={total} />
+          </li>
+        )}
+      </ul>
+
+      {/* Landscape tablet: the AR's columns, in the AR's order */}
+      <table className="hidden lg:table w-full text-base">
+        <thead>
+          <tr className="bg-slate-50 text-slate-600 text-sm uppercase tracking-wider">
+            <th rowSpan={2} className="text-left px-4 py-3 font-semibold align-bottom border-b border-slate-400">Doc. Date</th>
+            <th rowSpan={2} className="text-left px-4 py-3 font-semibold align-bottom border-b border-slate-400">Assignment No.</th>
+            <th rowSpan={2} className="text-left px-4 py-3 font-semibold align-bottom border-b border-slate-400">Due Date</th>
+            <th colSpan={2} className="text-center px-4 pt-3 pb-1 font-semibold border-b border-slate-300">Invoice Amount</th>
+            <th rowSpan={2} className="text-left px-4 py-3 font-semibold align-bottom border-b border-slate-400">Result</th>
+          </tr>
+          <tr className="bg-slate-50 text-slate-600 text-sm uppercase tracking-wider">
+            <th className="text-right px-4 pt-1 pb-3 font-semibold border-b border-slate-400">By our papers</th>
+            <th className="text-right px-4 pt-1 pb-3 font-semibold border-b border-slate-400">On the AR</th>
+          </tr>
+        </thead>
+        <tbody>
+          {lines.map((l) => (
+            <tr key={l.key} onClick={() => onOpen(l)} data-testid="siv-list-row" data-delivery-no={sivNo(l)}
+                className={`border-t border-slate-300 hover:bg-blue-50 cursor-pointer align-top ${dim(l)}`}>
+              <td className="px-4 py-3 tabular-nums whitespace-nowrap">{arDate(l.day)}</td>
+              <td className="px-4 py-3"><Assignment line={l} /></td>
+              <td className="px-4 py-3">{l.kind === 'siv' ? <Due r={l.row} /> : null}</td>
+              <td className="px-4 py-3 text-right">{l.kind === 'siv' ? <Ours r={l.row} /> : null}</td>
+              <td className="px-4 py-3 text-right">{l.kind === 'siv' ? <OnAr r={l.row} /> : null}</td>
+              <td className="px-4 py-3 min-w-[16rem]">
+                <div className="space-y-1">
+                  <Label line={l} />
+                  <Details line={l} />
+                  <Tags line={l} />
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+        {total && (
+          <tfoot>
+            <tr className="border-t-2 border-slate-400 bg-slate-50" data-testid="siv-list-total">
+              <td colSpan={3} className="px-4 py-3 font-bold text-slate-900">{totalLabel(total)}</td>
+              <td className="px-4 py-3 text-right font-bold tabular-nums whitespace-nowrap" data-testid="siv-list-total-ours">{arAmount(total.ours)}</td>
+              <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap" data-testid="siv-list-total-ar">{arAmount(total.ar)}</td>
+              <td className="px-4 py-3"><GapWords total={total} /></td>
+            </tr>
+          </tfoot>
+        )}
+      </table>
+    </div>
+  );
+}

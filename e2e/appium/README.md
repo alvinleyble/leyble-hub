@@ -67,7 +67,7 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   invented SIVs through the API (it creates a product only if none exists, and voids the
   SIVs a run before left) and checks the bar's counts and pesos, the full list with "Not
   entered" and "Others" unfolded, a differing bill's working and reason, and each SIV's
-  outcome in List by SIV. Never point it at a shared database. See
+  outcome on Incoming Supplies' first screen, the sheet. Never point it at a shared database. See
   [PartnerKonnect](#partnerkonnect-made-up-site-one-device) below for the build it needs.
 - `helpers/driver.js` — connects to Appium, switches into the Capacitor WebView context, and
   `withSession(fn)` wraps both plus session teardown around a test body.

@@ -17,9 +17,9 @@
 // another Delivery No. than its bill's, one whose truck came today) and the one-tap
 // reading shows the bar with its counts and pesos; the full list opens, "Not entered"
 // (the bill that may be the mistyped SIV's, and what an offset left, which never is) and
-// "Others" unfold, the differing bill shows its working and the reason, and List by SIV
-// shows each SIV's outcome. A changed SIV then differs by a gap no part explains, and
-// shows only the gap.
+// "Others" unfold, the differing bill shows its working and the reason, and the sheet
+// (Incoming Supplies' first screen) shows each SIV's outcome and one Total. A changed
+// SIV then differs by a gap no part explains, and shows only the gap.
 // With PK_NO_LOCK=1 (run after removing the PIN) it checks only the no-screen-lock line.
 //
 //   DEVICE_UDID=emulator-5556 TEST_API_URL=http://localhost:3000 PK_SITE=http://localhost:18443 \
@@ -299,7 +299,7 @@ async function run() {
     await waitText(driver, 'pk-check-counts', /^Checked 2 of 5 bills: 1 matches, 1 differs$/, 45000);
     assert(true, 'the bar: "Checked 2 of 5 bills: 1 matches, 1 differs"');
     const pesos = await textOf(driver, 'pk-check-pesos');
-    assert(/PartnerKonnect asks ₱80,030\.50/.test(pesos) && /PartnerKonnect should ask ₱76,030\.50/.test(pesos),
+    assert(/The AR asks ₱80,030\.50/.test(pesos) && /The AR should ask ₱76,030\.50/.test(pesos),
       `the pesos of the checked bills: "${pesos}"`);
     assert((await textOf(driver, 'pk-check-gap')) === '₱4,000.00 more than it should', 'the gap in words');
     const counts = await textOf(driver, 'pk-check-others');
@@ -318,9 +318,9 @@ async function run() {
       'pk-check-matches', 'pk-check-not-entered', 'pk-check-others-group']), `the groups in order: ${groups}`);
     const notSeen = await driver.execute(() => document.querySelector('[data-testid="pk-check-not-seen"]')?.textContent || '');
     assert(/819000098/.test(notSeen)
-      && /may have been typed wrong: PartnerKonnect has 819000104 on the same day for the same amount/.test(notSeen),
+      && /may have been typed wrong: the AR has 819000104 on the same day for the same amount/.test(notSeen),
       'not seen, with the Delivery No. that may have been typed wrong');
-    assert(/If this bill was already paid, PartnerKonnect has cleared it\./.test(notSeen),
+    assert(/If this bill was already paid, the AR has cleared it\./.test(notSeen),
       'and the line that a bill already paid has been cleared');
     assert(!/819000099/.test(notSeen), 'what an offset left is not offered as its bill');
 
@@ -364,7 +364,7 @@ async function run() {
     assert(await openBill('819000102'), 'the differing bill opens');
     await pause(800);
     assert((await billText('819000102', 'pk-check-reason'))
-      === 'The gap equals the empties written on this SIV. PartnerKonnect has not taken them off so far.', 'the reason that fits');
+      === 'The gap equals the empties written on this SIV. The AR has not taken them off so far.', 'the reason that fits');
     assert((await billText('819000102', 'pk-check-working-should')) === '₱27,780.50', 'the working: what PartnerKonnect should ask');
     await shot('15-differs-with-reason');
     assert(await openBill('819000103'), "the can't-compare bill opens");
@@ -375,32 +375,41 @@ async function run() {
     await shot('16-cant-compare-opened');
     await clickTestId(driver, 'pk-check-back');
 
-    // List by SIV: each SIV's outcome and the reading it rests on.
+    // The sheet, Incoming Supplies' first screen: each SIV's outcome in the AR's columns,
+    // and one Total over the SIVs the AR has a figure for. A phone shows cards, a tablet
+    // a table; read the one shown.
     await closeScreen(driver);
-    await clickTestId(driver, 'siv-list-open');
-    await waitForTestId(driver, 'siv-list-screen');
+    await waitForTestId(driver, 'siv-sheet');
     await pause(1500);
-    const outcomeOf = (dn) => driver.execute((d) => {
-      const rows = [...document.querySelectorAll(`[data-testid="siv-list-row"][data-delivery-no="${d}"]`)];
-      const row = rows.find((x) => x.getBoundingClientRect().height > 0) || rows[0];
-      return row ? row.querySelector('[data-testid="siv-list-pk"]')?.textContent || '' : null;
+    const lineOf = (dn) => driver.execute((d) => {
+      const row = [...document.querySelectorAll(`[data-testid="siv-list-row"][data-delivery-no="${d}"]`)]
+        .find((x) => x.getBoundingClientRect().height > 0);
+      return row ? {
+        outcome: row.querySelector('[data-testid="siv-list-pk-outcome"]')?.textContent || '',
+        details: row.querySelector('[data-testid="siv-list-pk"]')?.textContent || '',
+        assignment: row.querySelector('[data-testid="siv-list-assignment"]')?.textContent || '',
+      } : null;
     }, dn);
-    const cardOrRow = async (dn) => (await outcomeOf(dn)) || driver.execute((d) => {
-      const tr = [...document.querySelectorAll('tbody tr')].find((x) => x.textContent.includes(d));
-      return tr?.querySelector('[data-testid="siv-list-pk"]')?.textContent || '';
-    }, dn);
-    assert(/Matches.*Reading of/.test(await cardOrRow('819000101')), 'List by SIV: Matches, with the reading\'s time');
-    assert(/Differs.*PartnerKonnect asks ₱4,000\.00 more\./.test(await cardOrRow('819000102')), 'Differs, with the gap');
-    assert(/Can't compare yet/.test(await cardOrRow('819000103')), "Can't compare yet");
-    assert(/Not seen on PartnerKonnect.*If this bill was already paid, PartnerKonnect has cleared it\./.test(await cardOrRow('819000098')),
-      'Not seen on PartnerKonnect, with the line about a bill already paid');
-    assert(/Not checked.*Too early/.test(await cardOrRow('819000097')), 'Not checked: too early');
-    await shot('17-list-by-siv');
-    await driver.execute(() => document.querySelector('[data-testid="siv-list-row"][data-delivery-no="819000097"]')?.scrollIntoView({ block: 'center' }));
+    const matches = await lineOf('819000101');
+    assert(matches?.outcome === 'Matches' && matches.assignment === '0819000101', 'the sheet: Matches, under its Assignment No.');
+    const differs = await lineOf('819000102');
+    assert(differs?.outcome === 'Differs' && /The AR asks 4,000\.00 more\./.test(differs.details), 'Differs, with the gap as the AR writes it');
+    assert((await lineOf('819000103'))?.outcome === "Can't compare yet", "Can't compare yet");
+    const notOnAr = await lineOf('819000098');
+    assert(notOnAr?.outcome === 'Not on the AR' && /If this bill was already paid, the AR has cleared it\./.test(notOnAr.details),
+      'Not on the AR, with the line about a bill already paid');
+    const tooEarly = await lineOf('819000097');
+    assert(tooEarly?.outcome === 'Not checked' && /Too early/.test(tooEarly.details), 'Not checked: too early');
+    assert(!/PartnerKonnect|₱/.test(await driver.execute(() => document.querySelector('[data-testid="siv-sheet"]')?.textContent || '')),
+      'no peso sign and no PartnerKonnect on the sheet');
+    const total = await textOf(driver, 'siv-list-total');
+    assert(/Total, the 2 SIVs on the AR/.test(total) && /76,030\.50/.test(total) && /80,030\.50/.test(total)
+      && /4,000\.00 more than it should/.test(total), `one Total over the SIVs on the AR: "${total}"`);
+    await shot('17-sheet');
+    await driver.execute(() => [...document.querySelectorAll('[data-testid="siv-list-total"]')]
+      .find((x) => x.getBoundingClientRect().height > 0)?.scrollIntoView({ block: 'center' }));
     await pause(800);
-    await shot('17b-list-by-siv-not-checked');
-    await driver.execute(() => document.querySelector('[aria-label="Close the list by SIV"]')?.click());
-    await pause(800);
+    await shot('17b-sheet-total');
 
     // A gap no part explains: only the gap shows.
     const changed = sivBody('819000102', { day: '2026-11-07', terms: 30, cases: 10, price: '3178.00' });
@@ -461,7 +470,7 @@ async function run() {
     await fingerprint();
     await closeScreen(driver);
     await navigateTo(driver, 'settings');
-    await waitText(driver, 'settings-pk-forget', /Forget the saved PartnerKonnect login/);
+    await waitText(driver, 'settings-pk-forget', /Forget the saved AR login/);
     await driver.execute(() => document.querySelector('[data-testid="settings-pk-forget"]')?.scrollIntoView({ block: 'center' }));
     await pause(800);
     await shot('10-settings-forget');

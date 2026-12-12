@@ -378,9 +378,9 @@ export default function DeliveryFormModal({
                 />
               </section>
 
-              {/* ── What PartnerKonnect should ask ──────────────────── */}
+              {/* ── What the AR should ask ────────────────────────── */}
               <section className="px-4 sm:px-6 py-5 border-t border-slate-400" data-testid="siv-form-amount">
-                <p className={`${SECTION_TITLE} mb-3`}>What PartnerKonnect should ask</p>
+                <p className={`${SECTION_TITLE} mb-3`}>What the AR should ask</p>
                 <AmountToPay result={amount} truckDay={day} terms={form.payment_terms_days} />
               </section>
             </div>

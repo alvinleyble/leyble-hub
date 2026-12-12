@@ -200,7 +200,7 @@ public class PartnerKonnectPlugin extends Plugin {
     @PluginMethod
     public void signInWithSaved(PluginCall call) {
         ui.post(() -> {
-            if (portal == null) { call.reject("The PartnerKonnect screen is not open.", "not-open"); return; }
+            if (portal == null) { call.reject("The AR screen is not open.", "not-open"); return; }
             if (userId == null || !vault.has(userId)) { resolveFlag(call, "noLogin"); return; }
             final String user = userId;
             Cipher cipher = null;
@@ -216,7 +216,7 @@ public class PartnerKonnectPlugin extends Plugin {
                     return;
                 }
             }
-            authenticate("Sign in to PartnerKonnect", cipher, new AuthResult() {
+            authenticate("Sign in to the AR", cipher, new AuthResult() {
                 @Override public void ok(Cipher unlocked) {
                     try {
                         Cipher c = unlocked != null ? unlocked : vault.decryptCipher(user);
@@ -274,7 +274,7 @@ public class PartnerKonnectPlugin extends Plugin {
                     return;
                 }
             }
-            authenticate("Save the PartnerKonnect login", cipher, new AuthResult() {
+            authenticate("Save the AR login", cipher, new AuthResult() {
                 @Override public void ok(Cipher unlocked) {
                     try {
                         if (typedUser == null || typedPass == null) { resolveFlag(call, "nothing"); return; }
@@ -300,7 +300,7 @@ public class PartnerKonnectPlugin extends Plugin {
         });
     }
 
-    /** Settings' "Forget the saved PartnerKonnect login". */
+    /** Settings' "Forget the saved AR login". */
     @PluginMethod
     public void forgetLogin(PluginCall call) {
         String user = call.getString("userId");

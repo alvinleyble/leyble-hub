@@ -47,8 +47,8 @@ export default function PartnerKonnectCheckBar({ check, fromCache = false, cache
         <span className="text-base font-semibold text-slate-900" data-testid="pk-check-counts">{checkedWords(counts)}</span>
         {pesos && (
           <span className="flex flex-wrap gap-x-3 text-base text-slate-800" data-testid="pk-check-pesos">
-            <span className="whitespace-nowrap">PartnerKonnect asks <b className="tabular-nums">{peso(pesos.pk_asks)}</b></span>
-            <span className="whitespace-nowrap">PartnerKonnect should ask <b className="tabular-nums">{peso(pesos.should_ask)}</b></span>
+            <span className="whitespace-nowrap">The AR asks <b className="tabular-nums">{peso(pesos.pk_asks)}</b></span>
+            <span className="whitespace-nowrap">The AR should ask <b className="tabular-nums">{peso(pesos.should_ask)}</b></span>
             <b className={`whitespace-nowrap ${pesos.gap ? 'text-amber-900' : 'text-green-800'}`} data-testid="pk-check-gap">
               {gapWords(pesos.gap)}
             </b>

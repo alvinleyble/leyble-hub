@@ -127,7 +127,7 @@ test('with a saved login: the one-tap button, its small print and the link under
   assert.equal(portal.calls[0][0], 'open');
   assert.equal(portal.calls[0][1].userId, '2', 'opened for the signed-in Leyble Hub user');
   const button = q(view, 'pk-sign-in');
-  assert.equal(button.textContent.trim(), 'Sign in to PartnerKonnect');
+  assert.equal(button.textContent.trim(), 'Sign in to the AR');
   assert.ok(button.querySelector('svg'), 'with a fingerprint mark');
   assert.match(button.className, /bg-blue-700/, "the app's primary Button");
   assert.match(q(view, 'pk-one-tap').textContent, /Uses your fingerprint or screen lock/);
@@ -147,7 +147,7 @@ test('"Type a different login" leaves the saved login unused this time', async (
   await settle();
   assert.equal(portal.count('typeDifferentLogin'), 1);
   assert.equal(q(view, 'pk-sign-in'), null);
-  assert.match(q(view, 'pk-type-hint').textContent, /Type your PartnerKonnect login on the page above/);
+  assert.match(q(view, 'pk-type-hint').textContent, /Type your AR login on the page above/);
   view.unmount();
 });
 
@@ -204,9 +204,9 @@ test('a tap that could not reach PartnerKonnect: the saved login is kept and the
   await settle();
   await portal.emit('signIn', { result: 'saved-unreached' });
   assert.equal(q(view, 'pk-saved-unreached').textContent.trim(),
-    "Couldn't reach PartnerKonnect. Your saved login is kept; tap Sign in to try again.");
+    "Couldn't reach the AR. Your saved login is kept; tap Sign in to try again.");
   assert.equal(q(view, 'pk-saved-failed'), null, 'not told it was forgotten');
-  assert.equal(q(view, 'pk-sign-in').textContent.trim(), 'Sign in to PartnerKonnect');
+  assert.equal(q(view, 'pk-sign-in').textContent.trim(), 'Sign in to the AR');
   assert.equal(portal.count('forgetLogin'), 0);
   view.click(q(view, 'pk-sign-in'));
   await settle();
@@ -383,7 +383,8 @@ test('Settings: "Forget the saved PartnerKonnect login" only when one is saved, 
     userId: 2, check: async () => true, forget: async (id) => { forgot = id; },
   })));
   await settle();
-  assert.match(q(view, 'settings-pk-forget').textContent, /Forget the saved PartnerKonnect login/);
+  assert.match(q(view, 'settings-pk-forget').textContent, /Forget the saved AR login/);
+  assert.doesNotMatch(q(view, 'settings-pk-forget').textContent, /PartnerKonnect/);
   view.click(q(view, 'settings-pk-forget'));
   await settle();
   assert.equal(forgot, 2);
@@ -411,7 +412,7 @@ test('once a reading is saved, the check\'s bar takes the reading line\'s place 
   await portal.emit('page', { kind: 'statement' });
   assert.equal(posted.length, 1);
   assert.equal(q(view, 'pk-check-counts').textContent, 'Checked 5 of 8 bills: 2 match, 3 differ');
-  assert.match(q(view, 'pk-check-pesos').textContent, /PartnerKonnect asks ₱87,336\.37/);
+  assert.match(q(view, 'pk-check-pesos').textContent, /The AR asks ₱87,336\.37/);
   assert.match(q(view, 'pk-reading-line').textContent, /^Read \d{1,2}:\d{2} [AP]M · 8 lines · 3 offsetting records$/,
     'the time of the reading');
 
@@ -489,11 +490,13 @@ test('an SIV opened from the check: no papers by photo there, and once corrected
   };
   let check = CHECK;
   let checksAsked = 0;
+  let sheetRow = { id: 6, delivery_no: '819000188', truckload_id: 906, truck_day: '2026-12-10', amount: null, missing: ['printed_total'] };
   api.get = async (path) => {
     if (path === '/auth/me') return me;
     if (path === '/partnerkonnect/check') { checksAsked += 1; return check; }
     if (path === '/incoming/truckloads') return [truckload];
     if (path === '/incoming/truckloads/906') return detail;
+    if (path === '/incoming/sivs') return [sheetRow];
     return [];
   };
   const portal = fakePortal();
@@ -502,15 +505,17 @@ test('an SIV opened from the check: no papers by photo there, and once corrected
     React.createElement(AuthProvider, null, React.createElement(IncomingPage))));
   await settle();
 
-  // Opened from the Incoming list, the truckload offers papers by photo.
-  view.click(q(view, 'truckload-row'));
+  // Opened from the sheet, the truckload offers papers by photo.
+  view.click(q(view, 'siv-list-row'));
   await settle();
   assert.ok(q(view, 'truckload-add-photo'));
   view.click(view.byLabel('Close truckload'));
   await settle();
 
+  assert.equal(q(view, 'partnerkonnect-open').textContent.trim(), 'AR', 'the button names the portal AR');
   view.click(q(view, 'partnerkonnect-open'));
   await settle();
+  assert.equal(document.querySelector('#pk-title').textContent, 'AR', 'and so does its screen');
   await portal.emit('page', { kind: 'statement' });
   view.click(q(view, 'pk-check-bar'));
   await settle();
@@ -538,5 +543,13 @@ test('an SIV opened from the check: no papers by photo there, and once corrected
   view.click(q(view, 'pk-check-back'));
   await settle();
   assert.equal(q(view, 'pk-check-counts').textContent, 'Checked 6 of 8 bills: 3 match, 3 differ', 'and so does the bar');
+
+  // Closing the AR reads the sheet again, so each line's Result follows the reading.
+  sheetRow = { ...sheetRow, amount: 1248000, missing: [], pk_check: { outcome: 'matches', pk_total: 1248000 } };
+  view.click(q(view, 'pk-close'));
+  await settle();
+  assert.equal(q(view, 'pk-screen'), null);
+  const line = view.all('[data-testid="siv-list-row"]').find((r) => r.tagName === 'TR');
+  assert.equal(line.querySelector('[data-testid="siv-list-pk-outcome"]')?.textContent, 'Matches', 'the sheet shows the new Result');
   view.unmount();
 });

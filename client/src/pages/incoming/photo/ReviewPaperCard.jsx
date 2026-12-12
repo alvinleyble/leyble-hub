@@ -245,7 +245,7 @@ export function SivReviewCard({
                         onForm={(fn) => onPaper((p) => ({ ...p, form: fn(p.form) }))} />
       </section>
       <section className="px-4 py-4 border-t border-slate-300" data-testid="review-amount">
-        <p className={`${SECTION_TITLE} mb-3`}>What PartnerKonnect should ask</p>
+        <p className={`${SECTION_TITLE} mb-3`}>What the AR should ask</p>
         <AmountToPay result={amount} truckDay={truckDay || form.received_at} terms={form.payment_terms_days} />
       </section>
 

@@ -67,7 +67,7 @@ public final class SignInFlow {
     /** Submits pressed by the app since this flow began (for tests). */
     public int submits() { return submits; }
 
-    /** A tap on "Sign in to PartnerKonnect", after the fingerprint or screen lock. */
+    /** A tap on "Sign in to the AR", after the fingerprint or screen lock. */
     public void arm() {
         state = State.ARMED;
         typedSubmitted = false;

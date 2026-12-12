@@ -227,6 +227,20 @@ test('the review: each SIV’s Delivery No large, a clean paper ready, the load 
   view.unmount();
 });
 
+test('an SIV photographed twice is counted once, and the screen says so', async () => {
+  const view = mount({ target: { id: 41, received_at: '2026-12-02' } });
+  await settle();
+  assert.equal(view.$('photofill-repeats'), null, 'nothing to say before a repeat');
+  const b = sivDocs(TRUCK.sivB)[0];
+  await pick(view, [photo('b1', b), photo('b2', b)]);
+  await until(readingDone(view));
+  await settle();
+  assert.equal(view.$$('review-siv').length, 1, 'counted once');
+  assert.match(view.$('photofill-repeats').textContent,
+    /^SIV 800000102(, page \d+,)? was photographed twice\. It is counted once\.$/);
+  view.unmount();
+});
+
 test('each kind of mark is shown in plain words; Confirm waits until each is fixed or accepted', async () => {
   const view = mount({ target: { id: 41, received_at: '2026-12-02' } });
   await settle();
@@ -526,12 +540,15 @@ test('inside an open truckload, Add papers by photo lies on top of it, and closi
   let detailReads = 0;
   api.get = async (path) => {
     if (path === '/incoming/truckloads/41') detailReads += 1;
+    if (path === '/incoming/sivs') {
+      return [{ id: 69, delivery_no: '800000100', load_no: '5550001', truckload_id: 41, truck_day: '2026-12-02', amount: 100000, missing: [] }];
+    }
     return base(path);
   };
   const view = render(React.createElement(ToastProvider, null, React.createElement(IncomingPage)));
   const $ = (id) => document.querySelector(`[data-testid="${id}"]`);
-  await until(() => view.all('[data-testid="truckload-row"]').length > 0);
-  view.click(view.all('[data-testid="truckload-row"]')[0]);
+  await until(() => view.all('[data-testid="siv-list-row"]').length > 0);
+  view.click(view.all('[data-testid="siv-list-row"]')[0]);
   await until(() => $('truckload-add-photo'));
   const readsBefore = detailReads;
 

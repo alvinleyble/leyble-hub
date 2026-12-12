@@ -1,6 +1,7 @@
 // The PartnerKonnect check on screen: the bar (pages/incoming/partnerkonnect/
 // PartnerKonnectCheckBar.jsx), the full list behind it (PartnerKonnectCheckList.jsx) and
-// each SIV's outcome in List by SIV (SivListScreen.jsx). The check itself is worked out
+// each SIV's outcome on the sheet, Incoming Supplies' first screen (SivSheet.jsx). The
+// portal is called the AR on every screen. The check itself is worked out
 // by the server's own rule on an invented statement (fixtures/partnerKonnectCheck.mjs).
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,7 +19,7 @@ const { compactCheck } = require('../../server/src/lib/partnerKonnectCheck.js');
 
 const PartnerKonnectCheckBar = (await import('../src/pages/incoming/partnerkonnect/PartnerKonnectCheckBar.jsx')).default;
 const PartnerKonnectCheckList = (await import('../src/pages/incoming/partnerkonnect/PartnerKonnectCheckList.jsx')).default;
-const SivListScreen = (await import('../src/pages/incoming/SivListScreen.jsx')).default;
+const { default: SivSheet, sheetLines } = await import('../src/pages/incoming/SivSheet.jsx');
 
 const $ = (root, id) => root.querySelector(`[data-testid="${id}"]`);
 const $$ = (root, id) => [...root.querySelectorAll(`[data-testid="${id}"]`)];
@@ -40,8 +41,8 @@ test('the bar: the checked bills, their pesos, the other counts and the time of 
   }));
   assert.equal($(r.container, 'pk-check-counts').textContent, 'Checked 5 of 8 bills: 2 match, 3 differ');
   const pesos = $(r.container, 'pk-check-pesos').textContent;
-  assert.match(pesos, /PartnerKonnect asks ₱87,336\.37/);
-  assert.match(pesos, /PartnerKonnect should ask ₱82,786\.37/);
+  assert.match(pesos, /The AR asks ₱87,336\.37/);
+  assert.match(pesos, /The AR should ask ₱82,786\.37/);
   assert.equal($(r.container, 'pk-check-gap').textContent, '₱4,550.00 more than it should');
   assert.deepEqual([...$(r.container, 'pk-check-others').children].map((c) => c.textContent),
     ['2 not entered', '1 not seen', "1 can't compare yet", '2 others']);
@@ -105,15 +106,15 @@ test('the full list: Differs, Not seen, Can\'t compare yet, Matches, then Not en
   // A bill's row: Delivery No., the truck's day, both figures and the outcome in words.
   const due = $$(r.container, 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000144');
   assert.match(due.textContent, /Truck came.*Dec 6, 2026/);
-  assert.match(due.textContent, /PartnerKonnect should ask₱8,450\.00/);
-  assert.match(due.textContent, /PartnerKonnect asks₱8,450\.00/);
+  assert.match(due.textContent, /The AR should ask₱8,450\.00/);
+  assert.match(due.textContent, /The AR asks₱8,450\.00/);
   assert.equal($(due, 'pk-check-outcome').textContent, 'Differs');
-  assert.match(due.textContent, /Due 8 days earlier on PartnerKonnect\./);
+  assert.match(due.textContent, /Due 8 days earlier on the AR\./);
 
   const notSeen = $$(r.container, 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000156');
-  assert.match(notSeen.textContent, /PartnerKonnect asksNot on it/);
-  assert.equal($(notSeen, 'pk-check-detail').textContent, 'If this bill was already paid, PartnerKonnect has cleared it.');
-  assert.match(notSeen.textContent, /The Delivery No\. may have been typed wrong: PartnerKonnect has 819000165 on the same day for the same amount\./);
+  assert.match(notSeen.textContent, /The AR asksNot on it/);
+  assert.equal($(notSeen, 'pk-check-detail').textContent, 'If this bill was already paid, the AR has cleared it.');
+  assert.match(notSeen.textContent, /The Delivery No\. may have been typed wrong: the AR has 819000165 on the same day for the same amount\./);
 
   // The folded groups are closed, quiet, and open on a tap.
   assert.equal($(r.container, 'pk-check-not-entered-rows'), null);
@@ -151,7 +152,7 @@ test('a differing bill opened: the working, the reason that fits, and a way to o
   assert.equal($(w, 'pk-check-working-asks').textContent, '₱21,816.16');
   assert.equal($(w, 'pk-check-working-gap').textContent, '₱4,500.00 more than it should');
   assert.equal($(w, 'pk-check-reason').textContent,
-    'The gap equals the empties written on this SIV. PartnerKonnect has not taken them off so far.');
+    'The gap equals the empties written on this SIV. The AR has not taken them off so far.');
   r.click($(w, 'pk-check-open-siv'));
   assert.equal(opened.length, 1);
   assert.equal(opened[0].siv_id, 2);
@@ -166,7 +167,7 @@ test('a differing bill opened: the working, the reason that fits, and a way to o
 });
 
 // Everything taken off: the sentence names the parts this SIV has, and no other.
-// Printed ₱22,253.57; PartnerKonnect asks exactly that, with nothing taken off.
+// Printed ₱22,253.57; The AR asks exactly that, with nothing taken off.
 const TAKEN_OFF = [
   ['a BO case and no empties', { goods: 28741, deposits: 15000 },
     'the BO and cancelled goods and their deposits'],
@@ -187,14 +188,14 @@ for (const [name, parts, named] of TAKEN_OFF) {
     const r = render(React.createElement(PartnerKonnectCheckList, { check, onBack: () => {} }));
     const bill = $(r.container, 'pk-check-bill');
     r.click($(bill, 'pk-check-bill-toggle'));
-    assert.equal($(bill, 'pk-check-working-asks').textContent, '₱22,253.57', 'PartnerKonnect asks the printed Total');
+    assert.equal($(bill, 'pk-check-working-asks').textContent, '₱22,253.57', 'The AR asks the printed Total');
     assert.equal($(bill, 'pk-check-reason').textContent,
-      `The gap equals everything written on this SIV: ${named}. PartnerKonnect has not taken them off so far.`);
+      `The gap equals everything written on this SIV: ${named}. The AR has not taken them off so far.`);
     r.unmount();
   });
 }
 
-test('"Can\'t compare yet" opened: what is missing, and what PartnerKonnect asks', () => {
+test('"Can\'t compare yet" opened: what is missing, and what The AR asks', () => {
   const r = render(React.createElement(PartnerKonnectCheckList, { check: CHECK, onBack: () => {} }));
   const bill = $$(r.container, 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000188');
   assert.match($(bill, 'pk-check-outcome').className, /slate/);
@@ -234,16 +235,16 @@ const NO_TOTAL_INPUTS = {
   offsetting: [{ adjustment_no: 'ADJ0210', clearing_document_no: '1900000210', ara_remarks: '5900000210' }],
 };
 
-test('a bill PartnerKonnect shows with no total to compare is listed under "Can\'t compare yet", so every bill counted is a row', () => {
+test('a bill The AR shows with no total to compare is listed under "Can\'t compare yet", so every bill counted is a row', () => {
   const r = render(React.createElement(PartnerKonnectCheckList, { check: checkOf(NO_TOTAL_INPUTS), onBack: () => {} }));
   const group = $(r.container, 'pk-check-cant-compare');
   const bill = (dn) => $$(group, 'pk-check-bill').find((b) => b.dataset.deliveryNo === dn);
   assert.equal($(bill('819000210'), 'pk-check-outcome').textContent, "Can't compare yet");
   assert.equal($(bill('819000210'), 'pk-check-detail').textContent,
-    'PartnerKonnect shows only what is left of this bill after an offset.');
-  assert.match(bill('819000210').textContent, /PartnerKonnect asks—/, 'no total is offered');
+    'The AR shows only what is left of this bill after an offset.');
+  assert.match(bill('819000210').textContent, /The AR asks—/, 'no total is offered');
   assert.equal($(bill('819000220'), 'pk-check-detail').textContent,
-    'PartnerKonnect shows no line of its own for this bill.');
+    'The AR shows no line of its own for this bill.');
   r.click($(bill('819000210'), 'pk-check-bill-toggle'));
   assert.match($(bill('819000210'), 'pk-check-lines').textContent, /5900000210.*left after an offset, not added in/);
 
@@ -285,18 +286,18 @@ test('the Offsetting Summary not read whole: a bill that may hold what an offset
   assert.equal($(r.container, 'pk-check-differs'), null, 'nothing is called a difference');
   const bill = (dn) => $$($(r.container, 'pk-check-cant-compare'), 'pk-check-bill').find((b) => b.dataset.deliveryNo === dn);
   assert.equal($(bill('819000410'), 'pk-check-detail').textContent,
-    "PartnerKonnect shows more than one bill line under this Delivery No. One may be what an offset left, and the Offsetting Summary wasn't read whole.");
-  assert.match(bill('819000410').textContent, /PartnerKonnect asks—/, 'no total is offered');
+    "The AR shows more than one bill line under this Delivery No. One may be what an offset left, and the Offsetting Summary wasn't read whole.");
+  assert.match(bill('819000410').textContent, /The AR asks—/, 'no total is offered');
   assert.equal($(bill('819000420'), 'pk-check-detail').textContent,
     "This may be only what is left of the bill after an offset. The Offsetting Summary wasn't read whole.");
-  assert.match(bill('819000420').textContent, /PartnerKonnect asks—/);
+  assert.match(bill('819000420').textContent, /The AR asks—/);
   r.click($(bill('819000410'), 'pk-check-bill-toggle'));
   assert.match($(bill('819000410'), 'pk-check-lines').textContent, /5900000410.*₱20,000\.00.*5900000411.*₱4,500\.00/, 'both lines still show');
 
   // One line asking the same is judged, and only it is in the pesos.
   assert.deepEqual($$($(r.container, 'pk-check-matches'), 'pk-check-bill').map((b) => b.dataset.deliveryNo), ['819000430']);
   assert.match(r.container.textContent, /Checked 1 of 4 bills: 1 matches/);
-  assert.match(r.container.textContent, /PartnerKonnect asks ₱14,560\.00/);
+  assert.match(r.container.textContent, /The AR asks ₱14,560\.00/);
 
   r.click($(r.container, 'pk-check-not-entered-toggle'));
   const notEntered = $(r.container, 'pk-check-not-entered-row');
@@ -313,8 +314,8 @@ test('the same lines with the Offsetting Summary read whole are bills: judged, a
   const differs = $$($(r.container, 'pk-check-differs'), 'pk-check-bill');
   assert.deepEqual(differs.map((b) => b.dataset.deliveryNo).sort(), ['819000410', '819000420']);
   const text = (dn) => differs.find((b) => b.dataset.deliveryNo === dn).textContent;
-  assert.match(text('819000410'), /PartnerKonnect asks ₱4,500\.00 more\./);
-  assert.match(text('819000420'), /PartnerKonnect asks ₱15,500\.00 less\./);
+  assert.match(text('819000410'), /The AR asks ₱4,500\.00 more\./);
+  assert.match(text('819000420'), /The AR asks ₱15,500\.00 less\./);
   assert.equal($(r.container, 'pk-check-cant-compare'), null);
   r.click($(r.container, 'pk-check-not-entered-toggle'));
   assert.equal($(r.container, 'pk-check-maybe-remainder'), null);
@@ -337,7 +338,7 @@ test('"Not entered": a Delivery No. showing only what an offset left says so, an
   assert.match(r.container.textContent, /Checked 0 of 2 bills/);
   const notSeen = $($(r.container, 'pk-check-not-seen'), 'pk-check-bill');
   assert.match(notSeen.textContent,
-    /The Delivery No\. may have been typed wrong: PartnerKonnect has 819000530 on the same day for the same amount\./);
+    /The Delivery No\. may have been typed wrong: the AR has 819000530 on the same day for the same amount\./);
   assert.doesNotMatch(notSeen.textContent, /819000520/);
 
   r.click($(r.container, 'pk-check-not-entered-toggle'));
@@ -352,7 +353,7 @@ test('"Not entered": a Delivery No. showing only what an offset left says so, an
   r.unmount();
 });
 
-// ── List by SIV ───────────────────────────────────────────────────────────────
+// ── The sheet (Incoming Supplies' first screen) ──────────────────────────────
 
 function sivRows(inputs) {
   return sivOutcomesOf(inputs).map((c, i) => ({
@@ -364,63 +365,102 @@ function sivRows(inputs) {
   }));
 }
 
-test('List by SIV: each SIV\'s outcome in words with the reading it rests on, on cards and in the table', async () => {
-  api.get = async (path) => (path === '/incoming/sivs' ? sivRows() : []);
-  const r = render(React.createElement(ToastProvider, null, React.createElement(SivListScreen, { truckloads: [], onClose: () => {} })));
-  await settle(60);
-  const cards = $$(r.container, 'siv-list-row');
-  const card = (dn) => cards.find((c) => c.dataset.deliveryNo === dn);
-  const outcome = (el) => $(el, 'siv-list-pk-outcome').textContent;
-  assert.equal(outcome(card('819000111')), 'Matches');
-  assert.equal(outcome(card('819000122')), 'Differs');
-  assert.match($(card('819000122'), 'siv-list-pk').textContent, /PartnerKonnect asks ₱4,500\.00 more\./);
-  assert.equal(outcome(card('819000156')), 'Not seen on PartnerKonnect');
-  assert.match($(card('819000156'), 'siv-list-pk').textContent, /If this bill was already paid, PartnerKonnect has cleared it\./);
-  assert.equal(outcome(card('819000188')), "Can't compare yet");
-  assert.match($(card('819000188'), 'siv-list-pk').textContent, /PartnerKonnect asks ₱12,480\.00\./);
-  assert.equal(outcome(card('819000200')), 'Not checked');
-  assert.match($(card('819000200'), 'siv-list-pk').textContent, /Too early: a bill takes a few days to reach PartnerKonnect\./);
-  assert.equal($(card('819000200'), 'siv-list-pk-when'), null, 'no reading to rest on');
-  assert.doesNotMatch($(card('819000200'), 'siv-list-pk-outcome').className, WARNING, 'not checked is plain');
-  assert.match($(card('819000111'), 'siv-list-pk-when').textContent, /^Reading of Dec 11, \d{1,2}:41 [AP]M$/);
+/** The sheet over these rows: `card(dn)` is the phone card, `row(dn)` the table row. */
+function sheet(rows) {
+  const r = render(React.createElement(SivSheet, { lines: sheetLines(rows), onOpen: () => {} }));
+  const find = (tag) => (dn) => $$(r.container, 'siv-list-row').find((x) => x.tagName === tag && x.dataset.deliveryNo === dn);
+  r.card = find('BUTTON');
+  r.row = find('TR');
+  return r;
+}
+const outcome = (el) => $(el, 'siv-list-pk-outcome')?.textContent ?? null;
 
-  const table = r.container.querySelector('table');
-  assert.match(table.querySelector('thead').textContent, /PartnerKonnect$/);
-  const tableOutcomes = [...table.querySelectorAll('[data-testid="siv-list-pk-outcome"]')].map((x) => x.textContent);
-  assert.equal(tableOutcomes.length, 8);
-  assert.ok(tableOutcomes.includes('Not checked') && tableOutcomes.includes('Differs'));
-  assert.equal(table.querySelectorAll('[data-testid="siv-list-pk-when"]').length, 7, 'all but "Not checked"');
+test('the sheet: the AR\'s columns in the AR\'s order and words, written as the AR writes them, oldest first', () => {
+  const r = sheet(sivRows());
+  const head = r.container.querySelector('thead');
+  assert.deepEqual([...head.querySelectorAll('th')].map((th) => th.textContent),
+    ['Doc. Date', 'Assignment No.', 'Due Date', 'Invoice Amount', 'Result', 'By our papers', 'On the AR']);
+  assert.equal(head.querySelector('th[colspan="2"]').textContent, 'Invoice Amount', 'one heading over the two figures');
+
+  const rows = $$(r.container, 'siv-list-row').filter((x) => x.tagName === 'TR');
+  assert.deepEqual(rows.map((x) => x.dataset.deliveryNo),
+    ['819000111', '819000122', '819000133', '819000144', '819000156', '819000199', '819000188', '819000200'],
+    'oldest Doc. Date first');
+  const cells = (dn) => [...r.row(dn).querySelectorAll('td')].map((td) => td.textContent);
+  assert.deepEqual(cells('819000122').slice(0, 5), ['12/02/26', '0819000122', '12/09/26', '17,316.16', '21,816.16']);
+  assert.match(cells('819000122')[5], /^DiffersThe AR asks 4,500\.00 more\.$/);
+  assert.doesNotMatch(r.container.textContent, /₱/, 'no peso sign anywhere on the sheet');
+  assert.doesNotMatch(r.container.textContent, /PartnerKonnect/);
+
+  assert.equal(outcome(r.row('819000111')), 'Matches');
+  assert.equal(outcome(r.row('819000156')), 'Not on the AR');
+  assert.match(r.row('819000156').textContent, /If this bill was already paid, the AR has cleared it\./);
+  assert.equal($(r.row('819000156'), 'siv-list-ar-amount').textContent, '—', 'nothing on the AR for it');
+  assert.equal(outcome(r.row('819000188')), "Can't compare yet");
+  assert.match($(r.row('819000188'), 'siv-list-amount').textContent, /Needs the printed Total/);
+  assert.equal($(r.row('819000188'), 'siv-list-ar-amount').textContent, '12,480.00', 'what the AR asks, in its column');
+  assert.equal(outcome(r.row('819000200')), 'Not checked');
+  assert.match(r.row('819000200').textContent, /Too early: a bill takes a few days to reach the AR\./);
+  assert.doesNotMatch($(r.row('819000200'), 'siv-list-pk-outcome').className, WARNING, 'not checked is plain');
+  assert.equal(r.container.textContent.includes('Reading of'), false, 'no reading time on the sheet');
+
+  // One Total line: over the five SIVs with both figures — the bar's own pesos.
+  const total = r.container.querySelector('tfoot [data-testid="siv-list-total"]');
+  assert.deepEqual([...total.querySelectorAll('td')].map((td) => td.textContent),
+    ['Total, the 5 SIVs on the AR', '82,786.37', '87,336.37', '4,550.00 more than it should']);
   r.unmount();
 });
 
-test('List by SIV: a bill with no total to compare reads "Can\'t compare yet" with the same words as the list', async () => {
-  api.get = async (path) => (path === '/incoming/sivs' ? sivRows(NO_TOTAL_INPUTS) : []);
-  const r = render(React.createElement(ToastProvider, null, React.createElement(SivListScreen, { truckloads: [], onClose: () => {} })));
-  await settle(60);
-  const card = (dn) => $$(r.container, 'siv-list-row').find((c) => c.dataset.deliveryNo === dn);
-  assert.equal($(card('819000210'), 'siv-list-pk-outcome').textContent, "Can't compare yet");
+test('the sheet on a phone: cards with the same words in the same order, and the Total under them', () => {
+  const r = sheet(sivRows());
+  const card = r.card('819000122');
+  assert.deepEqual([...card.querySelectorAll('dt')].map((x) => x.textContent),
+    ['Doc. Date', 'Due Date', 'Invoice Amount, by our papers', 'Invoice Amount, on the AR']);
+  assert.deepEqual([...card.querySelectorAll('dd')].map((x) => x.textContent), ['12/02/26', '12/09/26', '17,316.16', '21,816.16']);
+  assert.match(card.textContent, /^Assignment No\.0819000122Differs/, 'Assignment No. and the result on top');
+  assert.match(card.textContent, /The AR asks 4,500\.00 more\.$/, 'then the detail line');
+  const total = r.container.querySelector('ul [data-testid="siv-list-total"]');
+  assert.match(total.textContent, /^Total, the 5 SIVs on the AR/);
+  assert.equal($(total, 'siv-list-total-ours').textContent, '82,786.37');
+  assert.equal($(total, 'siv-list-total-ar').textContent, '87,336.37');
+  assert.equal($(total, 'siv-list-total-gap').textContent, '4,550.00 more than it should');
+  r.unmount();
+});
+
+test('the sheet before any reading of the AR: every AR figure a dash, no Total line', () => {
+  const r = sheet(sivRows().map((x) => ({ ...x, pk_check: null })));
+  const tableRows = $$(r.container, 'siv-list-row').filter((x) => x.tagName === 'TR');
+  assert.equal(tableRows.length, 8);
+  assert.ok(tableRows.every((x) => $(x, 'siv-list-ar-amount').textContent === '—'));
+  assert.equal($$(r.container, 'siv-list-pk-outcome').length, 0);
+  assert.equal($$(r.container, 'siv-list-total').length, 0);
+  r.unmount();
+});
+
+test('the sheet: a bill with no total to compare reads "Can\'t compare yet" with the same words as the list', () => {
+  const r = sheet(sivRows(NO_TOTAL_INPUTS));
+  const card = r.card;
+  assert.equal(outcome(card('819000210')), "Can't compare yet");
   assert.match($(card('819000210'), 'siv-list-pk').textContent,
-    /PartnerKonnect shows only what is left of this bill after an offset\./);
-  assert.doesNotMatch($(card('819000210'), 'siv-list-pk').textContent, /PartnerKonnect asks/, 'no total is offered');
-  assert.match($(card('819000210'), 'siv-list-pk-when').textContent, /^Reading of Dec 11, \d{1,2}:41 [AP]M$/);
-  assert.equal($(card('819000220'), 'siv-list-pk-outcome').textContent, "Can't compare yet");
-  assert.match($(card('819000220'), 'siv-list-pk').textContent, /PartnerKonnect shows no line of its own for this bill\./);
+    /The AR shows only what is left of this bill after an offset\./);
+  assert.doesNotMatch($(card('819000210'), 'siv-list-pk').textContent, /The AR asks/, 'no total is offered');
+  assert.equal($(card('819000210'), 'siv-list-ar-amount').textContent, '—');
+  assert.equal(outcome(card('819000220')), "Can't compare yet");
+  assert.match($(card('819000220'), 'siv-list-pk').textContent, /The AR shows no line of its own for this bill\./);
   r.unmount();
 });
 
-test('List by SIV: a bill held back for the Offsetting Summary reads "Can\'t compare yet" with the same words as the list', async () => {
-  api.get = async (path) => (path === '/incoming/sivs' ? sivRows(MAYBE_REMAINDER_INPUTS) : []);
-  const r = render(React.createElement(ToastProvider, null, React.createElement(SivListScreen, { truckloads: [], onClose: () => {} })));
-  await settle(60);
-  const card = (dn) => $$(r.container, 'siv-list-row').find((c) => c.dataset.deliveryNo === dn);
-  assert.equal($(card('819000410'), 'siv-list-pk-outcome').textContent, "Can't compare yet");
+test('the sheet: a bill held back for the Offsetting Summary reads "Can\'t compare yet" with the same words as the list', () => {
+  const r = sheet(sivRows(MAYBE_REMAINDER_INPUTS));
+  const card = r.card;
+  assert.equal(outcome(card('819000410')), "Can't compare yet");
   assert.match($(card('819000410'), 'siv-list-pk').textContent,
-    /PartnerKonnect shows more than one bill line under this Delivery No\. One may be what an offset left, and the Offsetting Summary wasn't read whole\./);
-  assert.doesNotMatch($(card('819000410'), 'siv-list-pk').textContent, /PartnerKonnect asks/, 'no total and no difference');
-  assert.equal($(card('819000420'), 'siv-list-pk-outcome').textContent, "Can't compare yet");
+    /The AR shows more than one bill line under this Delivery No\. One may be what an offset left, and the Offsetting Summary wasn't read whole\./);
+  assert.doesNotMatch($(card('819000410'), 'siv-list-pk').textContent, /The AR asks/, 'no total and no difference');
+  assert.equal(outcome(card('819000420')), "Can't compare yet");
   assert.match($(card('819000420'), 'siv-list-pk').textContent,
     /This may be only what is left of the bill after an offset\. The Offsetting Summary wasn't read whole\./);
-  assert.equal($(card('819000430'), 'siv-list-pk-outcome').textContent, 'Matches');
+  assert.equal(outcome(card('819000430')), 'Matches');
   r.unmount();
 });
 
@@ -439,22 +479,21 @@ const NO_OPEN_TIME_INPUTS = {
   ],
 };
 
-test('List by SIV: "Not checked" says what is in the way, and never "wasn\'t read" when PartnerKonnect was read every day', async () => {
-  api.get = async (path) => (path === '/incoming/sivs' ? sivRows(NO_OPEN_TIME_INPUTS) : []);
-  const r = render(React.createElement(ToastProvider, null, React.createElement(SivListScreen, { truckloads: [], onClose: () => {} })));
-  await settle(60);
-  const pk = (dn) => $($$(r.container, 'siv-list-row').find((c) => c.dataset.deliveryNo === dn), 'siv-list-pk');
-  assert.equal($(pk('819000610'), 'siv-list-pk-outcome').textContent, 'Not checked');
-  assert.match(pk('819000610').textContent,
-    /Needs the payment terms: without a due date, the app cannot tell when this bill should be on PartnerKonnect\./);
-  assert.equal($(pk('819000620'), 'siv-list-pk-outcome').textContent, 'Not checked');
-  assert.match(pk('819000620').textContent,
-    /This bill was due before a bill usually reaches PartnerKonnect, so the app cannot tell whether it was missing\./);
+test('the sheet: "Not checked" says what is in the way, and never "wasn\'t read" when the AR was read every day', () => {
+  const r = sheet(sivRows(NO_OPEN_TIME_INPUTS));
+  const card = r.card;
+  assert.equal(outcome(card('819000610')), 'Not checked');
+  assert.match(card('819000610').textContent,
+    /Needs the payment terms: without a due date, the app cannot tell when this bill should be on the AR\./);
+  assert.match($(card('819000610'), 'siv-list-due').textContent, /^Needs the payment terms$/);
+  assert.equal(outcome(card('819000620')), 'Not checked');
+  assert.match(card('819000620').textContent,
+    /This bill was due before a bill usually reaches the AR, so the app cannot tell whether it was missing\./);
   for (const dn of ['819000610', '819000620']) {
-    assert.doesNotMatch(pk(dn).textContent, /wasn't read/);
-    assert.doesNotMatch($(pk(dn), 'siv-list-pk-outcome').className, WARNING, 'shown plainly, not as a problem');
+    assert.doesNotMatch(card(dn).textContent, /wasn't read/);
+    assert.doesNotMatch($(card(dn), 'siv-list-pk-outcome').className, WARNING, 'shown plainly, not as a problem');
   }
-  assert.equal($(pk('819000630'), 'siv-list-pk-outcome').textContent, 'Not seen on PartnerKonnect');
+  assert.equal(outcome(card('819000630')), 'Not on the AR');
   r.unmount();
 });
 
@@ -477,7 +516,7 @@ const NOT_SEEN_INPUTS = {
   ],
 };
 
-test('"Not seen on PartnerKonnect" past its due date leaves the bar\'s count and the full list', () => {
+test('"Not on the AR" past its due date leaves the bar\'s count and the full list', () => {
   const check = checkOf(NOT_SEEN_INPUTS);
   const bar = render(React.createElement(PartnerKonnectCheckBar, { check, onOpen: () => {} }));
   assert.deepEqual([...$(bar.container, 'pk-check-others').children].map((c) => c.textContent), ['1 not seen']);
@@ -485,29 +524,23 @@ test('"Not seen on PartnerKonnect" past its due date leaves the bar\'s count and
   const list = render(React.createElement(PartnerKonnectCheckList, { check, onBack: () => {} }));
   const group = $(list.container, 'pk-check-not-seen');
   assert.deepEqual($$(group, 'pk-check-bill').map((b) => b.dataset.deliveryNo), ['819000720']);
-  assert.match(group.textContent, /If this bill was already paid, PartnerKonnect has cleared it\./);
+  assert.match(group.textContent, /If this bill was already paid, the AR has cleared it\./);
   assert.equal(list.container.textContent.includes('819000710'), false);
   list.unmount();
 });
 
-test('List by SIV goes on showing "Not seen on PartnerKonnect" past the due date, with its reading and the line about a paid bill', async () => {
-  api.get = async (path) => (path === '/incoming/sivs' ? sivRows(NOT_SEEN_INPUTS) : []);
-  const r = render(React.createElement(ToastProvider, null, React.createElement(SivListScreen, { truckloads: [], onClose: () => {} })));
-  await settle(60);
+test('the sheet goes on showing "Not on the AR" past the due date, with the line about a paid bill', () => {
+  const r = sheet(sivRows(NOT_SEEN_INPUTS));
   for (const dn of ['819000710', '819000720']) {
-    const pk = $($$(r.container, 'siv-list-row').find((c) => c.dataset.deliveryNo === dn), 'siv-list-pk');
-    assert.equal($(pk, 'siv-list-pk-outcome').textContent, 'Not seen on PartnerKonnect', dn);
-    assert.match(pk.textContent, /If this bill was already paid, PartnerKonnect has cleared it\./, dn);
-    assert.match($(pk, 'siv-list-pk-when').textContent, /^Reading of Dec \d{1,2}, \d{1,2}:\d{2} [AP]M$/, dn);
+    assert.equal(outcome(r.card(dn)), 'Not on the AR', dn);
+    assert.match($(r.card(dn), 'siv-list-pk').textContent, /If this bill was already paid, the AR has cleared it\./, dn);
   }
   r.unmount();
 });
 
-test('List by SIV: an SIV with no outcome (waiting to sync, or an older server) shows none', async () => {
-  api.get = async (path) => (path === '/incoming/sivs' ? sivRows().map((x) => ({ ...x, pk_check: undefined })) : []);
-  const r = render(React.createElement(ToastProvider, null, React.createElement(SivListScreen, { truckloads: [], onClose: () => {} })));
-  await settle(60);
-  assert.equal($$(r.container, 'siv-list-row').length, 8);
+test('the sheet: an SIV with no outcome (waiting to sync, or an older server) shows none', () => {
+  const r = sheet(sivRows().map((x) => ({ ...x, pk_check: undefined })));
+  assert.equal($$(r.container, 'siv-list-row').length, 16, 'eight cards and eight table rows, each with the row\'s test id');
   assert.equal($$(r.container, 'siv-list-pk').length, 0);
   r.unmount();
 });
