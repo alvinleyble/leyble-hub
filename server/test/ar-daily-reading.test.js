@@ -580,6 +580,35 @@ describe('the daily reading job', () => {
     assert.equal(ar.state.signIns.length, 1);
   });
 
+  it('a reading cut off and then removed is still settled: never "reading" for good, and a login can be saved again', async () => {
+    let reached;
+    const firstPageAsked = new Promise((r) => { reached = r; });
+    const stopsAtFirstPage = async () => { reached(); return new Promise(() => {}); };
+    await job.saveLogin(db, {
+      user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '10:00'), fetch: stopsAtFirstPage,
+    });
+    await firstPageAsked;
+    await job.removeLogin(db);
+
+    assert.equal(await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') }), null);
+    const status = await job.dailyStatus(db, { env: ENV });
+    assert.equal(status.latest.running, false);
+    assert.equal(status.latest.result, 'did_not_run');
+    const { out } = await saveAndWait({}, { now: at('2027-01-06', '10:00') });
+    assert.equal(out.result, 'read');
+  });
+
+  it('a refused AR address setting: a save is refused, and nothing is claimed', async () => {
+    const env = { ...ENV, NODE_ENV: 'production' };
+    assert.equal(job.settings(env).available, false);
+    await assert.rejects(
+      job.saveLogin(db, { user: TEST_USER, password: TEST_PASSWORD, userId: null, env, now: at(MONDAY, '10:00') }),
+      { status: 409, code: 'not_available' },
+    );
+    assert.deepEqual(await attempts(), []);
+    assert.equal((await job.dailyStatus(db, { env })).available, false);
+  });
+
   it('records for a failed step the field names, never their values, and never a query', async () => {
     ar.configure({ statement: 'changed-header' });
     await saveAndWait();
@@ -743,10 +772,9 @@ describe('the daily reading routes', () => {
       assert.equal(done.login.saved_by_name, 'Josie');
       assert.ok(done.login.saved_at);
       assert.deepEqual(Object.keys(done.login).sort(), ['saved_at', 'saved_by_name']);
-      // The AR sheet's check rests on it, and says it was the daily reading.
+      // The AR sheet's check rests on it.
       const check = await (await call('/check')).json();
       assert.equal(check.statement.reading_id, (await attempts()).at(-1).reading_id);
-      assert.equal(check.statement.read_by_server, true);
 
       // A refused one, an empty one, a malformed body, and a removal.
       res = await call('/daily/login', { method: 'PUT', body: JSON.stringify({ user: typedUser, password: 'Wrong-Pass-55' }) });

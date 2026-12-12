@@ -86,8 +86,10 @@ sign-in is unchanged.
   HTTP status, the path and title of the last page and, for a failed step, the names of
   the form fields seen — never the login, a cookie, a query string or any figure.
 - It runs only on a server where a login was saved; Remove in Settings is the way to
-  stop it. `AR_TEST_ORIGINS` points it at a made-up site for tests and is refused when
-  `NODE_ENV=production`.
+  stop it, offered whenever a login is saved or the reading has stopped, and it takes the
+  Needs Attention line away. `AR_TEST_ORIGINS` points it at a made-up site for tests and
+  is refused when `NODE_ENV=production`: a server whose setting is refused takes no
+  login.
 - Any signed-in user may save, replace or remove the login, as with every other setting
   (`users.role` authorizes nothing).
 

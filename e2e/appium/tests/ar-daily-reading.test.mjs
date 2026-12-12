@@ -144,7 +144,7 @@ async function run() {
 
     await navigateTo(driver, 'incoming');
     const line = await waitText(driver, 'incoming-ar-not-entered',
-      /^\d+ bills? on the AR (has|have) no papers yet · daily reading of [A-Z][a-z]{2} \d{1,2}, \d{4}$/, 30000);
+      /^\d+ bills? on the AR (has|have) no papers yet · reading of [A-Z][a-z]{2} \d{1,2}, \d{4}$/, 30000);
     assert(true, `the AR sheet, with the AR screen never opened: "${line}"`);
     await shot('05-sheet-daily-reading');
 

@@ -205,7 +205,7 @@ const intOrNull = (v) => (Number.isInteger(v) ? v : null);
  * @param {object[]} o.documents   partnerkonnect_documents rows
  * @param {object[]} o.offsetting  partnerkonnect_offsetting_records rows
  * @param {object[]} o.readings    { id, read_at, outcome, document_count, offsetting_outcome,
- *                                 statement_as_of, read_by_server }
+ *                                 statement_as_of }
  * @param {string}   o.today       'YYYY-MM-DD', a Manila day
  * @returns {object} { today, statement, counts, pesos, bills, sivs }
  */
@@ -392,8 +392,6 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
       read_at: timeOf(latest.read_at),
       statement_as_of: dayOf(latest.statement_as_of),
       document_count: Number(latest.document_count) || 0,
-      // The server's own daily reading (migration 061), not one a person made.
-      read_by_server: latest.read_by_server === true,
     } : null,
     counts,
     pesos: checkedRows.length

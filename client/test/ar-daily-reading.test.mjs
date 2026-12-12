@@ -247,6 +247,23 @@ test('saved: Replace opens the form with Cancel; Remove takes the login off the 
   assert.equal(q(view, 'settings-ar-daily-state').textContent, 'No login saved');
 });
 
+test('after a refused stop, Settings offers Remove, and Remove clears the Needs Attention line', async () => {
+  answers.daily = STOPPED.refused;
+  const row = render(h(ArDailyReadingRow));
+  const light = render(h(StatusLightButton));
+  await settle();
+  assert.equal(q(row, 'settings-ar-daily-replace'), null, 'nothing kept to replace');
+  assert.ok(q(row, 'settings-ar-daily-form'), 'still a form to type it again');
+  assert.equal(q(light, 'status-light').dataset.tone, 'red');
+
+  row.click(q(row, 'settings-ar-daily-remove'));
+  await settle();
+  assert.deepEqual(calls.filter((c) => c[0] === 'DELETE'), [['DELETE', '/partnerkonnect/daily/login']]);
+  assert.equal(q(row, 'settings-ar-daily-state').textContent, 'No login saved');
+  assert.equal(q(row, 'settings-ar-daily-remove'), null);
+  assert.equal(q(light, 'status-light').dataset.tone, 'green', 'the line is gone');
+});
+
 test('Settings shows the row only with Show everything on, apart from the one-tap row', async () => {
   await setShowEverything(false);
   let view = render(h(SettingsList, { userName: 'Josie', userId: 2, native: false }));

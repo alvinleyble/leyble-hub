@@ -39,11 +39,22 @@ const TICK_MS = 60 * 1000;
 const MAX_USER = 100;
 const MAX_PASSWORD = 200;
 
+function siteIsSet(env) {
+  try {
+    siteFromEnv(env);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function settings(env = process.env) {
   const secret = vault.secretFrom(env);
   return {
     secret,
-    available: Boolean(secret),
+    // A server whose AR address setting is refused never starts the clock, so it never
+    // takes a login either.
+    available: Boolean(secret) && siteIsSet(env),
     // The day's minute is chosen from this, never from the secret's raw value.
     salt: secret ? crypto.createHmac('sha256', secret).update('ar-daily minute').digest('hex').slice(0, 16) : '',
   };
@@ -252,7 +263,7 @@ function checkTyped(user, password) {
  */
 async function saveLogin(pool, { user, password, userId, env = process.env, fetch, now = new Date() }) {
   const cfg = settings(env);
-  if (!cfg.secret) throw refuse(409, 'The daily reading is off on this server.', 'not_available');
+  if (!cfg.available) throw refuse(409, 'The daily reading is off on this server.', 'not_available');
   const u = checkTyped(user, password);
   const sealed = vault.seal({ user: u, password }, cfg.secret);
   // A login saved after a removal starts above every generation an attempt already
@@ -285,13 +296,12 @@ async function removeLogin(pool) {
 async function tick(pool, { env = process.env, now = new Date(), fetch } = {}) {
   const cfg = settings(env);
   if (!cfg.available) return null;
-  let login = await loadLogin(pool);
-  if (!login) return null;
 
   // An attempt that never finished (the server stopped mid-reading, or recording what
-  // happened failed). Before the sign-in it did not run; from the sign-in on, the login may
-  // have been sent with no answer, which stops the job as a live no-answer does.
-  const { rowCount: stopped } = await pool.query(
+  // happened failed), with or without a login kept now. Before the sign-in it did not
+  // run; from the sign-in on, the login may have been sent with no answer, which stops
+  // the job as a live no-answer does.
+  await pool.query(
     `WITH cut_off AS (
        UPDATE ar_daily_attempts
           SET result = CASE WHEN step IS NULL THEN 'did_not_run' ELSE 'no_connection' END, finished_at = NOW()
@@ -303,7 +313,7 @@ async function tick(pool, { env = process.env, now = new Date(), fetch } = {}) {
         AND generation IN (SELECT login_generation FROM cut_off WHERE step IS NOT NULL)`,
     [new Date(now.getTime() - STALE_ATTEMPT_MS)]
   );
-  if (stopped) login = await loadLogin(pool);
+  const login = await loadLogin(pool);
   if (!usable(login)) return null;
 
   // The latest weekday whose window closed with no attempt at all, while this login was

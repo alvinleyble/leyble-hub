@@ -581,11 +581,6 @@ test('the first screen\'s line: the AR check\'s own "not entered" count and the 
   r = line({ ...CHECK, counts: { ...CHECK.counts, not_entered: 1 } });
   assert.match($(r.container, 'incoming-ar-not-entered').textContent, /^1 bill on the AR has no papers yet/);
   r.unmount();
-  // A reading the server made by itself (the AR daily reading) says so in a word.
-  r = line({ ...CHECK, statement: { ...CHECK.statement, read_by_server: true } });
-  assert.match($(r.container, 'incoming-ar-not-entered').textContent,
-    /^2 bills on the AR have no papers yet · daily reading of Dec 11, 2026$/);
-  r.unmount();
   for (const [why, check] of [
     ['before any reading', checkOf({ readings: [] })],
     ['nothing held', null],

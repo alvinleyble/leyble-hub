@@ -171,16 +171,18 @@ export default function ArDailyReadingRow({ pollMs = POLL_MS }) {
           )}
         </span>
       </div>
-      {available && status.login && !replacing && !running && !saving && (
+      {available && (status.login || status.stopped) && !replacing && !running && !saving && (
         <div className="mt-3 flex flex-wrap gap-3">
-          <button
-            type="button"
-            onClick={() => setReplacing(true)}
-            className={`${BUTTON} border border-slate-300 bg-white text-slate-800 hover:bg-slate-100`}
-            data-testid="settings-ar-daily-replace"
-          >
-            Replace
-          </button>
+          {status.login && (
+            <button
+              type="button"
+              onClick={() => setReplacing(true)}
+              className={`${BUTTON} border border-slate-300 bg-white text-slate-800 hover:bg-slate-100`}
+              data-testid="settings-ar-daily-replace"
+            >
+              Replace
+            </button>
+          )}
           <button
             type="button"
             onClick={remove}
