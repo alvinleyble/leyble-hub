@@ -225,9 +225,16 @@ test('the review: each SIV’s Delivery No large, a clean paper ready, the load 
   }
   view.click(sivs[0].querySelector('[data-testid="review-siv-toggle"]'));
   await settle();
-  for (const id of ['review-order-no', 'review-invoice-date', 'review-supplier', 'review-notes', 'review-bo', 'review-cancelled', 'review-cancel-reason', 'review-empties', 'review-line-amount', 'review-subtotal']) {
+  for (const id of ['review-order-no', 'review-invoice-date', 'review-supplier', 'review-notes', 'review-bo', 'review-cancelled', 'review-cancel-reason']) {
     assert.equal(sivs[0].querySelector(`[data-testid="${id}"]`), null, `${id} when open`);
   }
+  // Opened, the paper reads in its own order, its sums worked out as labels: each item's
+  // Amount, the EMPTIES block, the Transaction summary — and a clean read differs nowhere.
+  const order = [...sivs[0].querySelectorAll('[data-tone]')].map((el) => el.dataset.testid);
+  assert.deepEqual(order, ['review-section-header', 'review-section-items', 'review-section-empties', 'review-section-summary', 'review-returns', 'review-amount']);
+  assert.ok(sivs[0].querySelector('[data-testid="review-line-amount"]').tagName === 'P', 'an item\'s Amount is a label');
+  assert.ok(sivs[0].querySelector('[data-testid="review-summary-products"]'));
+  assert.equal(sivs[0].querySelectorAll('[data-testid$="-paper"]').length, 0, 'a clean read: no "Paper:" anywhere');
   assert.ok(sivs[0].querySelector('[data-testid="review-description"]').tagName !== 'INPUT', 'the description is plain text');
   view.unmount();
 });

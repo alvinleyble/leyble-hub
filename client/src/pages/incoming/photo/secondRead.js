@@ -19,8 +19,14 @@
 // items and Containers, and each item whose printed amount both readers agree on (or
 // only one read) is cases × price — with every page of the SIV here. A value nothing
 // uses is never asked about: the tablet's is kept, else the other reader's.
+//
+// A figure cut off at the form's edge ("155,20…", utils/paperFigures.js) is not a value
+// read: the server's reader refuses one outright. Beside a whole figure the other reader
+// read, it gives way to it (and only checks it); with nothing beside it, it is kept as
+// the check it is, and never asked about.
 
 import { computeSivTotals, paperNumberKey, toCentavos } from '../../../utils/sivTotals.js';
+import { cutOffAgrees, isCutOff } from '../../../utils/paperFigures.js';
 
 const blank = (v) => v === null || v === undefined || String(v).trim() === '';
 const cents = (v) => { try { return toCentavos(v); } catch { return undefined; } };
@@ -50,6 +56,14 @@ export function sameKey(field, v) {
 
 /** The candidates for one value: [] neither read it, [v] agreed or only one read it, [a, b] they differ. */
 function candidates(field, a, b) {
+  if (MONEY.has(field) && (isCutOff(a) || isCutOff(b))) {
+    if (isCutOff(a) && isCutOff(b)) return { values: [a], agreed: true };
+    const whole = isCutOff(a) ? b : a;
+    const cut = isCutOff(a) ? a : b;
+    if (blank(whole)) return { values: [cut], agreed: true };
+    // The cut-off one's digits are the start of the whole one: the two agree.
+    return { values: [whole], agreed: cutOffAgrees(cut, Math.abs(cents(whole) ?? NaN)) };
+  }
   const ka = sameKey(field, a);
   const kb = sameKey(field, b);
   if (ka === null && kb === null) return { values: [], agreed: true };
@@ -103,6 +117,8 @@ export function sumsAddUp(form) {
 }
 
 const firstOf = (a, b) => (blank(a) ? (blank(b) ? (a ?? b ?? null) : b) : a);
+// A printed sum: a whole figure from either reader before one cut off at the edge.
+const firstWhole = (a, b) => (isCutOff(a) && !blank(b) ? b : firstOf(a, b));
 
 /**
  * Two joined SIVs (truckloadRead.js joinSivPages: the tablet's, and the second reader's
@@ -220,10 +236,10 @@ export function mergeJoined(j1, j2, { allPages = true } = {}) {
   const printed = {
     lines: printedLines,
     sub_total_cases: firstOf(p1.sub_total_cases, p2.sub_total_cases),
-    products: firstOf(p1.products, p2.products),
-    discount: firstOf(p1.discount, p2.discount),
+    products: firstWhole(p1.products, p2.products),
+    discount: firstWhole(p1.discount, p2.discount),
     empties_count: firstOf(p1.empties_count, p2.empties_count),
-    empties_amount: firstOf(p1.empties_amount, p2.empties_amount),
+    empties_amount: firstWhole(p1.empties_amount, p2.empties_amount),
   };
   const found = {
     items: j1.found.items || j2.found.items,

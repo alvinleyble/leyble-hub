@@ -15,18 +15,25 @@
 //
 // Only what the PartnerKonnect check, stock and price history read is ever asked about
 // (the yardstick): a value that could not be read is marked only for MARKED_UNREAD, and
-// the printed sums the app does not keep (each item's Amount and Discount amount, Sub
-// Total, Products, Discount, the EMPTIES rows and totals, Containers against the EMPTIES
-// total) are still worked out but raise a mark only when the printed Total is there and
-// does not add up. Everything else a photo reads is kept, and never questioned.
+// the printed sums the app works out (each item's Amount and Discount amount, Sub Total,
+// Products, Discount, each EMPTIES row's NET and Amount and their totals, Containers)
+// are checked against what the paper printed, but raise a mark only when the printed
+// Total is there and does not add up. A mark points only at boxes there are (cases,
+// prices, discounts, DEL, RET, deposits). A printed figure cut off at the form's edge
+// ("6,40…") is never a number: it agrees when its digits are the start of the figure
+// worked out (utils/paperFigures.js). Everything else a photo reads is kept, and never
+// questioned.
 //
 // Each page is also read by the server's second reader; a yardstick value the two read
 // differently, that the paper's own sums could not settle, is one "check" mark with the
 // value or two values to tap (paper.differ, from secondRead.js; chooseValue below).
 
-import { computeSivTotals, paperNumberKey, toCentavos } from '../../../utils/sivTotals.js';
+import { paperNumberKey, toCentavos } from '../../../utils/sivTotals.js';
 import { formatPeso } from '../../../utils/money.js';
-import { filledLines, validateSivForm, withFullRows } from '../sivForm.js';
+import {
+  containersOf, emptiesTotals, emptiesWorkedOut, filledEmpties, filledLines, formTotals, lineWorkedOut,
+  paperAgainst, validateSivForm, withFullRows,
+} from '../sivForm.js';
 import { missingPages } from './truckloadRead.js';
 
 const peso = (cents) => formatPeso(cents / 100);
@@ -110,32 +117,12 @@ const isRequired = (paper, fieldId) => {
 
 const known = (v) => v !== null && v !== undefined;
 
-/**
- * One item's Amount and Discount amount, worked out — the figures the review card shows
- * and the line marks check, in centavos: cases × price per case, and cases × discount
- * per case (as a positive figure; the card shows it as a minus). Each is null while its
- * cases or its price (or discount) is blank or not a number. The paper's own printed
- * figure is kept beside it, and `…Differs` is true only when that figure was read and
- * does not match.
- * @param {object} line         a form line { cases, unit_price, discount_per_case }
- * @param {object} [printedLine] what the paper printed for it { amount, disc_amount }
- */
-export function lineWorkedOut(line, printedLine = {}) {
-  const c = whole(line?.cases);
-  const price = cents(line?.unit_price);
-  const disc = cents(line?.discount_per_case);
-  const amount = known(c) && known(price) ? c * price : null;
-  const discAmount = known(c) && known(disc) ? c * Math.abs(disc) : null;
-  const pa = cents(printedLine?.amount);
-  const pd = cents(printedLine?.disc_amount);
-  const paperAmount = known(pa) ? pa : null;
-  const paperDiscAmount = known(pd) ? Math.abs(pd) : null;
-  return {
-    amount, discAmount, paperAmount, paperDiscAmount,
-    amountDiffers: amount !== null && paperAmount !== null && amount !== paperAmount,
-    discAmountDiffers: discAmount !== null && paperDiscAmount !== null && discAmount !== paperDiscAmount,
-  };
-}
+// The worked-out figures live in the yardstick (sivForm.js); the marks and the screens
+// read them from there.
+export { lineWorkedOut, emptiesWorkedOut };
+
+// A paper figure, for a mark: "₱2,800.00", or "155,20… (cut off)".
+const paperWords = (p) => (p.cut ?? peso(p.cents));
 
 /** The Delivery No printed on these papers so far: 9 digits starting 80. A hint only. */
 export const DELIVERY_NO_SHAPE = /^80\d{7}$/;
@@ -154,10 +141,15 @@ export function sivMarks(rawPaper, ctx = {}) {
   const { form, printed } = paper;
   const lines = filledLines(form);
 
+  // Containers is worked out from the EMPTIES block whenever it holds a row: then the
+  // printed Containers is only a check, never asked for.
+  const containers = containersOf(form);
+  const asked = (fieldId) => !(fieldId === 'containers_amount' && containers.workedOut);
+
   // Could not be read — only the values the yardstick reads.
   for (const fieldId of paper.unread || []) {
     const v = fieldValue(paper, fieldId);
-    if (!fieldExists(paper, fieldId) || !marksUnread(fieldId)) continue;
+    if (!fieldExists(paper, fieldId) || !marksUnread(fieldId) || !asked(fieldId)) continue;
     const required = isRequired(paper, fieldId);
     marks.push({
       id: `unread:${fieldId}`, type: 'unread', level: required ? 'fix' : 'check', fields: [fieldId],
@@ -171,7 +163,7 @@ export function sivMarks(rawPaper, ctx = {}) {
   // paper's sums could not say which: the value, or the two values, to tap. Typing
   // another value settles it too.
   for (const [fieldId, d] of Object.entries(paper.differ || {})) {
-    if (!fieldExists(paper, fieldId)) continue;
+    if (!fieldExists(paper, fieldId) || !asked(fieldId)) continue;
     const v = String(fieldValue(paper, fieldId) ?? '');
     marks.push({
       id: `differ:${fieldId}`, type: 'differ', level: 'check', fields: [fieldId],
@@ -188,11 +180,11 @@ export function sivMarks(rawPaper, ctx = {}) {
     const w = lineWorkedOut(l, printed?.lines?.[l._key]);
     if (c && w.amountDiffers) {
       sums.push(sumMark(`sum:line:${l._key}:amount`, [`line:${l._key}:cases`, `line:${l._key}:unit_price`],
-        `Item ${i + 1} does not add up: ${c} × ${peso(cents(l.unit_price))} = ${peso(w.amount)}, but the paper's amount reads ${peso(w.paperAmount)}. Check the cases and the price against the paper.`));
+        `Item ${i + 1} does not add up: ${c} × ${peso(cents(l.unit_price))} = ${peso(w.amount)}, but the paper's amount reads ${w.paperAmountCut ?? peso(w.paperAmount)}. Check the cases and the price against the paper.`));
     }
     if (c && w.discAmountDiffers) {
       sums.push(sumMark(`sum:line:${l._key}:discount`, [`line:${l._key}:cases`, `line:${l._key}:discount_per_case`],
-        `Item ${i + 1}'s discount does not add up: ${c} × ${peso(Math.abs(cents(l.discount_per_case)))} = ${peso(w.discAmount)}, but the paper's discount amount reads ${peso(w.paperDiscAmount)}. Check the cases and the discount a case against the paper.`));
+        `Item ${i + 1}'s discount does not add up: ${c} × ${peso(Math.abs(cents(l.discount_per_case)))} = ${peso(w.discAmount)}, but the paper's discount amount reads ${w.paperDiscAmountCut ?? peso(w.paperDiscAmount)}. Check the cases and the discount a case against the paper.`));
     }
   });
   // With a page missing, the paper's own sums (Sub Total, Products, Discount, Total)
@@ -203,71 +195,73 @@ export function sivMarks(rawPaper, ctx = {}) {
   const allCases = allPages && lines.every((l) => whole(l.cases));
   const subTotal = whole(printed?.sub_total_cases);
   if (subTotal !== null && subTotal !== undefined && allCases && lines.length && subTotal !== caseSum) {
-    sums.push(sumMark('sum:subtotal', ['sub_total_cases', ...lines.map((l) => `line:${l._key}:cases`)],
+    sums.push(sumMark('sum:subtotal', lines.map((l) => `line:${l._key}:cases`),
       `The cases add up to ${caseSum}, but Sub Total reads ${subTotal}. Check each item's cases and the Sub Total against the paper.`));
   }
   let totals = null;
-  try {
-    totals = computeSivTotals({
-      lines: lines.map((l) => ({ cases: Number(l.cases), unit_price: cents(l.unit_price) === undefined ? null : l.unit_price,
-        discount_per_case: cents(l.discount_per_case) === undefined ? null : l.discount_per_case })),
-      containers_amount: cents(form.containers_amount) === undefined ? null : form.containers_amount,
-      printed_total: cents(form.printed_total) === undefined ? null : form.printed_total,
-    });
-  } catch { totals = null; }
+  try { totals = formTotals(form); } catch { totals = null; }
   const linesComplete = allPages && lines.length > 0 && lines.every((l) => whole(l.cases) && cents(l.unit_price) !== null && cents(l.unit_price) !== undefined);
-  const products = cents(printed?.products);
-  if (totals && linesComplete && products !== null && products !== undefined && products !== totals.products) {
-    sums.push(sumMark('sum:products', ['products', ...lines.map((l) => `line:${l._key}:unit_price`)],
-      `The items add up to ${peso(totals.products)}, but Products reads ${peso(products)}. Check the cases and prices against the paper.`));
+  const products = paperAgainst(printed?.products, totals?.products ?? null);
+  if (totals && linesComplete && products.differs) {
+    sums.push(sumMark('sum:products', lines.map((l) => `line:${l._key}:unit_price`),
+      `The items add up to ${peso(totals.products)}, but Products reads ${paperWords(products)}. Check the cases and prices against the paper.`));
   }
-  const discount = cents(printed?.discount);
-  if (totals && linesComplete && discount !== null && discount !== undefined && Math.abs(discount) !== totals.discount) {
-    sums.push(sumMark('sum:discount', ['discount', ...lines.map((l) => `line:${l._key}:discount_per_case`)],
-      `The item discounts add up to ${peso(totals.discount)}, but Discount reads ${peso(Math.abs(discount))}. Check each discount against the paper.`));
+  const discount = paperAgainst(printed?.discount, totals?.discount ?? null, { size: true });
+  if (totals && linesComplete && discount.differs) {
+    sums.push(sumMark('sum:discount', lines.map((l) => `line:${l._key}:discount_per_case`),
+      `The item discounts add up to ${peso(totals.discount)}, but Discount reads ${paperWords(discount)}. Check each discount against the paper.`));
   }
-  // EMPTIES.
-  const rows = form.empties.filter((e) => !['code', 'delivered', 'returned', 'net', 'deposit_per_case', 'amount'].every((k) => blank(e[k])));
+  // EMPTIES: each row's NET and Amount are worked out (DEL − RET, NET × deposit); the
+  // paper's own figures point at DEL, RET and the deposit when they differ.
+  const rows = filledEmpties(form);
+  const rowInputs = (e) => ['delivered', 'returned', 'deposit_per_case'].map((f) => `empties:${e._key}:${f}`);
   rows.forEach((e, i) => {
-    const d = whole(e.delivered); const r = whole(e.returned); const n = whole(e.net);
-    const dep = cents(e.deposit_per_case); const amt = cents(e.amount);
+    const w = emptiesWorkedOut(e);
     const bad = [];
-    if (d !== null && d !== undefined && r !== null && r !== undefined && n !== null && n !== undefined && d - r !== n) bad.push(`DEL ${d} − RET ${r} should be NET ${d - r}, not ${n}`);
-    if (n !== null && n !== undefined && dep && amt !== null && amt !== undefined && n * dep !== amt) bad.push(`NET ${n} × ${peso(dep)} = ${peso(n * dep)}, but the amount reads ${peso(amt)}`);
+    if (w.netDiffers) bad.push(`DEL ${whole(e.delivered)} − RET ${whole(e.returned) ?? 0} = NET ${w.net}, but the paper's NET reads ${w.paperNet}`);
+    if (w.amountDiffers) bad.push(`NET ${w.net} × ${peso(cents(e.deposit_per_case))} = ${peso(w.amount)}, but the paper's amount reads ${w.paperAmountCut ?? peso(w.paperAmount)}`);
     if (bad.length) {
-      sums.push(sumMark(`sum:empties:${e._key}`, ['delivered', 'returned', 'net', 'deposit_per_case', 'amount'].map((f) => `empties:${e._key}:${f}`),
-        `Empties row ${i + 1} does not add up: ${bad.join('; ')}. Check it against the paper.`));
+      sums.push(sumMark(`sum:empties:${e._key}`, rowInputs(e),
+        `Empties row ${i + 1} does not add up: ${bad.join('; ')}. Check DEL, RET and the deposit against the paper.`));
     }
   });
-  const nets = rows.map((e) => whole(e.net));
-  const amts = rows.map((e) => cents(e.amount));
+  const et = emptiesTotals(form);
   const eCount = whole(printed?.empties_count);
-  if (eCount !== null && eCount !== undefined && nets.every((v) => v !== null && v !== undefined)) {
-    const sum = nets.reduce((a, b) => a + b, 0);
-    if (sum !== eCount) {
-      sums.push(sumMark('sum:empties-count', ['empties_count', ...rows.map((e) => `empties:${e._key}:net`)],
-        `The empties NET add up to ${sum}, but the empties count reads ${eCount}. Check them against the paper.`));
+  if (rows.length && et.count !== null && known(eCount) && et.count !== eCount) {
+    sums.push(sumMark('sum:empties-count', rows.flatMap((e) => rowInputs(e).slice(0, 2)),
+      `The empties NET add up to ${et.count}, but the empties count reads ${eCount}. Check DEL and RET against the paper.`));
+  }
+  const eAmount = paperAgainst(printed?.empties_amount, rows.length ? et.amount : null);
+  if (eAmount.differs) {
+    sums.push(sumMark('sum:empties-amount', rows.flatMap(rowInputs),
+      `The empties amounts add up to ${peso(et.amount)}, but the empties total reads ${paperWords(eAmount)}. Check DEL, RET and the deposits against the paper.`));
+  }
+  if (containers.workedOut) {
+    // The paper's Containers is Total Empties printed again: a check on the rows.
+    const printedContainers = paperAgainst(form.containers_amount, containers.cents);
+    if (printedContainers.differs) {
+      sums.push(sumMark('sum:containers', rows.flatMap(rowInputs),
+        `Total Empties works out to ${peso(containers.cents)}, but Containers reads ${paperWords(printedContainers)}. Check DEL, RET and the deposits against the paper.`));
+    }
+  } else {
+    const typed = cents(form.containers_amount);
+    const ePrinted = cents(printed?.empties_amount);
+    if (known(ePrinted) && known(typed) && typed !== ePrinted) {
+      sums.push(sumMark('sum:containers', ['containers_amount'],
+        `Containers reads ${peso(typed)}, but the empties total reads ${peso(ePrinted)}. They should be the same; check both against the paper.`));
     }
   }
-  const eAmount = cents(printed?.empties_amount);
-  if (eAmount !== null && eAmount !== undefined && amts.every((v) => v !== null && v !== undefined)) {
-    const sum = amts.reduce((a, b) => a + b, 0);
-    if (sum !== eAmount) {
-      sums.push(sumMark('sum:empties-amount', ['empties_amount', ...rows.map((e) => `empties:${e._key}:amount`)],
-        `The empties amounts add up to ${peso(sum)}, but the empties total reads ${peso(eAmount)}. Check them against the paper.`));
-    }
-  }
-  const containers = cents(form.containers_amount);
-  if (eAmount !== null && eAmount !== undefined && containers !== null && containers !== undefined && containers !== eAmount) {
-    sums.push(sumMark('sum:containers', ['containers_amount', 'empties_amount'],
-      `Containers reads ${peso(containers)}, but the empties total reads ${peso(eAmount)}. They should be the same; check both against the paper.`));
-  }
-  // The printed sums speak only when the printed Total is there and does not add up.
-  if (totals && linesComplete && totals.printed !== null && !totals.rule) {
+  // The printed sums speak only when the printed Total is there and does not add up. A
+  // cut-off printed Total whose digits agree with the Total worked out adds up; one that
+  // does not cannot be stored as a figure, so accepting it enters the SIV without one.
+  const cutDiffers = totals?.printedCut && !totals.printedCut.agrees;
+  if (totals && linesComplete && ((totals.printed !== null && !totals.rule) || cutDiffers)) {
+    const fields = ['printed_total', ...(containers.workedOut ? rows.flatMap(rowInputs) : ['containers_amount']),
+      ...lines.map((l) => `line:${l._key}:unit_price`)];
     marks.push({
-      ...sumMark('sum:total', ['printed_total', 'containers_amount', ...lines.map((l) => `line:${l._key}:unit_price`)],
-        `The Total does not add up: printed ${peso(totals.printed)}; worked out ${peso(totals.plain)}, or ${peso(totals.withDeduction)} with the 1% deduction. Check the prices, cases, Containers and Total against the paper.`),
-      accept: 'Enter it with “Total differs”',
+      ...sumMark('sum:total', fields,
+        `The Total does not add up: printed ${cutDiffers ? totals.printedCut.text : peso(totals.printed)}; worked out ${peso(totals.plain)}, or ${peso(totals.withDeduction)} with the 1% deduction. Check the prices, cases, ${containers.workedOut ? 'empties' : 'Containers'} and Total against the paper.`),
+      accept: cutDiffers ? 'Enter it without the printed Total' : 'Enter it with “Total differs”',
     });
     marks.push(...sums);
   }
@@ -342,6 +336,10 @@ function formErrorList(paper, errs) {
   const unreadBlank = (fieldId) => (paper.unread || []).includes(fieldId) && blank(fieldValue(paper, fieldId));
   for (const k of ['received_at', 'payment_terms_days', 'printed_total', 'containers_amount']) {
     if (errs[k] && !unreadBlank(k)) out.push({ fieldId: k, text: errs[k] });
+  }
+  for (const [key, ee] of Object.entries(errs.emptiesErrors || {})) {
+    const i = paper.form.empties.findIndex((e) => e._key === key);
+    for (const [f, t] of Object.entries(ee)) out.push({ fieldId: `empties:${key}:${f}`, text: `Empties row ${i + 1}: ${t}` });
   }
   if (errs.lines) out.push({ fieldId: 'lines', text: errs.lines });
   for (const [key, le] of Object.entries(errs.lineErrors || {})) {

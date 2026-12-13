@@ -11,9 +11,10 @@ import { loadArticleMatches, matchFor } from '../../offline/articleMatches.js';
 import { paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
 import { formatPeso } from '../../utils/money';
 import { loadEmptySizes } from '../../offline/emptySizes.js';
+import { loadEmptiesDeposits } from '../../offline/emptiesDeposits.js';
 import ArticleMatchModal from './ArticleMatchModal';
-import SivTotals from './SivTotals';
 import ReturnsSection from './ReturnsSection';
+import { EmptiesBlock, PaperSection, SummaryBlock } from './PaperSections.jsx';
 import AmountToPay from './AmountToPay';
 import PriceMark from '../../components/priceHistory/PriceMark.jsx';
 import useMarkHistory from '../../components/priceHistory/useMarkHistory.js';
@@ -21,14 +22,15 @@ import { lineMark } from '../../utils/priceHistory.js';
 import { TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
 import { joinedTruckload, loadNoOf, placeSiv, truckloadForLoadNo } from './truckloadTarget.js';
 import {
-  deliveryToSiv, emptyLine, filledLines, formAmount, formToPayload, formTotals, removeLine as removeFormLine,
-  stockedCases, sivToFormState, unmatchedLines, validateSivForm, withFullRows,
+  applyEmptiesDeposits, deliveryToSiv, emptyLine, filledLines, formAmount, formToPayload, formTotals, lineWorkedOut,
+  removeLine as removeFormLine, stockedCases, sivToFormState, unmatchedLines, validateSivForm, withFullRows,
 } from './sivForm.js';
 
 const INPUT = `w-full h-12 px-3 border border-slate-300 rounded-lg text-base text-slate-900 bg-white
                focus:outline-none focus:ring-2 focus:ring-blue-600`;
 const INPUT_ERR = 'border-red-500';
-const SECTION_TITLE = 'text-sm font-bold text-slate-600 uppercase tracking-widest';
+// Each section of the paper, in the paper's order (PaperSections.jsx, design standard Q17).
+const BAND = 'px-4 sm:px-6 py-5 border-b border-slate-400';
 
 const peso = (cents) => formatPeso(cents / 100);
 // The day as a date input holds it; a stored TIMESTAMPTZ read in the tablet's own zone.
@@ -116,6 +118,8 @@ export default function DeliveryFormModal({
   const [question, setQuestion] = useState(null); // { mode: 'confirm'|'change', questions }
   // The remembered sizes of empties that go back (migration 055).
   const [sizes, setSizes]       = useState(new Map());
+  // The remembered deposit of each code in the printed EMPTIES block (migration 066).
+  const [deposits, setDeposits] = useState(new Map());
   // Up or down since last time, beside each item. Read in the background; never waited on.
   const markHistory = useMarkHistory();
 
@@ -134,12 +138,14 @@ export default function DeliveryFormModal({
         }),
       loadArticleMatches(),
       loadEmptySizes(),
+      loadEmptiesDeposits(),
     ])
-      .then(([prods, held, heldSizes]) => {
+      .then(([prods, held, heldSizes, heldDeposits]) => {
         setProducts(prods);
         setMatches(held);
         setSizes(heldSizes);
-        setForm((f) => ({ ...f, lines: applyMatches(f.lines, held) }));
+        setDeposits(heldDeposits);
+        setForm((f) => ({ ...f, lines: applyMatches(f.lines, held), empties: applyEmptiesDeposits(f.empties, heldDeposits) }));
       })
       .finally(() => setLoading(false));
   }, []); // eslint-disable-line
@@ -294,7 +300,7 @@ export default function DeliveryFormModal({
             <div className="flex-1 overflow-y-auto">
 
               {/* ── Top of the paper ─────────────────────────────────── */}
-              <section className="px-4 sm:px-6 py-5 border-b border-slate-400 space-y-4">
+              <PaperSection tone="neutral" className={`${BAND} space-y-4`} testId="siv-section-header">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <FormField label="Delivery No" required={deliveryNoRequired} error={errors.delivery_no}>
                     <input type="text" inputMode="numeric" value={form.delivery_no} onChange={setField('delivery_no')}
@@ -318,16 +324,17 @@ export default function DeliveryFormModal({
                   </div>
                   <Button variant="secondary" onClick={() => setAskDay(true)} data-testid="siv-change-day">Change day</Button>
                 </div>
-              </section>
+              </PaperSection>
 
               {/* ── Items ────────────────────────────────────────────── */}
-              <section className="px-4 sm:px-6 py-5 border-b border-slate-400">
-                <div className="flex items-center justify-between mb-3">
-                  <p className={SECTION_TITLE}>Items</p>
-                  <p className="text-sm text-slate-600">
+              <PaperSection
+                tone="goods" title="Items" className={BAND} testId="siv-section-items"
+                right={(
+                  <p className="text-sm text-slate-700">
                     {filledLines(form).length} item{filledLines(form).length === 1 ? '' : 's'}
                   </p>
-                </div>
+                )}
+              >
                 {errors.lines && <p role="alert" className="text-sm text-red-600 font-medium mb-3">{errors.lines}</p>}
 
                 <div className="space-y-4">
@@ -349,40 +356,28 @@ export default function DeliveryFormModal({
                 <Button variant="secondary" className="mt-4 w-full sm:w-auto" onClick={addLine} data-testid="siv-add-line">
                   + Add item
                 </Button>
-              </section>
+              </PaperSection>
+
+              {/* ── Empties: the supplier's printed EMPTIES block ────── */}
+              <PaperSection tone="goods" title="Empties" className={BAND} testId="siv-section-empties">
+                <EmptiesBlock form={form} onForm={setForm} deposits={deposits} errors={errors.emptiesErrors || {}} prefix="siv" />
+              </PaperSection>
+
+              {/* ── Transaction summary ─────────────────────────────── */}
+              <PaperSection tone="summary" title="Transaction summary" className={BAND} testId="siv-section-summary">
+                <SummaryBlock form={form} totals={totals} errors={errors} prefix="siv"
+                              onField={(field) => (value) => setForm((f) => ({ ...f, [field]: value }))} />
+              </PaperSection>
 
               {/* ── Returns: what went back on the truck ─────────────── */}
-              <section className="px-4 sm:px-6 py-5 border-b border-slate-400">
-                <p className={`${SECTION_TITLE} mb-3`}>Returns — what went back on the truck</p>
+              <PaperSection tone="returns" title="Returns — what went back on the truck" className={BAND} testId="siv-section-returns">
                 <ReturnsSection form={form} onForm={setForm} sizes={sizes} onSizes={setSizes} errors={errors} />
-              </section>
-
-              {/* ── Totals ──────────────────────────────────────────── */}
-              <section className="px-4 sm:px-6 py-5">
-                <p className={`${SECTION_TITLE} mb-3`}>Transaction summary</p>
-                <SivTotals
-                  totals={totals}
-                  containersInput={(
-                    <input type="text" inputMode="decimal" value={form.containers_amount}
-                           onChange={setField('containers_amount')} placeholder="0.00"
-                           className={`${INPUT} text-right tabular-nums ${errors.containers_amount ? INPUT_ERR : ''}`}
-                           aria-label="Containers" />
-                  )}
-                  printedInput={(
-                    <input type="text" inputMode="decimal" value={form.printed_total}
-                           onChange={setField('printed_total')}
-                           className={`${INPUT} text-right tabular-nums ${errors.printed_total ? INPUT_ERR : ''}`}
-                           aria-label="Total as printed" data-testid="siv-printed-total" />
-                  )}
-                  errors={errors}
-                />
-              </section>
+              </PaperSection>
 
               {/* ── What the AR should ask ────────────────────────── */}
-              <section className="px-4 sm:px-6 py-5 border-t border-slate-400" data-testid="siv-form-amount">
-                <p className={`${SECTION_TITLE} mb-3`}>What the AR should ask</p>
+              <PaperSection tone="neutral" title="What the AR should ask" className="px-4 sm:px-6 py-5" testId="siv-form-amount">
                 <AmountToPay result={amount} truckDay={day} terms={form.payment_terms_days} />
-              </section>
+              </PaperSection>
             </div>
 
             <div className="flex gap-3 justify-end px-4 sm:px-6 py-4 border-t border-slate-400 shrink-0 bg-white">
@@ -425,13 +420,15 @@ function SivLine({ index, line, errors, product, matched, onChange, onRemove, on
   const validCases = Number.isInteger(cases) && cases > 0;
   const priceTyped = String(line.unit_price).trim() !== '';
   const free = priceTyped && centsOf(line.unit_price) === 0;
-  const amount = validCases ? cases * centsOf(line.unit_price) : 0;
-  const discount = validCases ? cases * Math.abs(centsOf(line.discount_per_case)) : 0;
+  // The yardstick's own figures (sivForm.js lineWorkedOut), never a second formula.
+  const worked = lineWorkedOut(line);
+  const amount = worked.amount ?? 0;
+  const discount = worked.discAmount ?? 0;
   const into = stockedCases(line);
   const label = `item ${index + 1}`;
 
   return (
-    <div className="p-3 sm:p-4 rounded-lg border border-slate-300 bg-slate-50" data-testid="siv-line">
+    <div className="p-3 sm:p-4 rounded-lg border border-slate-300 bg-white" data-testid="siv-line">
       <div className="flex items-start gap-2">
         <div className="flex flex-wrap items-end gap-x-3 gap-y-1 flex-1 min-w-0">
           <FormField label="Article No" error={errors.article_no} className="w-full sm:w-40">
