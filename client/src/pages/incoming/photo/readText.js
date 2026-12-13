@@ -14,6 +14,8 @@
 // sivTotals.js. A value that cannot be read is null: blank on the form, never guessed
 // and never zero.
 
+import { CUT_MARK, isCutOff } from '../../../utils/paperFigures.js';
+
 // Letters the reader puts where the paper has a digit.
 const DIGIT_FIXES = { O: '0', o: '0', D: '0', Q: '0', l: '1', I: '1', '|': '1', i: '1', ']': '1', '[': '1' };
 
@@ -32,12 +34,15 @@ function stripChars(s, chars) {
   return s.slice(a, b);
 }
 
-const MONEY_RE = /^-?\d{1,3}(?:,\d{3})*[.,-]\d{2}$|^-?\d+[.-]\d{2}$/;
+// A comma is never taken for the decimal point: on an SIV a comma only ever groups
+// thousands, so "6,40" is a figure cut off at the form's edge (parseCutOff), never 6.40.
+const MONEY_RE = /^-?\d{1,3}(?:,\d{3})*[.-]\d{2}$|^-?\d+[.-]\d{2}$/;
 
 /**
  * A printed peso amount as read → whole centavos, or null. Tolerates O/l for 0/1, spaces
- * inside the number, and '-' or ',' where the paper has the decimal point ("124-0o",
- * "-5, 120-00").
+ * inside the number, and '-' where the paper has the decimal point ("124-0o",
+ * "-5, 120-00"). A figure cut off at the form's edge ("6,40", "112,000") is null here,
+ * exactly as the server's second reader refuses it (lib/secondReader money()).
  */
 export function parseMoney(s) {
   if (s === null || s === undefined) return null;
@@ -52,6 +57,24 @@ export function parseMoney(s) {
   const v = Number(whole) * 100 + Number(cents);
   return neg ? -v : v;
 }
+
+/**
+ * A printed peso amount cut off at the form's right edge, as read → its printed text
+ * with CUT_MARK at the end ("-6,40…", "155,20…", "112,000…"), or null. It has a comma or
+ * a dot, but does not end in ".dd", or its last comma group is not three digits. Never a
+ * number (utils/paperFigures.js): it is kept only to check a worked-out figure against.
+ */
+export function parseCutOff(s) {
+  if (s === null || s === undefined) return null;
+  let t = fixDigits(stripChars(String(s).trim(), '>< )(|')).replace(/ /g, '');
+  if (t.startsWith('--')) t = t.slice(1);
+  if (parseMoney(t) !== null || !/[,.]/.test(t)) return null;
+  const value = `${t}${CUT_MARK}`;
+  return isCutOff(value) ? value : null;
+}
+
+/** A printed amount as read: whole centavos, a cut-off figure's text (parseCutOff), or null. */
+export const readFigure = (s) => parseMoney(s) ?? parseCutOff(s);
 
 /** A whole count as read (cases, a page number) → number, or null. Up to 5 digits. */
 export function parseCount(s) {
@@ -148,7 +171,8 @@ export function wordTokens(lines, rot) {
       if (prev) {
         const joined = prev.text + e.text;
         const numlike = NUMLIKE.test(fixDigits(prev.text)) && NUMLIKE.test(fixDigits(e.text));
-        const asMoney = parseMoney(joined) !== null;
+        // "155," + "20": one figure cut off at the edge, joined like a whole one.
+        const asMoney = parseMoney(joined) !== null || (/,$/.test(prev.text) && parseCutOff(joined) !== null);
         const longNumber = LEADING_DIGITS.test(fixDigits(prev.text)) && !asMoney
           && /^\d+$/.test(fixDigits(joined)) && fixDigits(joined).length >= 7;
         if (numlike && (asMoney || longNumber)) {
@@ -194,6 +218,12 @@ export function readPageCounter(text) {
   const m = /Page\s*[:;.]?\s*(\d)\s*of\s*(\d)/i.exec(text);
   return m ? { n: Number(m[1]), of: Number(m[2]) } : null;
 }
+
+/** A read figure → the text the SIV form holds: centavos as "1234.50", a cut-off figure as read. */
+export const figureText = (v) => (typeof v === 'string' ? v : centsText(v));
+
+/** The size of a read figure (a discount is printed negative): centavos, or a cut-off figure without its sign. */
+export const figureAbs = (v) => (typeof v === 'string' ? v.replace(/^-/, '') : (v === null || v === undefined ? v : Math.abs(v)));
 
 /** Centavos → "1234.50", the text the SIV form holds. */
 export function centsText(cents) {

@@ -175,7 +175,12 @@ function lineRows(items, siv) {
   return items.map((it, i) => (siv ? sivLineRow(it, i) : legacyLineRow(it)));
 }
 
-// EMPTIES block: saved as typed, nothing else. A row with nothing in it is dropped.
+// EMPTIES block: saved as sent, nothing else. A row with nothing in it is dropped. The
+// app works out NET and the amount itself (DEL − RET, NET × the deposit); `deposit_source`
+// says where the row's deposit came from, for the remembered deposits (migration 066):
+// 'paper' read off the paper, 'changed' corrected by a person, anything else offered or
+// typed for a code not yet remembered. It is not stored on the row.
+const DEPOSIT_SOURCES = new Set(['paper', 'changed']);
 function emptiesRows(empties) {
   if (empties === undefined || empties === null) return [];
   if (!Array.isArray(empties)) throw badRequest('empties must be a list');
@@ -192,9 +197,41 @@ function emptiesRows(empties) {
       deposit_per_case: centavosToText(money(e.deposit_per_case, `Empties line ${n}: deposit`)),
       amount:           centavosToText(money(e.amount, `Empties line ${n}: amount`)),
     };
-    if (Object.values(row).some((v) => v !== null)) rows.push(row);
+    if (Object.values(row).some((v) => v !== null)) {
+      row.deposit_source = DEPOSIT_SOURCES.has(e.deposit_source) ? e.deposit_source : null;
+      rows.push(row);
+    }
   });
   return rows;
+}
+
+// The deposit of each code in the EMPTIES block, remembered for every device (migration
+// 066): learned the first time a code is saved with a deposit; a deposit read off the
+// paper or corrected by a person updates it; one that was only offered never does. An
+// SIV keeps its own rows' deposits.
+const codeKey = (code) => String(code ?? '').trim().toUpperCase();
+async function rememberEmptiesDeposits(client, rows, userId) {
+  const byKey = new Map();
+  for (const r of rows) {
+    const key = codeKey(r.code);
+    if (!key || r.deposit_per_case === null) continue;
+    const prev = byKey.get(key);
+    if (!prev || (DEPOSIT_SOURCES.has(r.deposit_source) && !DEPOSIT_SOURCES.has(prev.deposit_source))) byKey.set(key, r);
+  }
+  for (const [key, r] of byKey) {
+    const update = DEPOSIT_SOURCES.has(r.deposit_source);
+    await client.query(
+      `INSERT INTO supplier_empties_deposits (code_key, code, description, deposit_per_case, created_by, updated_by)
+       VALUES ($1, $2, $3, $4, $5, $5)
+       ON CONFLICT (code_key) DO ${update
+         ? `UPDATE SET deposit_per_case = EXCLUDED.deposit_per_case,
+                       description = COALESCE(EXCLUDED.description, supplier_empties_deposits.description),
+                       updated_by = EXCLUDED.updated_by, updated_at = NOW()
+            WHERE supplier_empties_deposits.deposit_per_case IS DISTINCT FROM EXCLUDED.deposit_per_case`
+         : 'NOTHING'}`,
+      [key, String(r.code).trim(), r.description, r.deposit_per_case, userId]
+    );
+  }
 }
 
 // What went back on the truck (migration 055): empties as rows of a size in the
@@ -629,6 +666,19 @@ router.get('/empty-sizes', async (req, res, next) => {
   }
 });
 
+// GET /api/v1/incoming/empties-deposits — the remembered deposit of each code in the
+// printed EMPTIES block (migration 066). Registered above GET /:id.
+router.get('/empties-deposits', async (req, res, next) => {
+  try {
+    const { rows } = await db.query(
+      `SELECT code_key, code, description, deposit_per_case, updated_at FROM supplier_empties_deposits ORDER BY code_key`
+    );
+    res.json(rows);
+  } catch (err) {
+    next(err);
+  }
+});
+
 // PUT /api/v1/incoming/empty-sizes/:name — remember a size, or correct its deposit per
 // case for every SIV entered after. SIVs already entered keep the rate they have.
 router.put('/empty-sizes/:name', async (req, res, next) => {
@@ -799,6 +849,7 @@ router.post('/', async (req, res, next) => {
     });
     if (siv) await rememberMatches(client, rows, req.user.id);
     await rememberSizes(client, returned, req.user.id);
+    await rememberEmptiesDeposits(client, empties, req.user.id);
 
     const deltas = {};
     for (const r of rows) {
@@ -1040,6 +1091,8 @@ router.patch('/:id', async (req, res, next) => {
         await insertEmpties(client, delivery.id, newEmpties);
         changes.push('Empties corrected');
       }
+      // A deposit read or corrected here is remembered even when this SIV's rows are as they were.
+      await rememberEmptiesDeposits(client, newEmpties, req.user.id);
     }
 
     if (newReturned) {

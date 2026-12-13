@@ -44,6 +44,9 @@ export const TRUCKLOAD_DETAILS_CACHE = 'truckloadDetails';
 // The remembered sizes of empties that go back on the truck, each with its deposit per
 // case (migration 055). Small and unbounded, like the article matches.
 export const EMPTY_SIZES_CACHE = 'emptySizes';
+// The remembered deposit of each code in an SIV's printed EMPTIES block (migration 066).
+// Small and unbounded, like the sizes.
+export const EMPTIES_DEPOSITS_CACHE = 'emptiesDeposits';
 // The list by SIV, for holding beside PartnerKonnect (offline/sivList.js).
 export const SIV_LIST_CACHE = 'sivList';
 // Coca-Cola's price history (offline/priceHistory.js): every SIV item with an article
@@ -155,7 +158,7 @@ export async function loadWithCache(name, fetcher, { cacheable = true, dateField
 export async function __clearBackOfficeCache() {
   for (const name of [DASHBOARD_CACHE, TICKETS_CACHE, DELIVERIES_CACHE,
                       AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE, ARTICLE_MATCHES_CACHE,
-                      TRUCKLOADS_CACHE, TRUCKLOAD_DETAILS_CACHE, EMPTY_SIZES_CACHE, SIV_LIST_CACHE,
+                      TRUCKLOADS_CACHE, TRUCKLOAD_DETAILS_CACHE, EMPTY_SIZES_CACHE, EMPTIES_DEPOSITS_CACHE, SIV_LIST_CACHE,
                       ARTICLE_PRICES_CACHE, PRODUCT_PRICE_HISTORY_CACHE, PK_CHECK_CACHE, AR_DAILY_CACHE]) {
     await nativeStore.remove(backOfficeKey(name));
   }

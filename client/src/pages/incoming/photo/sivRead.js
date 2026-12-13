@@ -19,10 +19,16 @@
 // slightly keystoned; it is measured from the rows themselves. A value that is not
 // found is left out (null), never guessed and never zero — except a blank RET in the
 // EMPTIES block, which is DEL − NET (the reader often misses a lone "0").
+//
+// The amounts at the form's right edge (each item's amount and discount amount, the
+// EMPTIES amounts and total, the TRANSACTION SUMMARY) are often cut off where the paper
+// ran out: "6,40" for -6,400.00. Such a figure is kept as its printed text with a mark
+// (readText.js parseCutOff, utils/paperFigures.js), never read as 6.40, and only ever
+// used to check the figure worked out.
 
 import {
-  byY, fixDigits, fuzzy, lineTokens, makeToken, median, nearestX, orient, parseCount,
-  parseMoney, readLines, readPageCounter, readTextOf, wordTokens,
+  byY, figureAbs, fixDigits, fuzzy, lineTokens, makeToken, median, nearestX, orient, parseCount,
+  parseMoney, readFigure, readLines, readPageCounter, readTextOf, wordTokens,
 } from './readText.js';
 
 const NUM = '[\\dOolI ]{6,14}';
@@ -65,7 +71,8 @@ export function sivDateToIso(printed) {
 }
 
 /**
- * One read SIV page → its fields. Money in centavos; null where not read.
+ * One read SIV page → its fields. Money in centavos; null where not read; an amount cut
+ * off at the edge as its marked printed text ("155,20…").
  *
  * @returns {{ theta, header, items, sub_total_cases, empties, summary, found }}
  *   `found` says which printed blocks were located at all (items / empties / summary),
@@ -148,7 +155,7 @@ export function placeSivPage(doc) {
     };
     const ints = region.filter((t) => parseCount(t.text) !== null && parseMoney(t.text) === null
       && !arts.includes(t) && (qx === null || Math.abs(t.x - qx) < 6 * hmed));
-    const money = region.filter((t) => parseMoney(t.text) !== null);
+    const money = region.filter((t) => readFigure(t.text) !== null);
     const cols = { q: ints, p: money.filter((t) => colClass(t) === 'p'), a: money.filter((t) => colClass(t) === 'a') };
     // Each column's vertical offset from the article column (keystone), from the rows.
     // A value counts only for the article row nearest it, so a row whose own value was
@@ -157,7 +164,7 @@ export function placeSivPage(doc) {
     const colOffset = (c) => {
       const dys = [];
       for (const a of arts) {
-        const cs = cols[c].filter((t) => Math.abs(t.y - a.y) < 2 * hmed && (c === 'q' || parseMoney(t.text) >= 0)
+        const cs = cols[c].filter((t) => Math.abs(t.y - a.y) < 2 * hmed && (c === 'q' || !/^-/.test(String(readFigure(t.text))))
           && nearestArt(t) === a);
         if (cs.length) dys.push(cs.map((t) => t.y - a.y).reduce((m, d) => (Math.abs(d) < Math.abs(m) ? d : m)));
       }
@@ -187,14 +194,16 @@ export function placeSivPage(doc) {
       };
       let t = pick('q', a.y + off.q);
       if (t) it.cases = parseCount(t.text);
+      // A price or discount a case sits mid-form and is never cut off: only a whole
+      // amount is read there. The AMOUNT column is at the edge.
       t = pick('p', a.y + off.p);
       if (t) it.unit_price = parseMoney(t.text);
       t = pick('a', a.y + off.a);
-      if (t) it.amount = parseMoney(t.text);
+      if (t) it.amount = readFigure(t.text);
       t = pick('p', a.y + off.p + ddy);
-      if (t) it.disc_case = Math.abs(parseMoney(t.text));
+      if (t && parseMoney(t.text) !== null) it.disc_case = Math.abs(parseMoney(t.text));
       t = pick('a', a.y + off.a + ddy);
-      if (t) it.disc_amount = Math.abs(parseMoney(t.text));
+      if (t) it.disc_amount = figureAbs(readFigure(t.text));
       // The description, as printed: the words on the article's row between the article
       // and the QUANTITY column. Shown for the person to read; no check depends on it.
       const words = toks.filter((w) => Math.abs(w.y - a.y) < tol && w.x > a.x + a.w / 2 && w.x < descRight
@@ -238,7 +247,7 @@ export function placeSivPage(doc) {
       const row = reg.filter((t) => Math.abs(t.y - code.y) <= tol && t.x > code.x);
       const r = { code: fixDigits(code.text), del: null, ret: null, net: null, deposit: null, amount: null, ret_worked_out: false };
       const rowInts = row.filter((t) => parseCount(t.text) !== null && parseMoney(t.text) === null);
-      const rowMoney = row.filter((t) => parseMoney(t.text) !== null);
+      const rowMoney = row.filter((t) => readFigure(t.text) !== null);
       for (const nm of ['del', 'ret', 'net']) {
         if (nm in cols && rowInts.length) {
           const c = nearestX(rowInts, cols[nm]);
@@ -248,7 +257,8 @@ export function placeSivPage(doc) {
       for (const nm of ['deposit', 'amount']) {
         if (nm in cols && rowMoney.length) {
           const c = nearestX(rowMoney, cols[nm]);
-          if (Math.abs(c.x - cols[nm]) < 6 * hmed) r[nm] = parseMoney(c.text);
+          // The deposit is mid-form: only a whole amount. The amount may be cut off.
+          if (Math.abs(c.x - cols[nm]) < 6 * hmed) r[nm] = nm === 'deposit' ? parseMoney(c.text) : readFigure(c.text);
         }
       }
       // A lone "0" under RET is often missed: a blank RET is DEL − NET.
@@ -264,8 +274,8 @@ export function placeSivPage(doc) {
       if (!s.includes('>') && !s.includes('<')) continue;
       const core = s.replace(/[<>]/g, '');
       const m = />>\s*([\dOolI]+)/.exec(s);
-      if (parseMoney(core) !== null && out.empties.total_amount === null) {
-        out.empties.total_amount = parseMoney(core);
+      if (readFigure(core) !== null && out.empties.total_amount === null) {
+        out.empties.total_amount = readFigure(core);
       } else if (out.empties.total_count === null && m && parseCount(m[1]) !== null) {
         out.empties.total_count = parseCount(m[1]);
       }
@@ -279,7 +289,7 @@ export function placeSivPage(doc) {
       }
       if (out.empties.total_amount === null) {
         const m = />\s*([-\d,.\sOol]+\d)\s*</.exec(l.text);
-        if (m && parseMoney(m[1]) !== null) out.empties.total_amount = parseMoney(m[1]);
+        if (m && readFigure(m[1]) !== null) out.empties.total_amount = readFigure(m[1]);
       }
     }
   }
@@ -301,13 +311,17 @@ export function placeSivPage(doc) {
     }
   }
   for (const [name, lab] of Object.entries(labels)) {
-    const cands = toks.filter((t) => Math.abs(t.y - lab.y) < hmed && t.x > lab.x + lab.w / 2 && parseMoney(t.text) !== null);
-    if (cands.length) {
-      const best = cands.reduce((b, t) => (Math.abs(t.y - lab.y) < Math.abs(b.y - lab.y) ? t : b));
-      out.summary[name] = parseMoney(best.text);
+    // A whole figure first; one cut off at the edge only when no whole one was read.
+    for (const read of [parseMoney, readFigure]) {
+      const cands = toks.filter((t) => Math.abs(t.y - lab.y) < hmed && t.x > lab.x + lab.w / 2 && read(t.text) !== null);
+      if (cands.length) {
+        const best = cands.reduce((b, t) => (Math.abs(t.y - lab.y) < Math.abs(b.y - lab.y) ? t : b));
+        out.summary[name] = read(best.text);
+        break;
+      }
     }
   }
-  if (out.summary.discount !== null) out.summary.discount = Math.abs(out.summary.discount);
+  if (out.summary.discount !== null) out.summary.discount = figureAbs(out.summary.discount);
   out.found.summary = Boolean(labels.products || labels.total || /TRANS\w*\s*SUM/i.test(readTextOf(lines)));
   return out;
 }

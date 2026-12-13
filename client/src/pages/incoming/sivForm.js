@@ -14,7 +14,8 @@
 //     lines:   [{ article_no, description, cases, unit_price, discount_per_case,
 //                 bo_cases, cancelled_cases, cancel_reason, product_id?,
 //                 return_deposit_per_case? }],
-//     empties: [{ code, description, delivered, returned, net, deposit_per_case, amount }],
+//     empties: [{ code, description, delivered, returned, net, deposit_per_case, amount,
+//                 deposit_source? }],
 //     returned_empties: [{ size_name, cases, deposit_per_case }],
 //   }
 //
@@ -28,14 +29,35 @@
 //
 // Kept in the form and sent as before, but no longer shown or typed: Ord.No, the date on
 // the paper, Supplier (always Coca-Cola), Notes, an item's printed description (shown as
-// plain text), a Cancelled reason, and the printed EMPTIES block. A photo still reads
-// them, and correcting an SIV sends back what it was entered with.
+// plain text) and a Cancelled reason. A photo still reads them, and correcting an SIV
+// sends back what it was entered with.
+//
+// Worked out, never typed (the yardstick below, the one place each formula lives):
+//   an item's Amount and Discount amount   cases × price, cases × discount a case
+//                                          (lineWorkedOut)
+//   each EMPTIES row's NET and Amount      DEL − RET, NET × its deposit per case
+//                                          (emptiesWorkedOut); Total Empties their sum
+//   Containers                             Total Empties, whenever the EMPTIES block
+//                                          holds a row (containersOf); with no row, the
+//                                          Containers typed or read, as before
+//   Products, Discount, Total              computeSivTotals (utils/sivTotals.js)
+// An EMPTIES row's `net` and `amount`, and `containers_amount` beside an EMPTIES block,
+// hold the figure printed on the paper (read, or as stored): only a check, shown when it
+// differs. What is sent is what is worked out. Each row's deposit is typed, read, or
+// offered from the deposit remembered for its code (migration 066, applyEmptiesDeposits);
+// `deposit_source` says which, so the server knows whether to remember it.
+//
+// A printed figure cut off at the form's edge ("155,20…", utils/paperFigures.js) is
+// never a number: it agrees with a worked-out figure when its digits are that figure's
+// first digits. A cut-off printed Total that agrees is that worked-out Total; one that
+// does not is no printed Total at all.
 //
 // Every field is optional. Money may be a number or text ("1,234.50", "-10.00"). A line
 // with no product_id is matched to our product from its article number (articleMatches.js),
 // and asked about at confirmation if the article has never been seen.
 
-import { computeSivTotals, paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
+import { centavosToText, computeSivTotals, paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
+import { agreeingFigure, cutOffAgrees, cutOffText, isCutOff } from '../../utils/paperFigures.js';
 import { computeAmountToPay, dueDate } from '../../utils/sivReturns.js';
 
 // A product's stock unit with a count, read naturally: "1 case", "75 cases", "−1 case",
@@ -178,8 +200,51 @@ export function emptyEmptiesLine(over = {}) {
     _key: nextKey(),
     code: '', description: '', delivered: '', returned: '', net: '',
     deposit_per_case: '', amount: '',
+    // 'paper' read off the paper, 'remembered' offered from its code, 'changed' a person
+    // corrected the remembered deposit here, '' typed for a code not yet remembered.
+    deposit_source: '',
     ...over,
   };
+}
+
+/** The comparison form of an EMPTIES code: trimmed, upper-cased. Mirrors migration 066's code_key. */
+export const emptiesCodeKey = (code) => String(code ?? '').trim().toUpperCase();
+
+/**
+ * Offer each row with no deposit the deposit remembered for its code. A deposit read off
+ * the paper or typed is never replaced.
+ * @param {Map<string, {deposit_per_case}>} deposits  code key → remembered (offline/emptiesDeposits.js)
+ */
+export function applyEmptiesDeposits(empties = [], deposits = new Map()) {
+  return empties.map((e) => {
+    const rem = deposits.get(emptiesCodeKey(e.code));
+    if (!rem || String(e.deposit_per_case ?? '').trim() !== '') return e;
+    return { ...e, deposit_per_case: moneyText(rem.deposit_per_case), deposit_source: 'remembered' };
+  });
+}
+
+/**
+ * One EMPTIES row with one field changed by a person. A new code takes its remembered
+ * deposit when the row's deposit was only offered (or blank); a deposit typed that
+ * differs from the remembered one corrects it for every SIV after ('changed').
+ */
+export function setEmptiesField(row, field, value, deposits = new Map()) {
+  const next = { ...row, [field]: value };
+  if (field === 'code') {
+    const rem = deposits.get(emptiesCodeKey(value));
+    const offered = row.deposit_source === 'remembered' || String(row.deposit_per_case ?? '').trim() === '';
+    if (offered) {
+      next.deposit_per_case = rem ? moneyText(rem.deposit_per_case) : '';
+      next.deposit_source = rem ? 'remembered' : '';
+    }
+  }
+  if (field === 'deposit_per_case') {
+    const rem = deposits.get(emptiesCodeKey(row.code));
+    let same = false;
+    try { same = rem && toCentavos(value) === toCentavos(rem.deposit_per_case); } catch { same = false; }
+    next.deposit_source = !rem ? '' : (same ? 'remembered' : 'changed');
+  }
+  return next;
 }
 
 /**
@@ -219,6 +284,7 @@ export function sivToFormState(siv = {}) {
       code: text(e.code), description: text(e.description),
       delivered: text(e.delivered), returned: text(e.returned), net: text(e.net),
       deposit_per_case: moneyText(e.deposit_per_case), amount: moneyText(e.amount),
+      deposit_source: e.deposit_source || '',
     })),
     returned_empties:   (siv.returned_empties || []).map((e) => emptyReturnedRow({
       size_name: text(e.size_name), deposit_per_case: moneyText(e.deposit_per_case), cases: text(e.cases),
@@ -282,6 +348,102 @@ export function filledLines(form) {
   return form.lines.filter((l) => !isBlankLine(l));
 }
 
+/** The EMPTIES rows that hold anything. */
+export function filledEmpties(form) {
+  return (form.empties || []).filter((e) => !isBlankEmpties(e));
+}
+
+const blankText = (v) => v === null || v === undefined || String(v).trim() === '';
+const centsOrUndef = (v) => { try { return toCentavos(v); } catch { return undefined; } };
+const wholeOrNull = (v) => (blankText(v) ? null : (Number.isInteger(Number(v)) ? Number(v) : undefined));
+const isKnown = (v) => v !== null && v !== undefined;
+
+/**
+ * A figure printed on the paper against the one worked out (centavos). `differs` is true
+ * only when the paper's figure was read and does not match: a whole figure that is not
+ * the same, or a cut-off one whose digits are not the start of it. `size` compares sizes
+ * (a discount is printed negative).
+ * @returns {{ read:boolean, cents:number|null, cut:string|null, differs:boolean }}
+ *   `cut` is the cut-off figure in words ("155,20… (cut off)")
+ */
+export function paperAgainst(value, worked, { size = false } = {}) {
+  const none = { read: false, cents: null, cut: null, differs: false };
+  if (blankText(value)) return none;
+  if (isCutOff(value)) {
+    return { read: true, cents: null, cut: cutOffText(value), differs: isKnown(worked) && !cutOffAgrees(value, worked) };
+  }
+  let c = centsOrUndef(value);
+  if (!isKnown(c)) return none;
+  if (size) c = Math.abs(c);
+  return { read: true, cents: c, cut: null, differs: isKnown(worked) && c !== worked };
+}
+
+/**
+ * One item's Amount and Discount amount, worked out — the figures the screens show and
+ * the line marks check, in centavos: cases × price per case, and cases × discount per
+ * case (as a positive figure; the screens show it as a minus). Each is null while its
+ * cases or its price (or discount) is blank or not a number. The paper's own printed
+ * figure is kept beside it, and `…Differs` is true only when that figure was read and
+ * does not match (a cut-off one: when its digits are not the start of it).
+ * @param {object} line         a form line { cases, unit_price, discount_per_case }
+ * @param {object} [printedLine] what the paper printed for it { amount, disc_amount }
+ */
+export function lineWorkedOut(line, printedLine = {}) {
+  const c = wholeOrNull(line?.cases);
+  const price = centsOrUndef(line?.unit_price);
+  const disc = centsOrUndef(line?.discount_per_case);
+  const amount = isKnown(c) && isKnown(price) ? c * price : null;
+  const discAmount = isKnown(c) && isKnown(disc) ? c * Math.abs(disc) : null;
+  const pa = paperAgainst(printedLine?.amount, amount);
+  const pd = paperAgainst(printedLine?.disc_amount, discAmount, { size: true });
+  return {
+    amount, discAmount,
+    paperAmount: pa.cents, paperDiscAmount: pd.cents,
+    paperAmountCut: pa.cut, paperDiscAmountCut: pd.cut,
+    amountDiffers: pa.differs, discAmountDiffers: pd.differs,
+  };
+}
+
+/**
+ * One EMPTIES row, worked out: NET = DEL − RET (a blank RET is 0) and Amount = NET × its
+ * deposit per case, in centavos; null while what it comes from is blank or not a number.
+ * The paper's own NET and Amount (the row's `net` / `amount`) are checks beside them.
+ */
+export function emptiesWorkedOut(row) {
+  const d = wholeOrNull(row?.delivered);
+  const r = wholeOrNull(row?.returned);
+  const dep = centsOrUndef(row?.deposit_per_case);
+  const net = isKnown(d) && r !== undefined ? d - (r ?? 0) : null;
+  const amount = net !== null && isKnown(dep) ? net * dep : null;
+  const paperNet = wholeOrNull(row?.net);
+  const pa = paperAgainst(row?.amount, amount);
+  return {
+    net, amount,
+    paperNet: isKnown(paperNet) ? paperNet : null,
+    netDiffers: net !== null && isKnown(paperNet) && paperNet !== net,
+    paperAmount: pa.cents, paperAmountCut: pa.cut, amountDiffers: pa.differs,
+  };
+}
+
+/** Total Empties: the rows' NET and Amount added up (each null while a row's is). */
+export function emptiesTotals(form) {
+  const rows = filledEmpties(form).map(emptiesWorkedOut);
+  const sum = (k) => (rows.every((w) => w[k] !== null) ? rows.reduce((n, w) => n + w[k], 0) : null);
+  return { rows: rows.length, count: sum('net'), amount: sum('amount') };
+}
+
+/**
+ * Containers for the yardstick (centavos): Total Empties whenever the EMPTIES block holds
+ * a row (`workedOut`; null while a row's amount cannot be worked out), else the
+ * Containers typed or read (`containers_amount`), as before there was a block.
+ */
+export function containersOf(form) {
+  const t = emptiesTotals(form);
+  if (t.rows > 0) return { workedOut: true, cents: t.amount };
+  const c = centsOrUndef(form.containers_amount);
+  return { workedOut: false, cents: isKnown(c) ? c : null };
+}
+
 const isBlankReturned = (e) => !['size_name', 'cases'].some((k) => String(e[k] ?? '').trim() !== '');
 
 /** The empties-back rows that hold anything. A photo session saved before this piece has none. */
@@ -292,16 +454,58 @@ export function filledReturned(form) {
 /** Cases that went back full on one line: BO + Cancelled. */
 export const fullBack = (l) => (wholeOrZero(l.bo_cases) || 0) + (wholeOrZero(l.cancelled_cases) || 0);
 
-/** The worked-out Total for what is on the form right now (centavos). */
+/**
+ * The worked-out Total for what is on the form right now (centavos), with Containers as
+ * containersOf says. A cut-off printed Total that agrees with the Total worked out (plainly
+ * or with the 1% deduction) is that Total; one that does not counts as no printed Total.
+ * `printedCut` is null, or { text: "155,20… (cut off)", agrees }.
+ */
 export function formTotals(form) {
   const safe = (v) => { try { toCentavos(v); return v; } catch { return null; } };
-  return computeSivTotals({
-    lines: filledLines(form).map((l) => ({
-      cases: Number(l.cases), unit_price: safe(l.unit_price), discount_per_case: safe(l.discount_per_case),
-    })),
-    containers_amount: safe(form.containers_amount),
-    printed_total: safe(form.printed_total),
+  const lines = filledLines(form).map((l) => ({
+    cases: Number(l.cases), unit_price: safe(l.unit_price), discount_per_case: safe(l.discount_per_case),
+  }));
+  const containers = containersOf(form);
+  const containersAmount = centavosToText(containers.cents);
+  const extra = { containersWorkedOut: containers.workedOut, printedCut: null };
+  if (isCutOff(form.printed_total)) {
+    const base = computeSivTotals({ lines, containers_amount: containersAmount });
+    const hit = agreeingFigure(form.printed_total, [base.plain, base.withDeduction]);
+    const t = hit === null ? base : computeSivTotals({ lines, containers_amount: containersAmount, printed_total: centavosToText(hit) });
+    return { ...t, ...extra, printedCut: { text: cutOffText(form.printed_total), agrees: hit !== null } };
+  }
+  return { ...computeSivTotals({ lines, containers_amount: containersAmount, printed_total: safe(form.printed_total) }), ...extra };
+}
+
+/** The printed Total as a figure that can be stored: a cut-off one that agrees is the Total worked out; one that does not is none. */
+export function resolvedPrintedTotal(form) {
+  if (!isCutOff(form.printed_total)) return blank(form.printed_total);
+  const t = formTotals(form);
+  return t.printedCut?.agrees ? centavosToText(t.printed) : null;
+}
+
+/** The EMPTIES rows as sent and as the amount is worked out from: NET and Amount worked out. */
+function emptiesOut(form) {
+  return filledEmpties(form).map((e) => {
+    const w = emptiesWorkedOut(e);
+    return {
+      code: blank(e.code),
+      description: blank(e.description),
+      delivered: intOrNull(e.delivered),
+      returned: intOrNull(e.returned),
+      net: w.net ?? intOrNull(e.net),
+      deposit_per_case: blank(e.deposit_per_case),
+      amount: w.amount !== null ? centavosToText(w.amount) : (isCutOff(e.amount) ? null : blank(e.amount)),
+      ...(e.deposit_source === 'paper' || e.deposit_source === 'changed' ? { deposit_source: e.deposit_source } : {}),
+    };
   });
+}
+
+/** Containers as sent: worked out when the EMPTIES block holds a row, else as typed. */
+function containersText(form) {
+  const c = containersOf(form);
+  if (c.workedOut) return centavosToText(c.cents ?? 0);
+  return blank(form.containers_amount);
 }
 
 /**
@@ -313,15 +517,15 @@ export function formAmount(rawForm, truckDay = rawForm.received_at) {
   const form = withFullRows(rawForm);
   const lines = filledLines(form);
   const result = computeAmountToPay({
-    printed_total: form.printed_total,
-    containers_amount: form.containers_amount,
+    printed_total: resolvedPrintedTotal(form),
+    containers_amount: containersText(form),
     lines: lines.map((l) => ({
       article_no: l.article_no, description: l.description, cases: Number(l.cases),
       unit_price: l.unit_price, discount_per_case: l.discount_per_case,
       bo_cases: l.bo_cases, cancelled_cases: l.cancelled_cases,
       return_deposit_per_case: l.return_deposit_per_case,
     })),
-    empties: form.empties.filter((e) => !isBlankEmpties(e)),
+    empties: emptiesOut(form),
     returned_empties: filledReturned(form),
   });
   return { ...result, lineKeys: lines.map((l) => l._key), due: dueDate(truckDay, form.payment_terms_days) };
@@ -354,8 +558,27 @@ export function validateSivForm(rawForm, { deliveryNoRequired = true, findDuplic
     if (!Number.isInteger(n) || n <= 0) e.payment_terms_days = 'Payment terms must be a whole number of days.';
   }
   const badMoney = (v) => { try { toCentavos(v); return false; } catch { return true; } };
-  if (badMoney(form.printed_total)) e.printed_total = 'Type the Total as printed, e.g. 12,345.67.';
-  if (badMoney(form.containers_amount)) e.containers_amount = 'Type the amount as printed, e.g. 1,500.00.';
+  // A printed Total cut off at the form's edge stays a check (formTotals), never an error.
+  if (badMoney(form.printed_total) && !isCutOff(form.printed_total)) e.printed_total = 'Type the Total as printed, e.g. 12,345.67.';
+  if (!containersOf(form).workedOut && badMoney(form.containers_amount)) {
+    e.containers_amount = 'Type the amount as printed, e.g. 1,500.00.';
+  }
+  // Each EMPTIES row: DEL and RET in whole cases and its deposit per case, so its NET
+  // and Amount can be worked out.
+  const emptiesErrors = {};
+  for (const r of filledEmpties(form)) {
+    const ee = {};
+    const d = wholeOrNull(r.delivered);
+    if (d === null) ee.delivered = 'Type DEL.';
+    else if (d === undefined || d < 0) ee.delivered = 'DEL in whole cases.';
+    const ret = wholeOrNull(r.returned);
+    if (ret === undefined || (ret !== null && ret < 0)) ee.returned = 'RET in whole cases.';
+    const dep = centsOrUndef(r.deposit_per_case);
+    if (dep === null) ee.deposit_per_case = 'Type the deposit per case, e.g. 124.00.';
+    else if (dep === undefined || dep < 0) ee.deposit_per_case = 'Type a deposit, e.g. 124.00.';
+    if (Object.keys(ee).length) emptiesErrors[r._key] = ee;
+  }
+  if (Object.keys(emptiesErrors).length) e.emptiesErrors = emptiesErrors;
 
   const lines = filledLines(form);
   if (!lines.length) e.lines = 'Add at least one item from the SIV.';
@@ -457,8 +680,8 @@ export function formToPayload(rawForm) {
     invoice_date:       blank(form.invoice_date),
     received_at:        form.received_at,
     payment_terms_days: intOrNull(form.payment_terms_days),
-    printed_total:      blank(form.printed_total),
-    containers_amount:  blank(form.containers_amount) ?? '0.00',
+    printed_total:      resolvedPrintedTotal(form),
+    containers_amount:  containersText(form) ?? '0.00',
     notes:              blank(form.notes),
     items: filledLines(form).map((l) => ({
       product_id:        Number(l.product_id),
@@ -479,15 +702,7 @@ export function formToPayload(rawForm) {
       // waits to sync; the server works it out again itself.
       quantity_received: stockedCases(l),
     })),
-    empties: form.empties.filter((e) => !isBlankEmpties(e)).map((e) => ({
-      code: blank(e.code),
-      description: blank(e.description),
-      delivered: intOrNull(e.delivered),
-      returned: intOrNull(e.returned),
-      net: intOrNull(e.net),
-      deposit_per_case: blank(e.deposit_per_case),
-      amount: blank(e.amount),
-    })),
+    empties: emptiesOut(form),
     returned_empties: filledReturned(form).map((e) => ({
       size_name: blank(e.size_name),
       cases: intOrNull(e.cases),
