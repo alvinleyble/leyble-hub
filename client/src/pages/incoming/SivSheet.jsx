@@ -2,6 +2,7 @@ import React from 'react';
 import { TagBadge } from '../../components/ui/Badge';
 import { paperNumberKey } from '../../utils/sivTotals.js';
 import { assignmentNoFor } from '../../utils/partnerKonnect.js';
+import { isArchived } from '../../utils/sivArchive.js';
 import { Pill } from './TruckloadPanel.jsx';
 import { MARKS, statusLabel, statusTone, truckloadNumber } from './truckloadStatus.js';
 import { NEEDS, arAmount, gapWords, outcomeDetails } from './partnerkonnect/checkWords.js';
@@ -64,12 +65,24 @@ export function sheetLines(sivRows = [], truckloads = []) {
 }
 
 /**
- * The lines the find box and the filters leave: by Delivery No. typed with or without
- * its leading zero, or part of it, or by Load No.; and by Doc. Date.
+ * True for the line of an archived SIV: sixty days after its truck came
+ * (utils/sivArchive.js, from the day the server sends as `archive_day`). Only an SIV
+ * line is ever archived; a row from an older server carries no day and never is.
  */
-export function filterLines(lines, { query = '', fromDate = '', toDate = '' } = {}) {
+export function isArchivedLine(line, now = new Date()) {
+  return line.kind === 'siv' && isArchived(line.row?.archive_day, now);
+}
+
+/**
+ * The lines the find box and the filters leave: by Delivery No. typed with or without
+ * its leading zero, or part of it, or by Load No.; and by Doc. Date. The archived SIVs
+ * only with `archived` (and then nothing else, newest truck first); without it, every
+ * line but theirs.
+ */
+export function filterLines(lines, { query = '', fromDate = '', toDate = '', archived = false, now = new Date() } = {}) {
   const key = paperNumberKey(String(query || '').replace(/\s+/g, ''));
-  return lines.filter((l) => {
+  const out = lines.filter((l) => {
+    if (isArchivedLine(l, now) !== Boolean(archived)) return false;
     if (key && !l.numbers.some((n) => {
       const k = paperNumberKey(n);
       return k && (k === key || k.includes(key));
@@ -78,6 +91,7 @@ export function filterLines(lines, { query = '', fromDate = '', toDate = '' } = 
     if (toDate && (!l.day || l.day > toDate)) return false;
     return true;
   });
+  return archived ? out.reverse() : out;
 }
 
 /**

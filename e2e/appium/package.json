@@ -19,6 +19,7 @@
     "test:truckload": "node tests/truckload.test.mjs",
     "test:photofill": "node tests/photofill.test.mjs",
     "test:siv-returns": "node tests/siv-returns.test.mjs",
+    "test:siv-archive": "node tests/siv-archive.test.mjs",
     "test:price-history": "node tests/price-history.test.mjs",
     "test:partnerkonnect": "node tests/partnerkonnect.test.mjs",
     "test:ar-daily-reading": "node tests/ar-daily-reading.test.mjs",
