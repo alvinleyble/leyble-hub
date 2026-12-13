@@ -108,6 +108,35 @@ const isRequired = (paper, fieldId) => {
   return REQUIRED_SIV.has(fieldId);
 };
 
+const known = (v) => v !== null && v !== undefined;
+
+/**
+ * One item's Amount and Discount amount, worked out — the figures the review card shows
+ * and the line marks check, in centavos: cases × price per case, and cases × discount
+ * per case (as a positive figure; the card shows it as a minus). Each is null while its
+ * cases or its price (or discount) is blank or not a number. The paper's own printed
+ * figure is kept beside it, and `…Differs` is true only when that figure was read and
+ * does not match.
+ * @param {object} line         a form line { cases, unit_price, discount_per_case }
+ * @param {object} [printedLine] what the paper printed for it { amount, disc_amount }
+ */
+export function lineWorkedOut(line, printedLine = {}) {
+  const c = whole(line?.cases);
+  const price = cents(line?.unit_price);
+  const disc = cents(line?.discount_per_case);
+  const amount = known(c) && known(price) ? c * price : null;
+  const discAmount = known(c) && known(disc) ? c * Math.abs(disc) : null;
+  const pa = cents(printedLine?.amount);
+  const pd = cents(printedLine?.disc_amount);
+  const paperAmount = known(pa) ? pa : null;
+  const paperDiscAmount = known(pd) ? Math.abs(pd) : null;
+  return {
+    amount, discAmount, paperAmount, paperDiscAmount,
+    amountDiffers: amount !== null && paperAmount !== null && amount !== paperAmount,
+    discAmountDiffers: discAmount !== null && paperDiscAmount !== null && discAmount !== paperDiscAmount,
+  };
+}
+
 /** The Delivery No printed on these papers so far: 9 digits starting 80. A hint only. */
 export const DELIVERY_NO_SHAPE = /^80\d{7}$/;
 
@@ -152,21 +181,18 @@ export function sivMarks(rawPaper, ctx = {}) {
     });
   }
 
-  // The sums.
+  // The sums. An item's Amount and Discount amount are worked out, never typed: a line
+  // that does not add up points at its cases, price and discount, the boxes there are.
   lines.forEach((l, i) => {
     const c = whole(l.cases);
-    const price = cents(l.unit_price);
-    const amount = cents(printed?.lines?.[l._key]?.amount);
-    const disc = cents(l.discount_per_case);
-    const discAmount = cents(printed?.lines?.[l._key]?.disc_amount);
-    if (c && price !== null && price !== undefined && amount !== null && amount !== undefined && c * price !== amount) {
-      sums.push(sumMark(`sum:line:${l._key}:amount`, [`line:${l._key}:cases`, `line:${l._key}:unit_price`, `line:${l._key}:amount`],
-        `Item ${i + 1} does not add up: ${c} × ${peso(price)} = ${peso(c * price)}, but the amount reads ${peso(amount)}. Check the cases, the price and the amount against the paper.`));
+    const w = lineWorkedOut(l, printed?.lines?.[l._key]);
+    if (c && w.amountDiffers) {
+      sums.push(sumMark(`sum:line:${l._key}:amount`, [`line:${l._key}:cases`, `line:${l._key}:unit_price`],
+        `Item ${i + 1} does not add up: ${c} × ${peso(cents(l.unit_price))} = ${peso(w.amount)}, but the paper's amount reads ${peso(w.paperAmount)}. Check the cases and the price against the paper.`));
     }
-    if (c && disc !== null && disc !== undefined && discAmount !== null && discAmount !== undefined
-        && c * Math.abs(disc) !== Math.abs(discAmount)) {
-      sums.push(sumMark(`sum:line:${l._key}:discount`, [`line:${l._key}:cases`, `line:${l._key}:discount_per_case`, `line:${l._key}:disc_amount`],
-        `Item ${i + 1}'s discount does not add up: ${c} × ${peso(Math.abs(disc))} = ${peso(c * Math.abs(disc))}, but the discount amount reads ${peso(Math.abs(discAmount))}. Check them against the paper.`));
+    if (c && w.discAmountDiffers) {
+      sums.push(sumMark(`sum:line:${l._key}:discount`, [`line:${l._key}:cases`, `line:${l._key}:discount_per_case`],
+        `Item ${i + 1}'s discount does not add up: ${c} × ${peso(Math.abs(cents(l.discount_per_case)))} = ${peso(w.discAmount)}, but the paper's discount amount reads ${peso(w.paperDiscAmount)}. Check the cases and the discount a case against the paper.`));
     }
   });
   // With a page missing, the paper's own sums (Sub Total, Products, Discount, Total)
