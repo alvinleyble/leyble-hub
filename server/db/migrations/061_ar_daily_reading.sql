@@ -48,6 +48,7 @@ ALTER TABLE ar_daily_login ADD CONSTRAINT ar_daily_login_one_row CHECK (id = 1);
 ALTER TABLE ar_daily_login DROP CONSTRAINT IF EXISTS ar_daily_login_stop_reason;
 ALTER TABLE ar_daily_login ADD CONSTRAINT ar_daily_login_stop_reason
   CHECK (stop_reason IS NULL OR stop_reason IN ('refused', 'unclear', 'no_answer', 'unreadable'));
+ALTER TABLE ar_daily_login ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE IF NOT EXISTS ar_daily_attempts (
   id                SERIAL PRIMARY KEY,
@@ -84,3 +85,4 @@ CREATE UNIQUE INDEX IF NOT EXISTS ar_daily_attempts_day_claim
   ON ar_daily_attempts (manila_day) WHERE claims_day;
 CREATE INDEX IF NOT EXISTS ar_daily_attempts_latest
   ON ar_daily_attempts (started_at DESC, id DESC);
+ALTER TABLE ar_daily_attempts ENABLE ROW LEVEL SECURITY;
