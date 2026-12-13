@@ -141,6 +141,27 @@ describe('the server reads a manifest page into the device\'s shape', () => {
     });
     assert.throws(() => secondReader.toManifestReading('nonsense'));
   });
+
+  it('a Delivery Date printed with slashes is month first and kept in the dotted form', () => {
+    const dotted = secondReader.toManifestReading(readerAnswer([['900001', 10]]));
+    assert.equal(dotted.delivery_date, '09.12.2026', 'the dotted form is unchanged');
+    const withDate = (delivery_date) => secondReader.toManifestReading({ ...readerAnswer([['900001', 10]]), delivery_date });
+    assert.deepEqual(withDate('12/13/2026'), { ...dotted, delivery_date: '13.12.2026' }, 'nothing else changes');
+    assert.equal(withDate(' 12 / 13 / 2026 ').delivery_date, '13.12.2026');
+    assert.equal(withDate('1/5/2026').delivery_date, '05.01.2026', 'single digits, as the SIV header allows');
+    assert.equal(withDate('01/05/2026').delivery_date, '05.01.2026');
+    assert.equal(withDate('02/29/2028').delivery_date, '29.02.2028');
+    for (const bad of ['13/01/2026', '01/32/2026', '02/30/2026', '02/29/2027', '00/10/2026', '12/13/26', '', null]) {
+      assert.deepEqual(withDate(bad), { ...dotted, delivery_date: null }, `${bad} is nothing read`);
+    }
+  });
+
+  it('the device and the server keep the same date rule', async () => {
+    const { manifestDate } = await import('../../client/src/pages/incoming/photo/manifestRead.js');
+    for (const v of ['09.12.2026', '12/13/2026', '1/5/2026', '01/05/2026', '02/29/2028', '13/01/2026', '02/30/2026', '12/13/26', '']) {
+      assert.equal(secondReader.manifestDate(v), manifestDate(v), v);
+    }
+  });
 });
 
 describe('the device and the server work the line out the same way', () => {
