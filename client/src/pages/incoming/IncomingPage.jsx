@@ -19,7 +19,7 @@ import TruckloadPanel from './TruckloadPanel.jsx';
 import DeliveryFormModal from './DeliveryFormModal.jsx';
 import PhotoFillScreen from './photo/PhotoFillScreen.jsx';
 import PartnerKonnectScreen from './partnerkonnect/PartnerKonnectScreen.jsx';
-import SivSheet, { dayOf, filterLines, sheetLines } from './SivSheet.jsx';
+import SivSheet, { dayOf, filterLines, isArchivedLine, sheetLines } from './SivSheet.jsx';
 import { listSessions, subscribePhotoSessions } from '../../offline/paperPhotos.js';
 import { loadPartnerKonnectCheck } from '../../offline/partnerKonnectCheck.js';
 import { fmtDay } from './TruckloadDialogs.jsx';
@@ -29,10 +29,15 @@ import { plural } from './truckloadStatus.js';
 // page is (SivSheet.jsx). A line opens its SIV's truckload. There is no step to start a
 // truckload: an SIV goes to the live truckload with its Load No, or starts one.
 //
+// An archived SIV — sixty days after its truck came (utils/sivArchive.js) — is off the
+// sheet and listed through the filter. Only the screen leaves it out: the AR check, its
+// "no papers yet" line, Returns and stock all still count it.
+//
 // The truckload list (migration 054) is still read, not shown: entering papers, the
 // duplicate Delivery No check and opening a line all need it.
 
-export default function IncomingPage() {
+// `now` is the clock the 60 days are counted on (utils/sivArchive.js); a test passes one.
+export default function IncomingPage({ now: nowProp } = {}) {
   const { addToast } = useToast();
   const navigate = useNavigate();
 
@@ -45,6 +50,9 @@ export default function IncomingPage() {
   const [query, setQuery]       = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate]     = useState('');
+  // The archived SIVs, sixty days after their truck came, are listed only through this
+  // filter (and then only they are).
+  const [archived, setArchived] = useState(false);
 
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt]   = useState(null);
@@ -128,7 +136,12 @@ export default function IncomingPage() {
     const rows = mergeSivRows(sivRows, queued.sivs, (s) => dayOf(truckFor(s)?.received_at));
     return sheetLines(rows, all);
   }, [sivRows, queued, all, truckFor]);
-  const shown = useMemo(() => filterLines(lines, { query, fromDate, toDate }), [lines, query, fromDate, toDate]);
+  // Read again with the list, so a screen left open past midnight counts the new day at
+  // its next refresh.
+  const now = useMemo(() => nowProp || new Date(), [nowProp, lines]);
+  const archivedCount = useMemo(() => lines.filter((l) => isArchivedLine(l, now)).length, [lines, now]);
+  const shown = useMemo(() => filterLines(lines, { query, fromDate, toDate, archived, now }),
+    [lines, query, fromDate, toDate, archived, now]);
   const hasFilters = Boolean(query.trim() || fromDate || toDate);
 
   const openLine = (l) => {
@@ -152,6 +165,7 @@ export default function IncomingPage() {
   };
 
   const activeFilters = [
+    archived && { key: 'archived', label: 'Archived', onRemove: () => setArchived(false) },
     fromDate && { key: 'from', label: `From ${fmtDay(fromDate)}`, onRemove: () => setFromDate('') },
     toDate && { key: 'to', label: `To ${fmtDay(toDate)}`, onRemove: () => setToDate('') },
   ].filter(Boolean);
@@ -210,6 +224,15 @@ export default function IncomingPage() {
         active={activeFilters}
         panel={(
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <FilterField label="SIVs">
+                <select value={archived ? 'archived' : ''} onChange={(e) => setArchived(e.target.value === 'archived')}
+                        className={FILTER_INPUT} data-testid="siv-list-archived-filter">
+                  <option value="">Last 60 days</option>
+                  <option value="archived">Archived ({archivedCount})</option>
+                </select>
+              </FilterField>
+            </div>
             <FilterField label="From">
               <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)}
                      className={FILTER_INPUT} aria-label="From date" />
@@ -226,7 +249,9 @@ export default function IncomingPage() {
         <div className="flex items-center justify-center h-64"><Spinner size="lg" /></div>
       ) : shown.length === 0 ? (
         <p className="text-center text-slate-600 text-base py-20" data-testid="siv-list-empty">
-          {hasFilters ? 'No SIV matches your search.' : 'No SIVs entered yet.'}
+          {hasFilters ? 'No SIV matches your search.'
+            : archived ? 'No archived SIVs.'
+              : archivedCount ? 'No SIVs in the last 60 days.' : 'No SIVs entered yet.'}
         </p>
       ) : (
         <SivSheet lines={shown} onOpen={openLine} />

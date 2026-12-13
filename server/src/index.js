@@ -106,3 +106,7 @@ app.listen(PORT, () => {
 // The daily reading of the AR (lib/arDaily/, ADR 0021): quiet unless AR_LOGIN_SECRET is
 // set and a login is saved.
 require('./lib/arDaily/job').startDailyReading(require('./db'));
+
+// An archived SIV's full-size photos shrink to a smaller copy (lib/paperPhotoShrink.js,
+// migration 062): a minute after the start, then once a day.
+require('./lib/paperPhotoShrink').startPhotoShrink(require('./db'));

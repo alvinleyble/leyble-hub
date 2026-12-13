@@ -121,3 +121,7 @@ _Avoid_: ready, valid, approved
 **Confirm**:
 The one action that enters every clean SIV of a set of papers into stock and into its truckload; the rest stay for review, and the same Confirm enters them once they are clean. "Finalization" means Confirm.
 _Avoid_: submit, save all, post
+
+**Archived**:
+An SIV past 60 days after the truck came: off Incoming Supplies' first screen and reached through a filter, its photo kept, shrunk if it was full size. Nothing about it is deleted, and it still counts everywhere else.
+_Avoid_: deleted, hidden, old, expired
