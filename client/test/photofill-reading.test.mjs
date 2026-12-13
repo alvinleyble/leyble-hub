@@ -9,7 +9,7 @@ import {
 } from './fixtures/syntheticPapers.mjs';
 import { fixDigits, parseCount, parseMoney, readPageCounter } from '../src/pages/incoming/photo/readText.js';
 import { placeSivPage, sivDateToIso, sivHeader } from '../src/pages/incoming/photo/sivRead.js';
-import { manifestSubtotalCheck, pageKind, placeManifestPage } from '../src/pages/incoming/photo/manifestRead.js';
+import { manifestDate, manifestSubtotalCheck, pageKind, placeManifestPage } from '../src/pages/incoming/photo/manifestRead.js';
 import {
   buildReviewPapers, groupPages, joinSivPages, missingPages,
 } from '../src/pages/incoming/photo/truckloadRead.js';
@@ -149,6 +149,43 @@ test('a load manifest page is placed: Shipment Number, date, product rows, Sub-T
   assert.deepEqual(m.subtotals, [42, 18]);
   assert.equal(m.total_delivered, 60);
   assert.deepEqual(manifestSubtotalCheck(m.seq), { bad: 0, unread: false });
+});
+
+test('a Delivery Date printed with slashes is month first and kept in the dotted form', () => {
+  assert.equal(manifestDate('03.12.2026'), '03.12.2026', 'the dotted form is unchanged');
+  assert.equal(manifestDate('12/13/2026'), '13.12.2026');
+  assert.equal(manifestDate('1/5/2026'), '05.01.2026', 'single digits, as the SIV header allows');
+  assert.equal(manifestDate('01/05/2026'), '05.01.2026');
+  assert.equal(manifestDate('02/29/2028'), '29.02.2028');
+  for (const bad of ['13/01/2026', '01/32/2026', '02/30/2026', '02/29/2027', '00/10/2026', '12/13/26', '', null]) {
+    assert.equal(manifestDate(bad), null, `${bad} is nothing read`);
+  }
+});
+
+test('the device reads a slash Delivery Date on the label line and beside the label; nothing else changes', () => {
+  const dotted = placeManifestPage(manifestDoc());
+  const same = (m, date, why) => assert.deepEqual(m, { ...dotted, delivery_date: date }, why);
+  same(placeManifestPage(manifestDoc({ ...TRUCK.manifest, date: '12/03/2026' })), '03.12.2026', 'on the label line');
+  same(placeManifestPage(manifestDoc({ ...TRUCK.manifest, date: '1 2/ 3 /2026' })), '03.12.2026', 'stray spaces, as the dotted form allows');
+  same(placeManifestPage(manifestDoc({ ...TRUCK.manifest, date: '12/3/2026' })), '03.12.2026', 'a single-digit day');
+  same(placeManifestPage(manifestDoc({ ...TRUCK.manifest, date: '02/30/2026' })), null, 'an impossible date is nothing read');
+  same(placeManifestPage(manifestDoc({ ...TRUCK.manifest, date: '13/12/2026' })), null, 'month 13 is nothing read');
+
+  // The date read as its own line beside the label, with a letter where a digit is.
+  const beside = (printed) => {
+    const doc = manifestDoc();
+    const lab = doc.lines.find((l) => l.text.startsWith('Delivery Date'));
+    const [, t, , b] = lab.box;
+    lab.text = 'Delivery Date';
+    lab.elements = lab.elements.slice(0, 2);
+    const r = lab.elements[1].box[2];
+    const box = [r + 40, t, r + 340, b];
+    doc.lines.push({ text: printed, box, angle: 0, elements: [{ text: printed, box }] });
+    return placeManifestPage(doc);
+  };
+  same(beside('O3.12.2026'), '03.12.2026', 'the dotted form beside the label is unchanged');
+  same(beside('l2/O3/2026'), '03.12.2026', 'a slash date beside the label');
+  same(beside('02/30/2026'), null, 'an impossible date beside the label is nothing read');
 });
 
 // ── Joining pages ───────────────────────────────────────────────────────────

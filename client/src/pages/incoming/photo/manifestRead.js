@@ -1,7 +1,9 @@
 // Placing a read load manifest page into its fields, and telling an SIV page from a
 // manifest page — pure functions, no React.
 //
-// The manifest's layout: "Shipment Number: 0000000", "Delivery Date 01.02.2026",
+// The manifest's layout: "Shipment Number: 0000000", "Delivery Date 01.02.2026" (or
+// "02/01/2026", month first — kept as "01.02.2026" either way, the same rule as the
+// server's second reader),
 // "Page 1 of 2", a product table (6-digit article, description, quantity) grouped by
 // "Sub-Total" rows, "Total For Delivered Products", then an EMPTIES block and "Total For
 // Empties". Only what the form keeps is placed: Shipment Number, Delivery Date, the
@@ -11,6 +13,24 @@ import {
   byY, fixDigits, fuzzy, lineTokens, median, orient, parseCount, readLines,
   readPageCounter, readTextOf, wordTokens,
 } from './readText.js';
+import { parsePkDate } from '../../../utils/partnerKonnect.js';
+
+// A Delivery Date as printed: "13.12.2026" (day first) or "12/13/2026" (month first).
+const PRINTED_DATE = /^(?:\d{2}\.\d{2}\.\d{4}|\d{1,2}\/\d{1,2}\/\d{4})$/;
+
+/**
+ * A manifest's Delivery Date as the app keeps it, "13.12.2026", or null. A slash date is
+ * month first, like the SIV header and PartnerKonnect, and is turned into the dotted
+ * form; one that is not a real date (month 13, 02/30) is nothing read. The server's
+ * second reader keeps the same rule (lib/secondReader/index.js manifestDate) — keep the
+ * two in step.
+ */
+export function manifestDate(printed) {
+  const t = String(printed ?? '').replace(/\s/g, '');
+  if (/^\d{2}\.\d{2}\.\d{4}$/.test(t)) return t;
+  const iso = /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(t) ? parsePkDate(t) : null;
+  return iso ? iso.split('-').reverse().join('.') : null;
+}
 
 /**
  * One read manifest page → its fields.
@@ -48,11 +68,12 @@ export function placeManifestPage(doc) {
 
   const label = L.find((t) => /Delivery\s*Date/i.test(t.text));
   if (label) {
-    const d = /(\d ?\d\s?\.\s?\d ?\d\s?\.\s?\d(?: ?\d){3})(?!\d)/.exec(label.text);
-    if (d) out.delivery_date = d[1].replace(/\s/g, '');
+    const d = /(\d ?\d\s?\.\s?\d ?\d\s?\.\s?\d(?: ?\d){3})(?!\d)/.exec(label.text)
+      || /(\d(?: ?\d)?\s?\/\s?\d(?: ?\d)?\s?\/\s?\d(?: ?\d){3})(?!\d)/.exec(label.text);
+    if (d) out.delivery_date = manifestDate(d[1]);
     else {
-      const c = toks.filter((t) => Math.abs(t.y - label.y) < tol && t.x > label.x && /^\d{2}\.\d{2}\.\d{4}$/.test(fixDigits(t.text)));
-      if (c.length) out.delivery_date = fixDigits(c.reduce((a, b) => (b.x < a.x ? b : a)).text);
+      const c = toks.filter((t) => Math.abs(t.y - label.y) < tol && t.x > label.x && PRINTED_DATE.test(fixDigits(t.text)));
+      if (c.length) out.delivery_date = manifestDate(fixDigits(c.reduce((a, b) => (b.x < a.x ? b : a)).text));
     }
   }
 

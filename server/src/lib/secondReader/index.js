@@ -23,6 +23,7 @@
 // Never logged anywhere: the photo, a reading, a key.
 
 const { ReaderError } = require('./errors');
+const { parsePkDate } = require('../partnerKonnect');
 
 const ADAPTERS = {
   claude: () => require('./claude'),
@@ -208,7 +209,9 @@ function toSivReading(answer) {
 // ── A load manifest page ─────────────────────────────────────────────────────
 
 // The product table in printed order, each row an article or a Sub-Total, so the
-// reading has the same shape as the tablet's (manifestRead.js placeManifestPage).
+// reading has the same shape as the tablet's (manifestRead.js placeManifestPage). The
+// Delivery Date, printed "13.12.2026" or "12/13/2026" (month first), is kept as
+// "13.12.2026" either way, the same rule as the tablet's (manifestDate below).
 const MANIFEST_SCHEMA = obj({
   shipment_no: text,
   delivery_date: text,
@@ -235,10 +238,19 @@ const MANIFEST_INSTRUCTION = [
   'Leave out the EMPTIES block and everything under it. total_delivered is the quantity after "Total For Delivered Products".',
 ].join('\n');
 
-/** "01.02.2026" as printed on a manifest, or null. */
+/**
+ * A manifest's Delivery Date as the app keeps it, "13.12.2026", or null. The page prints
+ * it either that way (day first) or as "12/13/2026" (month first, like the SIV header and
+ * PartnerKonnect); a slash date is turned into the dotted form, and one that is not a
+ * real date (month 13, 02/30) is nothing read. The device's reader keeps the same rule
+ * (manifestRead.js manifestDate) — keep the two in step.
+ */
 function manifestDate(v) {
   const t = clean(v)?.replace(/\s/g, '');
-  return t && /^\d{2}\.\d{2}\.\d{4}$/.test(t) ? t : null;
+  if (!t) return null;
+  if (/^\d{2}\.\d{2}\.\d{4}$/.test(t)) return t;
+  const iso = /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(t) ? parsePkDate(t) : null;
+  return iso ? iso.split('-').reverse().join('.') : null;
 }
 
 /**
@@ -324,5 +336,5 @@ const readManifestPage = (photo, opts) => readPage('manifest', photo, opts);
 
 module.exports = {
   NO_READING, SIV_SCHEMA, SIV_INSTRUCTION, MANIFEST_SCHEMA, MANIFEST_INSTRUCTION, currentAdapter,
-  readPage, readSivPage, readManifestPage, toSivReading, toManifestReading, money, count, digits, __setAdapter,
+  readPage, readSivPage, readManifestPage, toSivReading, toManifestReading, manifestDate, money, count, digits, __setAdapter,
 };
