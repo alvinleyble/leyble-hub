@@ -15,8 +15,10 @@ import { SivDetail, fmtWhen, savedAmount } from './SivDetail.jsx';
 import { NOT_ON_THIS_DEVICE, PaperPhotoStrip, ServerPaperPhoto, usePaperPhotos } from './photo/PaperPhotos.jsx';
 import DeliveryFormModal from './DeliveryFormModal';
 import { TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
+import { useShowEverything } from '../../config/showEverything';
+import { manifestLine } from '../../utils/truckloadCheck.js';
 import {
-  MARKS, historyLabel, plural, statusLabel, statusTone, truckloadNumber,
+  MANIFEST_LINE, MARKS, historyLabel, manifestLineWords, plural, statusLabel, statusTone, truckloadNumber,
 } from './truckloadStatus.js';
 
 const PILL = 'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-sm font-semibold border whitespace-nowrap';
@@ -29,6 +31,23 @@ export function Pill({ tone, children, testId }) {
   return <span className={`${PILL} ${tone}`} data-testid={testId}>{children}</span>;
 }
 
+/**
+ * The papers check's one line on the truckload: "Load manifest · All papers in", or the
+ * article and the cases short. Nothing at all with no manifest read, and none while
+ * Settings' "Show everything" is off (Incoming Supplies is hidden then).
+ */
+export function ManifestLine({ line }) {
+  const { showEverything } = useShowEverything();
+  if (!line || !showEverything) return null;
+  const tone = line.all_in ? MANIFEST_LINE.allIn.tone : MANIFEST_LINE.gaps.tone;
+  return (
+    <p className="text-base text-slate-700 mt-1 break-words" data-testid="truckload-manifest-line"
+       data-state={line.all_in ? 'all-in' : 'gaps'}>
+      {MANIFEST_LINE.label} · <span className={`font-semibold ${tone}`}>{manifestLineWords(line)}</span>
+    </p>
+  );
+}
+
 const sivTotal = (d) => (d.printed_total != null ? d.printed_total : d.total_with_deduction ?? d.total_plain);
 const sivCases = (d) => (d.items
   ? d.items.reduce((n, it) => n + (Number(it.cases ?? it.quantity_received) || 0), 0)
@@ -36,8 +55,9 @@ const sivCases = (d) => (d.items
 
 /**
  * One truckload, opened: its day, the photos of its papers, its SIVs (each opening in
- * place, several at once), its history, and voiding it. A load manifest stored by an
- * older build stays in the database and in the history, unshown.
+ * place, several at once), its history, and voiding it. Under its day, the papers
+ * check's one line when a manifest photo of it was read (ManifestLine). A load manifest
+ * stored by an older build stays in the database and in the history, unshown.
  *
  * @param {object}   target        a row of the Incoming list (server or `local-…`)
  * @param {object[]} truckloads    the whole list, for where a corrected Load No goes and
@@ -114,6 +134,13 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
   const manifest = detail?.manifest || waiting.manifests[0] || null;
   const sivs = [...(detail?.sivs || []), ...waiting.sivs];
   const totalDiffers = sivs.some((d) => d.delivery_no && d.printed_total != null && !d.total_rule);
+  // The papers check's one line, from the readings of its manifest photos the server
+  // put together (`manifest_check`, migration 063), worked out again here with every
+  // SIV this device sees on it, waiting ones included. An older server sends none: no
+  // line. With the SIVs not held (`_partial`), the server's own line.
+  const mc = detail?.manifest_check;
+  const manifestLineNow = !mc || voided ? null
+    : (detail._partial || !Array.isArray(mc.lines) ? mc.line || null : manifestLine({ lines: mc.lines, sivs }));
   const waitingCount = waiting.sivs.length + waiting.manifests.length;
   const title = truckloadNumber({ sivs, number_key: base.number_key, number_hint: base.number_hint });
   // Photos of its papers on the device that took them — a load manifest photographed
@@ -230,6 +257,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                   <p className="text-base text-slate-700 mt-1">
                     {plural(sivs.length, 'SIV')} · {plural(sivs.reduce((n, d) => n + sivCases(d), 0), 'case')}
                   </p>
+                  <ManifestLine line={manifestLineNow} />
                 </div>
                 {canEdit && (
                   <Button variant="secondary" size="sm" onClick={() => setDialog({ kind: 'day' })}

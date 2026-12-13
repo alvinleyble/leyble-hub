@@ -13,6 +13,7 @@ const {
 } = require('../lib/idempotency');
 const { paperNumberKey } = require('../lib/sivTotals');
 const { computeTruckloadCheck, describeGaps } = require('../lib/truckloadCheck');
+const { manifestCheckFor } = require('../lib/manifestCheck');
 const {
   STATUS, httpError, normalizeClientKey, normalizeTruckloadId, logTruckload, lockTruckload,
   createTruckload, placeInTruckload, truckloadCheck, afterPapersChanged, syncTruckloadDay,
@@ -245,11 +246,15 @@ async function getTruckloadDetail(id, runner = db) {
     voided_sivs: all.filter((d) => d.voided_at),
     history,
     check: computeTruckloadCheck({ manifest, sivs }),
+    // The silent papers check (lib/manifestCheck.js): null with no manifest read, and on
+    // a voided truckload. A leaf — if it cannot be worked out, the rest still answers.
+    manifest_check: t.voided_at ? null : await manifestCheckFor(runner, t.id, sivs).catch(() => null),
   };
 }
 
 // GET /api/v1/incoming/truckloads/:id — the truckload, its manifest, every SIV in full
-// (live and voided), its own history, and the papers check.
+// (live and voided), its own history, the papers check against a stored manifest, and
+// `manifest_check`, the silent one from its manifest photos' readings (migration 063).
 router.get('/truckloads/:id', async (req, res, next) => {
   try {
     if (!/^\d+$/.test(String(req.params.id))) return res.status(404).json({ error: 'Truckload not found' });

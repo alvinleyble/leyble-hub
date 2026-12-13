@@ -1,6 +1,8 @@
-// The second reader: a photo of an SIV page in, a reading out, in a fixed shape of our
-// own. The tablet reads every page itself first; this is the second reading the app puts
-// beside it (both always read; where they differ the paper's own sums decide).
+// The second reader: a photo of an SIV page or a load manifest page in, a reading out,
+// in a fixed shape of our own. The tablet reads every page itself first; this is the
+// second reading the app puts beside it (both always read; where they differ on an SIV
+// the paper's own sums decide, and on a manifest the line is left unread —
+// lib/manifestCheck.js).
 //
 // Which reader does it is a server setting, and nothing outside its adapter file knows
 // which company answered:
@@ -198,27 +200,113 @@ function toSivReading(answer) {
   return reading;
 }
 
+// ── A load manifest page ─────────────────────────────────────────────────────
+
+// The product table in printed order, each row an article or a Sub-Total, so the
+// reading has the same shape as the tablet's (manifestRead.js placeManifestPage).
+const MANIFEST_SCHEMA = obj({
+  shipment_no: text,
+  delivery_date: text,
+  page_number: text,
+  page_count: text,
+  rows: {
+    type: 'array',
+    items: obj({
+      kind: { type: 'string', enum: ['article', 'sub_total'] },
+      article_no: text,
+      description: text,
+      cases: text,
+    }),
+  },
+  total_delivered: text,
+});
+
+const MANIFEST_INSTRUCTION = [
+  'This photo is one page of a supplier\'s Load Manifest: the list of what one truck carries. Copy what is printed on it into the fields.',
+  'Copy each value exactly as it is printed. Give null for any value that is not on this page or that you cannot read with certainty.',
+  'Never work a value out from other values, never correct a value that looks wrong, and never guess.',
+  'shipment_no is the number after "Shipment Number". delivery_date is the value after "Delivery Date" as printed. page_number and page_count come from "Page n of n".',
+  'rows: one entry per row of the product table, in printed order. An article row has kind "article", its 6-digit article number, its description and its quantity (cases). A "Sub-Total" row has kind "sub_total", its quantity as cases, and null article_no and description.',
+  'Leave out the EMPTIES block and everything under it. total_delivered is the quantity after "Total For Delivered Products".',
+].join('\n');
+
+/** "01.02.2026" as printed on a manifest, or null. */
+function manifestDate(v) {
+  const t = clean(v)?.replace(/\s/g, '');
+  return t && /^\d{2}\.\d{2}\.\d{4}$/.test(t) ? t : null;
+}
+
 /**
- * Read one SIV page.
+ * The reader's answer → our reading of one manifest page: the shape the tablet's own
+ * reader places a page into (manifestRead.js placeManifestPage) — the Shipment Number,
+ * and per article its number and cases. Throws ReaderError('unusable') when the answer
+ * is not one.
+ */
+function toManifestReading(answer) {
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw new ReaderError(NO_READING.unusable);
+  const rows = (Array.isArray(answer.rows) ? answer.rows : []).filter((r) => r && typeof r === 'object');
+  const n = count(answer.page_number);
+  const of = count(answer.page_count);
+  const reading = {
+    kind: 'manifest',
+    shipment_no: digits(answer.shipment_no),
+    delivery_date: manifestDate(answer.delivery_date),
+    page: n && of ? { n, of } : null,
+    products: [],
+    seq: [],
+    subtotals: [],
+    total_delivered: count(answer.total_delivered),
+    found: { products: rows.length > 0 },
+  };
+  for (const r of rows) {
+    const cases = count(r.cases);
+    if (r.kind === 'sub_total') {
+      reading.seq.push({ kind: 'sub', cases });
+      reading.subtotals.push(cases);
+      continue;
+    }
+    reading.seq.push({ kind: 'art', cases });
+    reading.products.push({
+      article_no: digits(r.article_no),
+      description: clean(r.description)?.slice(0, 80) ?? null,
+      cases,
+    });
+  }
+  return reading;
+}
+
+const PAGES = {
+  siv: { instruction: SIV_INSTRUCTION, schema: SIV_SCHEMA, toReading: toSivReading },
+  manifest: { instruction: MANIFEST_INSTRUCTION, schema: MANIFEST_SCHEMA, toReading: toManifestReading },
+};
+
+/**
+ * Read one page of either paper.
  * @returns {Promise<{ ok: true, reading, usage, model } | { ok: false, kind, usage?, model? }>}
  */
-async function readSivPage({ bytes, mimeType }, { adapter = currentAdapter() } = {}) {
-  if (!adapter) return { ok: false, kind: NO_READING.off };
+async function readPage(kind, { bytes, mimeType }, { adapter = currentAdapter() } = {}) {
+  const page = PAGES[kind];
+  if (!adapter || !page) return { ok: false, kind: NO_READING.off };
   let out;
   try {
-    out = await adapter.read({ bytes, mimeType, instruction: SIV_INSTRUCTION, schema: SIV_SCHEMA });
+    out = await adapter.read({ bytes, mimeType, instruction: page.instruction, schema: page.schema });
   } catch (err) {
-    const kind = err instanceof ReaderError ? err.kind : NO_READING.unreachable;
-    return { ok: false, kind, usage: err?.usage || null, model: err?.model || null };
+    const why = err instanceof ReaderError ? err.kind : NO_READING.unreachable;
+    return { ok: false, kind: why, usage: err?.usage || null, model: err?.model || null };
   }
   try {
-    return { ok: true, reading: toSivReading(out.answer), usage: out.usage, model: out.model };
+    return { ok: true, reading: page.toReading(out.answer), usage: out.usage, model: out.model };
   } catch {
     return { ok: false, kind: NO_READING.unusable, usage: out.usage, model: out.model };
   }
 }
 
+/** Read one SIV page. */
+const readSivPage = (photo, opts) => readPage('siv', photo, opts);
+/** Read one load manifest page. */
+const readManifestPage = (photo, opts) => readPage('manifest', photo, opts);
+
 module.exports = {
-  NO_READING, SIV_SCHEMA, SIV_INSTRUCTION, currentAdapter, readSivPage, toSivReading,
-  money, count, __setAdapter,
+  NO_READING, SIV_SCHEMA, SIV_INSTRUCTION, MANIFEST_SCHEMA, MANIFEST_INSTRUCTION, currentAdapter,
+  readPage, readSivPage, readManifestPage, toSivReading, toManifestReading, money, count, digits, __setAdapter,
 };
