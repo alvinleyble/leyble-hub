@@ -7,7 +7,13 @@ import { photoSrc } from '../pages/incoming/photo/textReader.js';
 
 // Each read page of "Add papers by photo" goes to the server (migration 059): the photo
 // is kept there, and an SIV page comes back with the server's second reading, which the
-// review screen puts beside the tablet's own (photo/secondRead.js).
+// review screen puts beside the tablet's own (photo/secondRead.js). A load manifest page
+// is read a second time too, its own reading going with the request (migration 063):
+// the server puts the two together for its truckload's papers check
+// (server/src/lib/manifestCheck.js). Nothing on the review screen reads a manifest
+// page's record, so it never holds an SIV and never asks anything. Its photo is sent
+// before the SIV pages, its reading asked for after them; a set entered before that
+// reading keeps the record on its own (`orphan`) until it is asked for.
 //
 // One record per page, `v25.secondread.<page id>`, written only here — never inside the
 // read session, so this never races the screen's own saves:
@@ -18,6 +24,7 @@ import { photoSrc } from '../pages/incoming/photo/textReader.js';
 //                     line) and whenever the screen asks. One out-of-reach answer waits
 //                     RETRY_AFTER_MS before the next try, so nothing loops.
 //   state 'done'      an SIV page with its second reading, or a load manifest page kept
+//                     and its reading asked for (whatever the second reader answered)
 //   state 'off'       the second reader is off on this server, or the server is older
 //                     and has no such route: the page stands on the tablet's reading
 //   state 'stopped'   the monthly limit is reached, the reader refused the key, its
@@ -125,6 +132,24 @@ const offlineError = (err) => !err?.status; // nothing answered: a network error
 const pagesToSend = (session) => (session.pages || [])
   .filter((p) => p.state === 'read' && (p.kind === 'siv' || p.kind === 'manifest'));
 
+/**
+ * The device's own reading of a load manifest page, as it goes to the server with the
+ * request for the second one: what the papers check uses, nothing else.
+ */
+export function manifestDeviceReading(placed) {
+  if (!placed) return null;
+  return {
+    kind: 'manifest',
+    shipment_no: placed.shipment_no ?? null,
+    page: placed.page?.n && placed.page?.of ? { n: placed.page.n, of: placed.page.of } : null,
+    products: (placed.products || []).map((p) => ({ article_no: p.article_no ?? null, cases: p.cases ?? null })),
+  };
+}
+
+// The manifest pages of a session that count: one per page of each set-aside manifest,
+// never a page photographed twice (truckloadRead.js leaves the repeat out of setAside).
+const keptManifestPages = (session) => new Set((session.setAside || []).flatMap((m) => m.pageIds || []));
+
 async function stillThere(sessionId, pageId) {
   const sessions = await io.sessions();
   return sessions.some((s) => s.id === sessionId && !s._done && (s.pages || []).some((p) => p.id === pageId));
@@ -161,7 +186,9 @@ async function sendPage(session, page, record) {
       return { ...r, state: 'waiting', why: 'unreachable', next_at: Date.now() + RETRY_AFTER_MS };
     }
   }
-  if (page.kind !== 'siv') return { ...r, state: 'done', why: null };
+  // A load manifest page: its photo is kept, and its reading is asked for after the SIV
+  // pages' (askManifestReading), carrying the device's own.
+  if (page.kind !== 'siv') return { ...r, state: 'waiting', why: null, next_at: null, device_reading: manifestDeviceReading(page.placed) };
   try {
     const out = await io.request(`/incoming/photos/${r.photo_id}/reading`, {
       method: 'POST', body: JSON.stringify({}), timeoutMs: READING_TIMEOUT_MS,
@@ -200,17 +227,72 @@ export function runSecondReadings() {
   return running;
 }
 
+/**
+ * A load manifest page's reading (migration 063): the device's own reading goes with the
+ * request and is kept on the server whatever the second reader answers, so the page is
+ * done on any answer but "out of reach". It never waits on a person and never holds an
+ * SIV: nothing on the review screen reads this record.
+ */
+async function askManifestReading(record) {
+  try {
+    const out = await io.request(`/incoming/photos/${record.photo_id}/reading`, {
+      method: 'POST', body: JSON.stringify({ device_reading: record.device_reading || null }), timeoutMs: READING_TIMEOUT_MS,
+    });
+    if (!out?.reading && out?.no_reading === 'unreachable') {
+      return { ...record, state: 'waiting', why: 'unreachable', next_at: Date.now() + RETRY_AFTER_MS };
+    }
+    return { ...record, state: 'done', why: out?.reading ? null : (out?.no_reading || 'unusable'), next_at: null };
+  } catch (err) {
+    if (offlineError(err)) return { offline: true };
+    // An older server reads no manifest page: the photo is kept, as it was there before.
+    if (err.status === 400) return { ...record, state: 'done', why: 'off', next_at: null };
+    if (err.status === 404) return { ...record, photo_id: null, state: 'waiting', why: null, next_at: null }; // the photo went: send it again
+    return { ...record, state: 'waiting', why: 'unreachable', next_at: Date.now() + RETRY_AFTER_MS };
+  }
+}
+
+const due = (held) => !(held?.next_at && held.next_at > Date.now());
+const newRecord = (session, page) => ({ page_id: page.id, session_id: session.id, page_kind: page.kind, state: 'waiting', photo_id: null });
+
+/**
+ * A set entered whole: its pages' records go, except a kept load manifest page whose
+ * photo is on the server and whose reading is not asked for yet. That one stays, on its
+ * own, until its reading is asked for (onePass, last) — the set going does not take the
+ * device's reading of the manifest with it.
+ * @param {object} session  the entered set (photoSession.js), with its keptPages
+ */
+export async function settleSecondReadings(session) {
+  const all = await loadSecondReadings();
+  const kept = new Set(session?.keptPages || []);
+  const forget = [];
+  for (const pg of session?.pages || []) {
+    const r = all.get(pg.id);
+    if (r && r.page_kind === 'manifest' && kept.has(pg.id) && r.photo_id && r.state === 'waiting') {
+      await save({ ...r, orphan: true });
+    } else {
+      forget.push(pg.id);
+    }
+  }
+  await forgetSecondReadings(forget);
+}
+
 async function onePass() {
   if (!io.online()) return;
   const sessions = (await io.sessions()).filter((s) => !s._done)
     .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
   const records = await loadSecondReadings();
+  const keep = async (record) => { const next = await save(record); records.set(record.page_id, next); };
   for (const session of sessions) {
-    for (const page of pagesToSend(session)) {
+    const pages = pagesToSend(session);
+    // A load manifest page's photo first: Confirm links it to its truckload only once it
+    // is kept, and keeping it is quick. Its reading comes after the SIV pages'.
+    const order = [...pages.filter((p) => p.kind === 'manifest'), ...pages.filter((p) => p.kind === 'siv')];
+    for (const page of order) {
       const held = records.get(page.id);
       if (held && held.state !== 'waiting') continue;
-      if (held?.next_at && held.next_at > Date.now()) continue;
-      const record = held || { page_id: page.id, session_id: session.id, page_kind: page.kind, state: 'waiting', photo_id: null };
+      if (page.kind === 'manifest' && held?.photo_id) continue;
+      if (!due(held)) continue;
+      const record = held || newRecord(session, page);
       const out = await sendPage(session, page, record);
       if (out.offline) {
         // Nothing answered: the line is down. Keep what was done (a photo already kept)
@@ -224,7 +306,31 @@ async function onePass() {
         if (out.photo_id) io.request(`/incoming/photos/${out.photo_id}`, { method: 'DELETE' }).catch(() => {});
         continue;
       }
-      await save(out);
+      await keep(out);
     }
+    // The manifest pages' readings, last: never one photographed twice.
+    const kept = keptManifestPages(session);
+    for (const page of pages.filter((p) => p.kind === 'manifest' && kept.has(p.id))) {
+      const held = records.get(page.id);
+      if (!held || held.state !== 'waiting' || !held.photo_id || !due(held)) continue;
+      const out = await askManifestReading(held);
+      if (out.offline) return;
+      if (!(await stillThere(session.id, page.id))) {
+        // Entered meanwhile (settleSecondReadings kept the record): it is done now.
+        // Thrown away meanwhile (the record went): its photo goes too.
+        if (await nativeStore.getJson(key(page.id))) await forgetSecondReadings([page.id]);
+        else io.request(`/incoming/photos/${held.photo_id}`, { method: 'DELETE' }).catch(() => {});
+        continue;
+      }
+      await keep(out);
+    }
+  }
+  // A manifest page of a set already entered, its reading still to ask for.
+  for (const r of (await loadSecondReadings()).values()) {
+    if (!r.orphan || r.page_kind !== 'manifest' || r.state !== 'waiting' || !r.photo_id || !due(r)) continue;
+    const out = await askManifestReading(r);
+    if (out.offline) return;
+    if (out.state === 'waiting' && out.photo_id) await save(out);
+    else await forgetSecondReadings([r.page_id]);
   }
 }

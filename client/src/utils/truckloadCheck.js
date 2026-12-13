@@ -1,8 +1,9 @@
 // Are all of this truckload's papers in? — the load manifest against its SIVs.
 //
-// Server mirror: server/src/lib/truckloadCheck.js. KEEP THE TWO IN STEP — the screen
-// shows the check and the server records the gaps a person accepted when confirming,
-// so they must say the same thing. server/test/truckloads.test.js runs both.
+// Server mirror: server/src/lib/truckloadCheck.js. KEEP THE TWO IN STEP — the server
+// works a truckload's one line out from its kept manifest readings (manifestLine), and
+// the device works it again with the SIVs still waiting to sync on it, so they must say
+// the same thing. server/test/truckloads.test.js and manifest-check.test.js run both.
 //
 // The manifest is what was loaded; the SIVs are what is billed. For each article on
 // the manifest its cases are compared with the cases summed over the truckload's live
@@ -93,6 +94,31 @@ export function computeTruckloadCheck({ manifest = null, sivs = [] } = {}) {
   const allAgree = hasManifest && hasSivs && rows.every((r) => r.state === 'agree') && extra.length === 0
     && loadNoDiffers.length === 0;
   return { hasManifest, hasSivs, rows, extra, unnumberedLines, loadNoDiffers, allAgree };
+}
+
+const readCases = (v) => v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v));
+
+/**
+ * The truckload's one line since the papers check came back silent (migration 063):
+ * the manifest lines that were read (two manifests on one truck already added together,
+ * an unread line left out) against its live SIVs, by the same comparison as above.
+ *
+ * Null when no manifest line was read — then the truckload shows no line at all. A line
+ * left unread says nothing, and an article on an SIV that no read manifest line names
+ * is not counted: a manifest read in part cannot say it was not on the truck.
+ *
+ * @param {object} input
+ * @param {Array<{article_no, cases}>} input.lines  the read manifest lines
+ * @param {Array} input.sivs                        live SIVs, as computeTruckloadCheck takes them
+ * @returns {null | { all_in:boolean, short:Array<{article_no, cases}>, over:Array<{article_no, cases}> }}
+ */
+export function manifestLine({ lines = [], sivs = [] } = {}) {
+  const read = (lines || []).filter((l) => key(l?.article_no) && readCases(l.cases));
+  if (!read.length) return null;
+  const { rows } = computeTruckloadCheck({ manifest: { lines: read }, sivs });
+  const short = rows.filter((r) => r.state === 'short').map((r) => ({ article_no: r.article_no, cases: -r.difference }));
+  const over = rows.filter((r) => r.state === 'over').map((r) => ({ article_no: r.article_no, cases: r.difference }));
+  return { all_in: short.length === 0 && over.length === 0, short, over };
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;

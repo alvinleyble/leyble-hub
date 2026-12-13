@@ -4,9 +4,13 @@
 //   POST   /                 the photo's bytes as the body (Content-Type image/…),
 //                            ?kind=siv|manifest&page_n=&page_of= → { id }. Kept once
 //                            however often it is sent; over 10 MB is refused (413).
-//   POST   /:id/reading      the second reading of a kept SIV page → { photo_id, reading }
-//                            or { photo_id, reading: null, no_reading, error }. A photo
-//                            already read is answered from what was kept, at no cost.
+//   POST   /:id/reading      the second reading of a kept SIV or load manifest page →
+//                            { photo_id, reading } or { photo_id, reading: null,
+//                            no_reading, error }. A photo already read is answered from
+//                            what was kept, at no cost. A manifest page may carry
+//                            { device_reading }, the device's own reading, kept with
+//                            the photo for the papers check (migration 063). Both kinds
+//                            count against the same monthly limit.
 //   GET    /?delivery_id=    the photos kept with one SIV: ids and page numbers only
 //   GET    /:id              one photo's bytes
 //   DELETE /:id              throw away a photo that belongs to no SIV (a set thrown
@@ -22,6 +26,7 @@ const photos = require('../lib/paperPhotos');
 const store = require('../lib/paperPhotoStore');
 const secondReader = require('../lib/secondReader');
 const spending = require('../lib/secondReader/spending');
+const manifestCheck = require('../lib/manifestCheck');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -75,7 +80,17 @@ router.post('/:id/reading', async (req, res) => {
   try {
     const { rows: [photo] } = await db.query('SELECT id, kind, mime_type FROM paper_photos WHERE id = $1', [id]);
     if (!photo) return res.status(404).json({ error: 'Photo not found' });
-    if (photo.kind !== 'siv') return res.status(400).json({ error: 'Only an SIV page is read.' });
+    if (!photos.KINDS.has(photo.kind)) return res.status(400).json({ error: 'Only an SIV or a load manifest page is read.' });
+
+    // A load manifest page carries the device's own reading of it (migration 063): kept
+    // first, whatever the second reader then answers, so the papers check has it even
+    // when the second reader is off or at its limit.
+    if (photo.kind === 'manifest') {
+      const deviceReading = manifestCheck.deviceReadingToKeep(req.body?.device_reading);
+      if (deviceReading) {
+        await db.query('UPDATE paper_photos SET device_reading = $2 WHERE id = $1', [id, JSON.stringify(deviceReading)]);
+      }
+    }
 
     const adapter = secondReader.currentAdapter();
     if (!adapter) return noReading('off');
@@ -89,7 +104,7 @@ router.post('/:id/reading', async (req, res) => {
 
     const bytes = await store.getBytes(db, id);
     if (!bytes) return res.status(404).json({ error: 'Photo not found' });
-    const out = await secondReader.readSivPage({ bytes, mimeType: photo.mime_type }, { adapter });
+    const out = await secondReader.readPage(photo.kind, { bytes, mimeType: photo.mime_type }, { adapter });
     const cost = spending.costUsd(out.usage, spending.pricesFor(adapter));
     await spending.recordCall(db, {
       photoId: id, reader: adapter.name || 'reader', model: out.model, outcome: out.ok ? 'read' : out.kind,

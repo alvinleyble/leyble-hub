@@ -22,7 +22,7 @@ import {
 } from './photoSession.js';
 import { chooseValue } from './reviewMarks.js';
 import {
-  discardServerPhotos, forgetSecondReadings, loadSeconds, retrySecondReadings, runSecondReadings, subscribeSecondReadings,
+  discardServerPhotos, loadSeconds, retrySecondReadings, runSecondReadings, settleSecondReadings, subscribeSecondReadings,
 } from '../../../offline/secondReadings.js';
 import { isSmallPhoto, pickPhotos, photoSrc, readerAvailable, removePhoto, screenTurn, takePhoto } from './textReader.js';
 import { SivReviewCard } from './ReviewPaperCard.jsx';
@@ -337,7 +337,10 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       const droppedIds = dropped.map((pg) => pg.id);
       await discardServerPhotos(droppedIds, out.session.pages.map((pg) => pg.id).filter((id) => !droppedIds.includes(id)))
         .catch(() => {});
-      await forgetSecondReadings(out.session.pages.map((pg) => pg.id)).catch(() => {});
+      // A load manifest page whose reading is not asked for yet keeps its record, on its
+      // own, until it is: the line on its truckload rests on it.
+      await settleSecondReadings(out.session).catch(() => {});
+      runSecondReadings().catch(() => {});
       await settleSync();
       // Every SIV of the set, whichever Confirm entered it.
       setResult({ ...out, ...enteredWhere(out.session), done, waiting: (await papersWaiting()) > 0 });
