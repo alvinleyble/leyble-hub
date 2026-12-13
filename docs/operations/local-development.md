@@ -89,6 +89,8 @@ Leyble Hub operates under a strict 3-tier architecture:
 | `SEED_ADMIN_PASSWORD` | Yes | Admin password created by `node db/seed.js` |
 | `SEED_ADMIN_NAME` | No | Admin display name, default `Admin` |
 | `ACCOUNT_PASSWORD` | No | Password written to Alvin/Josie/Luis accounts by `node db/setup-accounts.js`, default `leyble123` |
+| `AR_LOGIN_SECRET` | No | 32+ characters; turns on the AR daily reading and seals its saved login. Unset, the daily reading is off ([ADR 0021](../adr/0021-ar-daily-reading-on-the-server.md)) |
+| `AR_TEST_ORIGINS` | No | Points the AR daily reading at the made-up site for tests; refused when `NODE_ENV=production` (see [e2e/appium/README.md](../../e2e/appium/README.md#ar-daily-reading-made-up-site-server-side)) |
 
 ## Migrations
 
