@@ -342,6 +342,27 @@ test('the same, opened where it differs for another reason: the new document say
   r.unmount();
 });
 
+// A gross bill seen open on 3 Dec, gone by the 11 Dec reading, which shows one bill net
+// of empties, no credit ever: the new bill is what the AR asks, the gross one is not.
+test('a new bill in place of a bill that left the AR still open: the new one added in, the old one not', () => {
+  const inputs = {
+    sivs: [siv(1, { dn: '819000520', amount: 80000 })],
+    documents: [
+      { ...seenEarlier(doc('5900000520', { dn: '819000520', amt: '1000.00' })), open_amount: '1000.00' },
+      { ...doc('5900000521', { dn: '819000520', date: '2026-12-09', amt: '900.00' }), open_amount: '900.00' },
+    ],
+    readings: [EARLIER, ...READINGS],
+  };
+  const r = render(React.createElement(PartnerKonnectCheckList, { check: checkOf(inputs), onBack: () => {} }));
+  const bill = $$($(r.container, 'pk-check-differs'), 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000520');
+  assert.match(bill.textContent, /The AR asks ₱100\.00 more\./, 'the new bill alone, not both');
+  r.click($(bill, 'pk-check-bill-toggle'));
+  const lines = $(bill, 'pk-check-lines').textContent;
+  assert.match(lines, /5900000520[^₱]*left the AR still open, replaced by 5900000521, not added in/);
+  assert.match(lines, /5900000521[^₱]*took the place of lines that left the AR₱/, 'the new bill is added in');
+  r.unmount();
+});
+
 test('the same lines with the Offsetting Summary read whole are bills: judged, and no such words', () => {
   const r = render(React.createElement(PartnerKonnectCheckList, {
     check: checkOf({ ...MAYBE_REMAINDER_INPUTS, readings: READINGS }), onBack: () => {},

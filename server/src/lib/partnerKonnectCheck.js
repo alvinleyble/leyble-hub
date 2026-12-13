@@ -15,19 +15,30 @@
 // A remainder line   a document an Offsetting Summary record's ARA Remarks names: the
 //                    new document an offset left the rest of a bill under. It is not a
 //                    new bill, so it is never added in; the original bill stands.
+// What left as a line came
+//                    for a line with a positive Invoice Amount that is not a remainder
+//                    line: the lines under the same Delivery No. that left the statement
+//                    in the reading that first showed it (last seen in the reading that
+//                    counts just before that one; remainder lines aside).
 // A stand-in line    a new document the AR put in place of lines that left the
-//                    statement, with no record to say so: a bill and its credit replaced
-//                    by one document for what was left to pay. It is one when it has a
-//                    positive Invoice Amount, is not a remainder line, and the lines
-//                    under the same Delivery No. that left the statement in the reading
-//                    that first showed it (last seen in the reading that counts just
-//                    before that one; remainder lines aside) add up to its amount, to
-//                    the centavo. It asks nothing those lines did not, so it is never
-//                    added in; they stand, as the original bill stands beside a
-//                    remainder line. A second bill of any other amount, or one that
+//                    statement, with no record to say so. `stands_in` names the lines
+//                    it took the place of. It is one of two kinds:
+//                    - for their net: what left as it came adds up to its amount, to the
+//                      centavo (a bill and its credit replaced by one document for what
+//                      was left to pay). It asks nothing those lines did not, so it is
+//                      never added in; they stand, as the original bill stands beside a
+//                      remainder line.
+//                    - for still-open lines: some of what left as it came was still open
+//                      when last seen (an Open Amount kept and not 0.00), whatever the
+//                      amounts (a gross bill replaced by one net of empties, no credit
+//                      ever shown). A paid line leaves the statement with 0.00 open, so
+//                      a line that left still open was taken back, not paid. The new
+//                      line is what the AR asks now: it is added in, and the open lines
+//                      it replaced are not (`replaced_by`), nor whatever a stand-in among
+//                      them stood for. Paid lines that left with them stand.
+//                    A second bill of any other amount after paid lines left, or one that
 //                    came after a reading still showing nothing had left, is added in.
-// A bill line        a line with a positive Invoice Amount that is not a remainder line
-//                    or a stand-in line.
+// A bill line        a line with a positive Invoice Amount that is added in.
 // An offset-unknown line
 //                    a bill line no kept record names, where no reading that saw it
 //                    read the Offsetting Summary whole (outcome `all`). The readings
@@ -46,7 +57,11 @@
 //
 // ── Outcomes for an SIV ────────────────────────────────────────────────────────
 // PartnerKonnect's total is the sum of the SIV's lines that are added in: every line but
-// remainder and stand-in lines, credits included.
+// remainder lines, stand-in lines for a net, and lines a stand-in replaced while still
+// open, credits included.
+// An SIV whose app amount is below zero (empties worth more than the goods) has no bill
+// line: the AR shows it as credits only. When every line added in is a credit, their sum
+// is PartnerKonnect's total, and no due date is compared (a credit's is not a bill's).
 // matches       PartnerKonnect's total equals the app's to the centavo, and its due
 //               date the app's (by calendar day) where the app has one.
 // differs       one or both differ.
@@ -54,7 +69,9 @@
 //               shows), or PartnerKonnect's lines give no honest total, and `why` says
 //               which way:
 //                 only_remainder             only what an offset left of the bill was seen
-//                 no_own_line                no bill line (only a credit under it)
+//                 no_own_line                no bill line (only a credit under it), and
+//                                            the app's amount is zero or more or missing:
+//                                            a late credit whose bill was never seen
 //                 extra_line_maybe_remainder more than one bill line, one of them
 //                                            offset-unknown: one may be what an offset left
 //                 maybe_only_remainder       one bill line, offset-unknown, and its
@@ -174,8 +191,11 @@ function lineFrom(doc, remainders) {
     reference_no: doc.reference_no || null,
     assignment_no: doc.assignment_no || null,
     amount: cents(doc.invoice_amount),
+    open_amount: cents(doc.open_amount), // as last seen; null when the reading kept none
     remainder: remainders.has(key),
     stands_in: null, // the Document Nos a stand-in line took the place of (markStandIns)
+    replaced_by: null, // the stand-in, added in, that a still-open line was replaced by
+    added_in: !remainders.has(key), // in PartnerKonnect's total (markStandIns may change it)
     first_seen_at: timeOf(doc.first_seen_at),
     last_seen_reading_id: doc.last_seen_reading_id ?? null,
     last_seen_at: timeOf(doc.last_seen_at),
@@ -185,8 +205,8 @@ function lineFrom(doc, remainders) {
 const byDocDate = (a, b) => String(a.doc_date || '9999').localeCompare(String(b.doc_date || '9999'))
   || String(a.document_no).localeCompare(String(b.document_no));
 
-/** A line that is added in: neither a remainder line nor a stand-in line. */
-const isCounted = (l) => !l.remainder && !l.stands_in;
+/** A line that is added in (see Outcomes). */
+const isCounted = (l) => l.added_in;
 
 /** The lines with a positive Invoice Amount that are added in, earliest first. */
 function billLines(lines) {
@@ -195,17 +215,52 @@ function billLines(lines) {
 
 const sum = (lines) => lines.reduce((s, l) => s + (l.amount || 0), 0);
 
+const byFirstSeen = (a, b) => String(a.first_seen_at || '').localeCompare(String(b.first_seen_at || ''))
+  || String(a.document_no).localeCompare(String(b.document_no));
+
+/** A line still asking something when it was last seen. An open amount not kept is not known to be open. */
+const leftOpen = (l) => l.open_amount !== null && l.open_amount !== 0;
+
 // Marks each stand-in line under one Delivery No. (see Words): `stands_in` lists the
-// Document Nos of the lines it took the place of. `counting` is the readings that count,
-// oldest first.
+// Document Nos of the lines it took the place of. A stand-in for their net is not added
+// in, and they stand; a stand-in for still-open lines of another amount is added in, and
+// they carry `replaced_by` and are not. `counting` is the readings that count, oldest first.
 function markStandIns(lines, counting) {
-  for (const line of lines) {
-    if (line.remainder || line.amount === null || !(line.amount > 0) || !line.first_seen_at) continue;
+  // The lines that left the statement in the reading that first showed `line`, or null
+  // when `line` cannot stand in for anything.
+  const leftAsItCame = (line) => {
+    if (line.remainder || line.amount === null || !(line.amount > 0) || !line.first_seen_at) return null;
     const before = counting.filter((r) => r.at < line.first_seen_at).pop();
-    if (!before) continue;
-    const left = lines.filter((l) => l !== line && !l.remainder && l.amount !== null
-      && l.last_seen_reading_id === before.id);
-    if (left.length && sum(left) === line.amount) line.stands_in = left.sort(byDocDate).map((l) => l.document_no);
+    if (!before) return null;
+    return lines.filter((l) => l !== line && !l.remainder && l.amount !== null
+      && l.last_seen_reading_id === before.id).sort(byDocDate);
+  };
+  const byNo = new Map(lines.map((l) => [l.document_no, l]));
+  // Out of the total, for `by`: and so is whatever a net stand-in carried in its place.
+  const replace = (l, by) => {
+    if (l.replaced_by) return;
+    l.replaced_by = by.document_no;
+    l.added_in = false;
+    if (l.stands_in && l !== by) for (const no of l.stands_in) if (byNo.has(no)) replace(byNo.get(no), by);
+  };
+
+  // A stand-in for the net of what left: never added in.
+  const stoodFor = new Set();
+  for (const line of lines) {
+    const left = leftAsItCame(line);
+    if (left?.length && sum(left) === line.amount) {
+      line.stands_in = left.map((l) => l.document_no);
+      line.added_in = false;
+      for (const no of line.stands_in) stoodFor.add(no);
+    }
+  }
+  // A stand-in for lines that left still open, whatever the amounts: it is what the AR asks now.
+  for (const line of lines.slice().sort(byFirstSeen)) {
+    if (line.stands_in) continue;
+    const left = (leftAsItCame(line) || []).filter((l) => leftOpen(l) && !l.replaced_by && !stoodFor.has(l.document_no));
+    if (!left.length) continue;
+    line.stands_in = left.map((l) => l.document_no);
+    for (const l of left) replace(l, line);
   }
 }
 
@@ -318,7 +373,10 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
       const counted = lines.filter(isCounted);
       if (!counted.length) return { ...base, outcome: 'cant_compare', why: 'only_remainder', reading_at: readingAt };
       const bills = billLines(lines);
-      if (!bills.length) return { ...base, outcome: 'cant_compare', why: 'no_own_line', reading_at: readingAt };
+      // No bill line: only a net-negative SIV is compared, by its credits (see Outcomes).
+      const netNegative = shouldAsk !== null && shouldAsk < 0
+        && counted.every((l) => l.amount !== null && l.amount < 0);
+      if (!bills.length && !netNegative) return { ...base, outcome: 'cant_compare', why: 'no_own_line', reading_at: readingAt };
       const pkTotal = sum(counted);
       if (bills.some(offsetUnknown)) {
         if (bills.length > 1) {
@@ -328,7 +386,7 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
           return { ...base, outcome: 'cant_compare', why: 'maybe_only_remainder', reading_at: readingAt };
         }
       }
-      const pkDue = bills[0].due_date;
+      const pkDue = bills.length ? bills[0].due_date : null; // a credit's Due Date is not a bill's
       const out = { ...base, pk_total: pkTotal, pk_due_date: pkDue, reading_at: readingAt };
       if (shouldAsk === null) return { ...out, outcome: 'cant_compare' };
       const gap = pkTotal - shouldAsk;
