@@ -376,7 +376,8 @@ const TRUCKLOADS = [
 
 test('the sheet\'s find box: a Delivery No with or without the AR\'s leading zero, part of it, or a Load No', () => {
   const lines = sheetLines(ROWS, TRUCKLOADS);
-  const found = (query) => filterLines(lines, { query }).map((l) => l.row?.id ?? l.key);
+  // "Show voided" on, so the voided truckload's line is there to be found.
+  const found = (query) => filterLines(lines, { query, voided: true }).map((l) => l.row?.id ?? l.key);
   assert.deepEqual(found('0801000111'), [1], 'the leading zero the AR shows');
   assert.deepEqual(found('801000111'), [1]);
   assert.deepEqual(found('000222'), [2], 'part of it');
@@ -384,7 +385,10 @@ test('the sheet\'s find box: a Delivery No with or without the AR\'s leading zer
   assert.deepEqual(found('9100'), ['voided-40'], 'a voided truckload by its number');
   assert.equal(found('').length, 3);
   assert.deepEqual(filterLines(lines, { fromDate: '2026-12-03' }).map((l) => l.row?.id), [1], 'the From filter, on Doc. Date');
-  assert.deepEqual(filterLines(lines, { toDate: '2026-12-02' }).map((l) => l.key), ['voided-40', 'siv-2'], 'the To filter');
+  assert.deepEqual(filterLines(lines, { toDate: '2026-12-02', voided: true }).map((l) => l.key), ['voided-40', 'siv-2'], 'the To filter');
+  // Without "Show voided", the voided truckload's line is left out, even when searched for.
+  assert.deepEqual(filterLines(lines).map((l) => l.key), ['siv-2', 'siv-1']);
+  assert.deepEqual(filterLines(lines, { query: '9100' }), []);
 });
 
 test('the first screen is the sheet: every SIV and a waiting one, oldest first, the old marks small on the line', async () => {
@@ -408,6 +412,13 @@ test('the first screen is the sheet: every SIV and a waiting one, oldest first, 
   assert.ok($(r.container, 'truckload-photo') && $(r.container, 'siv-type') && $(r.container, 'incoming-articles'));
 
   const rows = () => $$(r.container, 'siv-list-row').filter((x) => x.tagName === 'TR');
+  assert.deepEqual(rows().map((x) => x.dataset.deliveryNo), ['801000222', '801000111', '801000333'],
+    'the voided truckload is left out by default');
+  const showVoided = $(r.container, 'siv-list-voided-filter');
+  assert.equal(showVoided.checked, false);
+  assert.equal(showVoided.closest('label').textContent, 'Show voided (1)');
+  await act(async () => { showVoided.click(); });
+  await settle();
   assert.equal(rows().length, 4);
   assert.equal(rows()[0].dataset.deliveryNo, undefined, 'the voided truckload first: the oldest');
   assert.equal($(rows()[0], 'siv-list-voided').textContent, 'Voided');
@@ -449,8 +460,11 @@ test('without a connection the sheet reads the copy held last, and says so', asy
   r = render(React.createElement(ToastProvider, null, React.createElement(IncomingPage)));
   await settle(60);
   assert.match(r.container.textContent, /Viewing offline data/);
-  assert.deepEqual($$(r.container, 'siv-list-row').filter((x) => x.tagName === 'TR').map((x) => x.dataset.deliveryNo),
-    [undefined, '801000222', '801000111']);
+  const shown = () => $$(r.container, 'siv-list-row').filter((x) => x.tagName === 'TR').map((x) => x.dataset.deliveryNo);
+  assert.deepEqual(shown(), ['801000222', '801000111']);
+  await act(async () => { $(r.container, 'siv-list-voided-filter').click(); });
+  await settle();
+  assert.deepEqual(shown(), [undefined, '801000222', '801000111'], 'the voided one too, from the copy held');
   r.unmount();
 });
 

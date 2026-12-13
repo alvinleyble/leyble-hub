@@ -279,6 +279,45 @@ export async function rememberTruckloadDetail(detail) {
   }
 }
 
+/**
+ * A voided truckload or a voided SIV can be deleted for good (migration 065), on any
+ * device. The list and the list by SIV are held whole and replaced at every live read,
+ * so a deleted one leaves them by itself; the truckloads this device holds opened are
+ * held one by one and would keep it. Given the whole truckload list just read live,
+ * drop the held truckloads it no longer has, and from the rest the voided SIVs it no
+ * longer names (`voided_siv_ids`; a row from an older server carries none and is left
+ * as it is). Never throws.
+ * @param {object[]} liveRows GET /incoming/truckloads, unfiltered
+ */
+export async function forgetDeletedTruckloads(liveRows) {
+  if (!Array.isArray(liveRows)) return;
+  try {
+    const held = await readBackOfficeCache(TRUCKLOAD_DETAILS_CACHE);
+    const details = held?.value;
+    if (!Array.isArray(details) || !details.length) return;
+    const rows = new Map(liveRows.map((r) => [String(r.id), r]));
+    let changed = false;
+    const kept = [];
+    for (const d of details) {
+      const row = rows.get(String(d.id));
+      if (!row) { changed = true; continue; }
+      if (Array.isArray(row.voided_siv_ids) && Array.isArray(d.voided_sivs)) {
+        const still = new Set(row.voided_siv_ids.map(String));
+        const voided = d.voided_sivs.filter((v) => still.has(String(v.id)));
+        if (voided.length !== d.voided_sivs.length) {
+          changed = true;
+          kept.push({ ...d, voided_sivs: voided });
+          continue;
+        }
+      }
+      kept.push(d);
+    }
+    if (changed) await writeBackOfficeCache(TRUCKLOAD_DETAILS_CACHE, kept);
+  } catch {
+    // Convenience only: the next live read tries again.
+  }
+}
+
 /** @returns {Promise<{value:object, cachedAt:string}|null>} */
 export async function heldTruckloadDetail(id) {
   try {
