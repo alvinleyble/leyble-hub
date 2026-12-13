@@ -660,6 +660,232 @@ describe('a new document the AR put in place of lines that left the statement, n
   });
 });
 
+// ── Readings 1 to 3, for the two rules below ──────────────────────────────────
+
+// Three readings with lines and the Offsetting Summary read whole (none of its records
+// names anything here): 3, 5 and 10 Dec, ids in the same order.
+const ONE_TO_THREE = [
+  { id: 1, read_at: '2026-12-03T06:00:00.000Z', outcome: 'read', document_count: 4, offsetting_outcome: 'all' },
+  { id: 2, read_at: '2026-12-05T06:00:00.000Z', outcome: 'read', document_count: 4, offsetting_outcome: 'all' },
+  { id: 3, read_at: '2026-12-10T06:41:00.000Z', outcome: 'read', document_count: 6, offsetting_outcome: 'all' },
+];
+/** Like doc(), seen in readings `first` to `seen` of ONE_TO_THREE, with the Open Amount it last showed. */
+const seenIn = (o) => {
+  const at = (id) => ONE_TO_THREE.find((r) => r.id === id).read_at;
+  return {
+    ...doc({ ...o, first: 2, seen: 2 }),
+    open_amount: o.open ?? null,
+    first_seen_at: at(o.first ?? o.seen),
+    last_seen_reading_id: o.seen,
+    last_seen_at: at(o.seen),
+  };
+};
+const runOneToThree = (o) => run({ readings: ONE_TO_THREE, ...o });
+
+// ── An SIV below zero: only credits on the AR ─────────────────────────────────
+
+describe('an SIV worked out below zero, the AR showing only a credit for it', () => {
+  const credit = (o = {}) => seenIn({ no: '1400000901', dn: '819000901', ref: '', amt: '-50.00', open: '-50.00', first: 1, seen: 3, ...o });
+
+  it('one credit equal to the app\'s amount: "Matches", not "no line of its own"', () => {
+    const out = runOneToThree({ sivs: [siv({ dn: '819000901', amount: -5000, printed: 30000, empties: 35000 })], documents: [credit()] });
+    const r = only(out);
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.why, undefined);
+    assert.equal(r.pk_total, -5000);
+    assert.equal(r.gap, 0);
+    assert.equal(r.pk_due_date, null, 'a credit\'s due date is not a bill\'s');
+    assert.equal(r.due_compared, false);
+    assert.equal(out.counts.matches, 1);
+    assert.equal(out.counts.checked, 1);
+    assert.deepEqual(out.pesos, { pk_asks: -5000, should_ask: -5000, gap: 0 });
+  });
+
+  it('two credits are summed', () => {
+    const r = only(runOneToThree({
+      sivs: [siv({ dn: '819000901', amount: -5000 })],
+      documents: [credit({ amt: '-30.00' }), credit({ no: '1400000902', amt: '-20.00', first: 3 })],
+    }));
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, -5000);
+  });
+
+  it('a credit of another amount: "Differs" by the gap', () => {
+    const r = only(runOneToThree({ sivs: [siv({ dn: '819000901', amount: -6000 })], documents: [credit()] }));
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.gap, 1000, 'the AR credits ₱10.00 less');
+    assert.equal(r.amount_differs, true);
+    assert.equal(r.due_differs, false);
+  });
+
+  it('the same credit with an app amount of zero or more stays "no line of its own": a late credit, its bill never seen', () => {
+    for (const amount of [20000, 0]) {
+      const r = only(runOneToThree({ sivs: [siv({ dn: '819000901', amount })], documents: [credit()] }));
+      assert.equal(r.outcome, 'cant_compare', `app amount ${amount}`);
+      assert.equal(r.why, 'no_own_line');
+      assert.equal(r.pk_total, undefined);
+    }
+  });
+
+  it('with the app\'s amount missing a figure, a credit alone stays "no line of its own"', () => {
+    const r = only(runOneToThree({ sivs: [siv({ dn: '819000901', amount: null, missing: ['payment_terms'] })], documents: [credit()] }));
+    assert.equal(r.outcome, 'cant_compare');
+    assert.equal(r.why, 'no_own_line');
+  });
+});
+
+// ── Lines that left still open, and the new line in their place ───────────────
+
+describe('a new line in place of lines that left the statement still open, whatever the amounts', () => {
+  const sivOf = (amount) => [siv({ dn: '819000911', amount })];
+
+  it('(a) a bill and its credit, open, then their net alone: "Matches" as before, the net stand-in not added in', () => {
+    const r = only(runOneToThree({
+      sivs: sivOf(99000),
+      documents: [
+        seenIn({ no: '5900000911', dn: '819000911', amt: '1000.00', open: '1000.00', first: 1, seen: 2 }),
+        seenIn({ no: '1400000911', dn: '819000911', ref: '', date: '2026-12-02', amt: '-10.00', open: '-10.00', first: 1, seen: 2 }),
+        seenIn({ no: '0190000911', dn: '819000911', date: '2026-12-09', due: '2026-12-16', amt: '990.00', open: '990.00', first: 3, seen: 3 }),
+      ],
+    }));
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 99000);
+    assert.equal(r.pk_due_date, '2026-12-08', 'the original bill\'s due date, as before');
+    const stand = r.lines.find((l) => l.document_no === '0190000911');
+    assert.deepEqual(stand.stands_in, ['5900000911', '1400000911']);
+    assert.equal(stand.added_in, false);
+    assert.ok(r.lines.every((l) => l.replaced_by === null));
+  });
+
+  it('(b) a gross bill, open, then one bill net of empties alone, no credit ever: "Matches", the new bill asked', () => {
+    const out = runOneToThree({
+      sivs: sivOf(90000),
+      documents: [
+        seenIn({ no: '5900000912', dn: '819000911', due: '2026-12-07', amt: '1000.00', open: '1000.00', first: 1, seen: 2 }),
+        seenIn({ no: '5900000913', dn: '819000911', date: '2026-12-09', amt: '900.00', open: '900.00', first: 3, seen: 3 }),
+      ],
+    });
+    const r = only(out);
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 90000, 'not ₱1,900.00');
+    assert.equal(r.gap, 0);
+    assert.equal(r.pk_due_date, '2026-12-08', 'the new bill\'s due date: the gross one no longer stands');
+    const [gross, net] = ['5900000912', '5900000913'].map((no) => r.lines.find((l) => l.document_no === no));
+    assert.deepEqual(net.stands_in, ['5900000912'], 'it names the line it took the place of');
+    assert.equal(net.added_in, true);
+    assert.equal(net.replaced_by, null);
+    assert.equal(gross.replaced_by, '5900000913');
+    assert.equal(gross.added_in, false);
+    assert.equal(r.lines.length, 2, 'every line still shows');
+    assert.deepEqual(out.pesos, { pk_asks: 90000, should_ask: 90000, gap: 0 });
+  });
+
+  it('(b) with no SIV in the app, the Delivery No. not entered is offered at the new bill', () => {
+    const out = runOneToThree({
+      documents: [
+        seenIn({ no: '5900000912', dn: '819000911', amt: '1000.00', open: '1000.00', first: 1, seen: 2 }),
+        seenIn({ no: '5900000913', dn: '819000911', date: '2026-12-09', amt: '900.00', open: '900.00', first: 3, seen: 3 }),
+      ],
+    });
+    assert.equal(out.bills.not_entered.length, 1);
+    assert.equal(out.bills.not_entered[0].total, 90000);
+    assert.equal(out.bills.not_entered[0].doc_date, '2026-12-09');
+  });
+
+  it('a bill that left paid (0.00 open), then a later credit: summed as before', () => {
+    const r = only(runOneToThree({
+      sivs: sivOf(99000),
+      documents: [
+        seenIn({ no: '5900000914', dn: '819000911', amt: '1000.00', open: '0.00', first: 1, seen: 2 }),
+        seenIn({ no: '1400000914', dn: '819000911', ref: '', date: '2026-12-09', amt: '-10.00', open: '-10.00', first: 3, seen: 3 }),
+      ],
+    }));
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 99000);
+    assert.ok(r.lines.every((l) => l.stands_in === null && l.replaced_by === null));
+  });
+
+  it('a bill that left paid, then a second bill of another amount: both added in, as before', () => {
+    const r = only(runOneToThree({
+      sivs: sivOf(90000),
+      documents: [
+        seenIn({ no: '5900000915', dn: '819000911', amt: '1000.00', open: '0.00', first: 1, seen: 2 }),
+        seenIn({ no: '5900000916', dn: '819000911', date: '2026-12-09', amt: '900.00', open: '900.00', first: 3, seen: 3 }),
+      ],
+    }));
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.pk_total, 190000);
+  });
+
+  it('a line that left with no Open Amount kept is not known to be open: added in, as before', () => {
+    const r = only(runOneToThree({
+      sivs: sivOf(90000),
+      documents: [
+        seenIn({ no: '5900000917', dn: '819000911', amt: '1000.00', first: 1, seen: 2 }),
+        seenIn({ no: '5900000918', dn: '819000911', date: '2026-12-09', amt: '900.00', first: 3, seen: 3 }),
+      ],
+    }));
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.pk_total, 190000);
+  });
+
+  it('only the open lines are replaced: a paid line that left with them still stands', () => {
+    const r = only(runOneToThree({
+      sivs: sivOf(140000),
+      documents: [
+        seenIn({ no: '5900000919', dn: '819000911', amt: '1000.00', open: '1000.00', first: 1, seen: 2 }),
+        seenIn({ no: '5900000920', dn: '819000911', amt: '500.00', open: '0.00', first: 1, seen: 2 }),
+        seenIn({ no: '5900000921', dn: '819000911', date: '2026-12-09', amt: '900.00', open: '900.00', first: 3, seen: 3 }),
+      ],
+    }));
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 140000, '₱900.00 now asked, plus the paid ₱500.00');
+    assert.deepEqual(r.lines.find((l) => l.document_no === '5900000921').stands_in, ['5900000919']);
+  });
+
+  it('a second bill while the first is still on the statement is added in, open or not', () => {
+    const r = only(runOneToThree({
+      sivs: sivOf(90000),
+      documents: [
+        seenIn({ no: '5900000922', dn: '819000911', amt: '1000.00', open: '1000.00', first: 1, seen: 3 }),
+        seenIn({ no: '5900000923', dn: '819000911', date: '2026-12-09', amt: '900.00', open: '900.00', first: 3, seen: 3 }),
+      ],
+    }));
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.pk_total, 190000);
+  });
+
+  it('a net stand-in later replaced while open: neither it nor the lines it stood for are added in', () => {
+    const r = only(runOneToThree({
+      sivs: sivOf(95000),
+      documents: [
+        seenIn({ no: '5900000924', dn: '819000911', amt: '1000.00', open: '1000.00', first: 1, seen: 1 }),
+        seenIn({ no: '1400000924', dn: '819000911', ref: '', amt: '-10.00', open: '-10.00', first: 1, seen: 1 }),
+        seenIn({ no: '0190000924', dn: '819000911', date: '2026-12-04', amt: '990.00', open: '990.00', first: 2, seen: 2 }),
+        seenIn({ no: '5900000925', dn: '819000911', date: '2026-12-09', amt: '950.00', open: '950.00', first: 3, seen: 3 }),
+      ],
+    }));
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 95000);
+    for (const no of ['5900000924', '1400000924', '0190000924']) {
+      assert.equal(r.lines.find((l) => l.document_no === no).replaced_by, '5900000925', no);
+    }
+  });
+
+  it('a replaced line replaced in turn: only the latest is asked', () => {
+    const r = only(runOneToThree({
+      sivs: sivOf(80000),
+      documents: [
+        seenIn({ no: '5900000926', dn: '819000911', amt: '1000.00', open: '1000.00', first: 1, seen: 1 }),
+        seenIn({ no: '5900000927', dn: '819000911', date: '2026-12-04', amt: '900.00', open: '900.00', first: 2, seen: 2 }),
+        seenIn({ no: '5900000928', dn: '819000911', date: '2026-12-09', amt: '800.00', open: '800.00', first: 3, seen: 3 }),
+      ],
+    }));
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 80000);
+  });
+});
+
 // ── An SIV with no lines ──────────────────────────────────────────────────────
 
 describe('an SIV with no lines', () => {
