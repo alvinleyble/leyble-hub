@@ -60,7 +60,8 @@ function Working({ bill, onOpenSiv }) {
                 <span className="break-all">
                   {l.document_no} · {fmtDay(l.doc_date)}
                   {l.remainder ? ' · left after an offset, not added in' : ''}
-                  {l.stands_in ? ' · took the place of lines that left the AR, not added in' : ''}
+                  {l.stands_in ? ` · took the place of lines that left the AR${l.added_in === false ? ', not added in' : ''}` : ''}
+                  {l.replaced_by ? ` · left the AR still open, replaced by ${l.replaced_by}, not added in` : ''}
                 </span>
                 <span className="tabular-nums whitespace-nowrap">{money(l.amount)}</span>
               </li>
