@@ -18,7 +18,8 @@ import { OutcomePill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
 // The rows are GET /incoming/sivs (offline/sivList.js) with this device's waiting SIVs
 // merged in. Two kinds of line come from the truckload list instead, because that route
 // carries no row for them and they must stay reachable: a voided truckload (its voided
-// SIVs are inside it) and an entry from before SIVs (no Delivery No.).
+// SIVs are inside it; its line shows only with "Show voided") and an entry from before
+// SIVs (no Delivery No.).
 
 const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -73,16 +74,23 @@ export function isArchivedLine(line, now = new Date()) {
   return line.kind === 'siv' && isArchived(line.row?.archive_day, now);
 }
 
+/** True for the grey line of a voided truckload. */
+export const isVoidedLine = (line) => line.kind === 'voided';
+
 /**
  * The lines the find box and the filters leave: by Delivery No. typed with or without
  * its leading zero, or part of it, or by Load No.; and by Doc. Date. The archived SIVs
  * only with `archived` (and then nothing else, newest truck first); without it, every
- * line but theirs.
+ * line but theirs. A voided truckload's line only with `voided` ("Show voided"); it is
+ * never an archived line, so it shows beside the live ones.
  */
-export function filterLines(lines, { query = '', fromDate = '', toDate = '', archived = false, now = new Date() } = {}) {
+export function filterLines(lines, {
+  query = '', fromDate = '', toDate = '', archived = false, voided = false, now = new Date(),
+} = {}) {
   const key = paperNumberKey(String(query || '').replace(/\s+/g, ''));
   const out = lines.filter((l) => {
     if (isArchivedLine(l, now) !== Boolean(archived)) return false;
+    if (!voided && isVoidedLine(l)) return false;
     if (key && !l.numbers.some((n) => {
       const k = paperNumberKey(n);
       return k && (k === key || k.includes(key));

@@ -65,3 +65,36 @@ export function TruckloadDayDialog({ title, initial, confirmLabel, note, onClose
     </Dialog>
   );
 }
+
+/**
+ * The plain question before deleting a voided record for good (migration 065): it names
+ * the record, says what goes with it and that it cannot be undone. Nothing is deleted
+ * until "Delete for good" is tapped.
+ *
+ * @param {string}   name    "Load No 0051001" / "SIV 0123456789"
+ * @param {string[]} goes    what goes with it, in words ("its 2 voided SIVs", …)
+ */
+export function DeleteForGoodDialog({ name, goes = [], onClose, onDelete, deleting = false }) {
+  return (
+    <Dialog
+      title={`Delete ${name} for good?`} onClose={deleting ? () => {} : onClose} testId="delete-for-good-dialog"
+      footer={(
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={deleting}>Keep it</Button>
+          <Button variant="danger" onClick={onDelete} loading={deleting} data-testid="delete-for-good-confirm">
+            Delete for good
+          </Button>
+        </>
+      )}
+    >
+      <p className="text-base text-slate-900">
+        <span className="font-semibold">{name}</span>
+        {goes.length ? `, ${goes.join(', ')},` : ''} will be deleted for good.
+      </p>
+      <p className="mt-3 text-base font-semibold text-red-800">This cannot be undone.</p>
+      <p className="mt-3 text-base text-slate-700">
+        Stock does not change: voiding already took it back.
+      </p>
+    </Dialog>
+  );
+}

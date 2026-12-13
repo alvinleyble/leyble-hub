@@ -171,8 +171,10 @@ Allocated on the first successful online sign-in of that person on that device. 
 
 ### 11. `supplier_deliveries` (008, altered by 029, 036, 039, 040)
 Incoming stock events. `supplier_name`, `notes`, `received_at`, `created_by`. Soft-void columns
-`voided_at` / `voided_by` (029) — deliveries are **never hard-deleted** (their
-`inventory_audit_logs` rows are append-only); voiding reverses the restock and hides the row.
+`voided_at` / `voided_by` (029) — voiding reverses the restock and hides the row. Only a
+**voided** delivery can then be hard-deleted, on purpose, with its truckload or alone (065,
+`server/src/lib/deleteForGood.js`); its append-only `inventory_audit_logs` rows are kept, their
+`related_delivery_id` set to NULL.
 Carries the same device-identity columns as `orders`, with the same meanings and the same
 partial unique indexes: the `receipt_station` / `receipt_device` / `receipt_sequence` triple
 with its `COALESCE`-ed unique index `supplier_deliveries_receipt_number_uniq`, the `GENERATED delivery_ref`
@@ -195,7 +197,7 @@ the middle keeps a delivery reference from ever being read as a customer's recei
 Every stock change. `product_id`, `action_type` ∈
 `('manual_adjustment','restock','price_change','order_fulfillment','order_edit','order_cancel','delivery_edit')` (038 added `delivery_edit` so delivery reversals are not conflated with manual recounts),
 `field_changed`, `previous_value`, `new_value`, `delta` NUMERIC(10,2) (014), `reason`,
-`performed_by`, `related_order_id`, `related_delivery_id`. Indexes: `idx_inventory_audit_product`, `idx_inventory_audit_created`. Exposed via `GET /api/v1/audit`.
+`performed_by`, `related_order_id`, `related_delivery_id` (`ON DELETE SET NULL` since 065, so a voided SIV deleted for good leaves its rows in place). Indexes: `idx_inventory_audit_product`, `idx_inventory_audit_created`. Exposed via `GET /api/v1/audit`.
 
 ### 15. `activity_logs` (024, altered by 037) — **append-only**
 Generic cross-entity change log. `entity_type` ∈
