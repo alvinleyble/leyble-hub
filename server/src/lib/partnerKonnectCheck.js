@@ -15,7 +15,19 @@
 // A remainder line   a document an Offsetting Summary record's ARA Remarks names: the
 //                    new document an offset left the rest of a bill under. It is not a
 //                    new bill, so it is never added in; the original bill stands.
-// A bill line        a line with a positive Invoice Amount that is not a remainder line.
+// A stand-in line    a new document the AR put in place of lines that left the
+//                    statement, with no record to say so: a bill and its credit replaced
+//                    by one document for what was left to pay. It is one when it has a
+//                    positive Invoice Amount, is not a remainder line, and the lines
+//                    under the same Delivery No. that left the statement in the reading
+//                    that first showed it (last seen in the reading that counts just
+//                    before that one; remainder lines aside) add up to its amount, to
+//                    the centavo. It asks nothing those lines did not, so it is never
+//                    added in; they stand, as the original bill stands beside a
+//                    remainder line. A second bill of any other amount, or one that
+//                    came after a reading still showing nothing had left, is added in.
+// A bill line        a line with a positive Invoice Amount that is not a remainder line
+//                    or a stand-in line.
 // An offset-unknown line
 //                    a bill line no kept record names, where no reading that saw it
 //                    read the Offsetting Summary whole (outcome `all`). The readings
@@ -27,12 +39,14 @@
 // The statement as last read
 //                    the documents last seen in the latest reading whose outcome is
 //                    `read`.
-// A reading that counts (for "Not seen")
+// A reading that counts (for "Not seen" and stand-in lines)
 //                    outcome `read` and at least one statement line. A reading saved as
 //                    read with no lines (an earlier build did that) never makes a bill
-//                    look missing.
+//                    look missing, or makes a line look as if it left.
 //
 // ── Outcomes for an SIV ────────────────────────────────────────────────────────
+// PartnerKonnect's total is the sum of the SIV's lines that are added in: every line but
+// remainder and stand-in lines, credits included.
 // matches       PartnerKonnect's total equals the app's to the centavo, and its due
 //               date the app's (by calendar day) where the app has one.
 // differs       one or both differ.
@@ -161,6 +175,7 @@ function lineFrom(doc, remainders) {
     assignment_no: doc.assignment_no || null,
     amount: cents(doc.invoice_amount),
     remainder: remainders.has(key),
+    stands_in: null, // the Document Nos a stand-in line took the place of (markStandIns)
     first_seen_at: timeOf(doc.first_seen_at),
     last_seen_reading_id: doc.last_seen_reading_id ?? null,
     last_seen_at: timeOf(doc.last_seen_at),
@@ -170,12 +185,29 @@ function lineFrom(doc, remainders) {
 const byDocDate = (a, b) => String(a.doc_date || '9999').localeCompare(String(b.doc_date || '9999'))
   || String(a.document_no).localeCompare(String(b.document_no));
 
-/** The lines with a positive Invoice Amount that are not remainder lines, earliest first. */
+/** A line that is added in: neither a remainder line nor a stand-in line. */
+const isCounted = (l) => !l.remainder && !l.stands_in;
+
+/** The lines with a positive Invoice Amount that are added in, earliest first. */
 function billLines(lines) {
-  return lines.filter((l) => !l.remainder && l.amount !== null && l.amount > 0).sort(byDocDate);
+  return lines.filter((l) => isCounted(l) && l.amount !== null && l.amount > 0).sort(byDocDate);
 }
 
 const sum = (lines) => lines.reduce((s, l) => s + (l.amount || 0), 0);
+
+// Marks each stand-in line under one Delivery No. (see Words): `stands_in` lists the
+// Document Nos of the lines it took the place of. `counting` is the readings that count,
+// oldest first.
+function markStandIns(lines, counting) {
+  for (const line of lines) {
+    if (line.remainder || line.amount === null || !(line.amount > 0) || !line.first_seen_at) continue;
+    const before = counting.filter((r) => r.at < line.first_seen_at).pop();
+    if (!before) continue;
+    const left = lines.filter((l) => l !== line && !l.remainder && l.amount !== null
+      && l.last_seen_reading_id === before.id);
+    if (left.length && sum(left) === line.amount) line.stands_in = left.sort(byDocDate).map((l) => l.document_no);
+  }
+}
 
 const isOwnPayment = (line) => {
   const assignment = String(line.assignment_no || '').trim();
@@ -246,6 +278,7 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
       });
     }
   }
+  for (const lines of linesByKey.values()) markStandIns(lines, counting);
   const onStatement = (lines) => Boolean(latest) && lines.some((l) => l.last_seen_reading_id === latest.id);
 
   // ── Each live SIV ────────────────────────────────────────────────────────────
@@ -282,7 +315,7 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
 
     if (lines.length) {
       const readingAt = latestTime(lines.map((l) => l.last_seen_at));
-      const counted = lines.filter((l) => !l.remainder);
+      const counted = lines.filter(isCounted);
       if (!counted.length) return { ...base, outcome: 'cant_compare', why: 'only_remainder', reading_at: readingAt };
       const bills = billLines(lines);
       if (!bills.length) return { ...base, outcome: 'cant_compare', why: 'no_own_line', reading_at: readingAt };
@@ -336,7 +369,7 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
     const lines = all.filter((l) => !isOwnPayment(l)).sort(byDocDate);
     if (!lines.length) continue; // the store's own payment
     billsOnStatement += 1;
-    const counted = lines.filter((l) => !l.remainder);
+    const counted = lines.filter(isCounted);
     const bills = billLines(lines);
     const own = bills[0] || lines[0];
     notEntered.push({

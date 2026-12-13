@@ -307,6 +307,41 @@ test('the Offsetting Summary not read whole: a bill that may hold what an offset
   r.unmount();
 });
 
+// A bill and its credit seen on 3 Dec, gone by the 11 Dec reading, which shows one new
+// document for their net: the new document took their place and is not added in.
+const EARLIER = { id: 7, read_at: '2026-12-03T06:00:00.000Z', outcome: 'read', document_count: 2, offsetting_outcome: 'all' };
+const seenEarlier = (d) => ({ ...d, first_seen_at: EARLIER.read_at, last_seen_reading_id: EARLIER.id, last_seen_at: EARLIER.read_at });
+const REPLACED_INPUTS = {
+  sivs: [siv(1, { dn: '819000510', amount: 1792025 })],
+  documents: [
+    seenEarlier(doc('5900000510', { dn: '819000510', amt: '18432.50' })),
+    seenEarlier(doc('1400000510', { dn: '819000510', ref: '', date: '2026-12-02', amt: '-512.25' })),
+    doc('0190000510', { dn: '819000510', date: '2026-12-09', due: '2026-12-16', amt: '17920.25' }),
+  ],
+  readings: [EARLIER, ...READINGS],
+};
+
+test('a new document in place of a bill and its credit that left the AR: "Matches", the net asked once', () => {
+  const r = render(React.createElement(PartnerKonnectCheckList, { check: checkOf(REPLACED_INPUTS), onBack: () => {} }));
+  assert.equal($(r.container, 'pk-check-differs'), null);
+  const bill = $$($(r.container, 'pk-check-matches'), 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000510');
+  assert.equal($(bill, 'pk-check-outcome').textContent, 'Matches');
+  assert.match(r.container.textContent, /The AR asks ₱17,920\.25/);
+  r.unmount();
+});
+
+test('the same, opened where it differs for another reason: the new document says it took their place', () => {
+  const inputs = { ...REPLACED_INPUTS, sivs: [siv(1, { dn: '819000510', amount: 1772025 })] };
+  const r = render(React.createElement(PartnerKonnectCheckList, { check: checkOf(inputs), onBack: () => {} }));
+  const bill = $$($(r.container, 'pk-check-differs'), 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000510');
+  assert.match(bill.textContent, /The AR asks ₱200\.00 more\./, 'the gap is the real one, not the net twice');
+  r.click($(bill, 'pk-check-bill-toggle'));
+  const lines = $(bill, 'pk-check-lines').textContent;
+  assert.match(lines, /0190000510.*took the place of lines that left the AR, not added in/);
+  assert.doesNotMatch(lines, /5900000510[^₱]*took the place/, 'the original bill is added in');
+  r.unmount();
+});
+
 test('the same lines with the Offsetting Summary read whole are bills: judged, and no such words', () => {
   const r = render(React.createElement(PartnerKonnectCheckList, {
     check: checkOf({ ...MAYBE_REMAINDER_INPUTS, readings: READINGS }), onBack: () => {},

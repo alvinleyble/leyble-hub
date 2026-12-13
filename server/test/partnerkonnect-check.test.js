@@ -524,6 +524,142 @@ describe('a bill line no record names, when the Offsetting Summary was not read 
   });
 });
 
+// ── A new document in place of lines that left ────────────────────────────────
+
+describe('a new document the AR put in place of lines that left the statement, no record naming it', () => {
+  // Three readings, each with lines and the Offsetting Summary read whole (none of its
+  // records names anything here). The SIV's bill and its credit are seen on 3 and 5 Dec;
+  // on 10 Dec both are gone and one new document stands for what was left to pay.
+  const three = [
+    { id: 1, read_at: '2026-12-03T06:00:00.000Z', outcome: 'read', document_count: 4, offsetting_outcome: 'all' },
+    { id: 3, read_at: '2026-12-05T06:00:00.000Z', outcome: 'read', document_count: 4, offsetting_outcome: 'all' },
+    { id: 2, read_at: '2026-12-10T06:41:00.000Z', outcome: 'read', document_count: 6, offsetting_outcome: 'all' },
+  ];
+  const at = (id) => three.find((r) => r.id === id).read_at;
+  // Like doc(), against these three readings.
+  const line = (o) => ({
+    ...doc({ ...o, first: 2, seen: 2 }), last_seen_reading_id: o.seen, first_seen_at: at(o.first ?? o.seen), last_seen_at: at(o.seen),
+  });
+  const bill = (o = {}) => line({ no: '5900000801', dn: '819000801', amt: '18432.50', first: 1, seen: 3, ...o });
+  const credit = (o = {}) => line({ no: '1400000801', dn: '819000801', ref: '', date: '2026-12-02', due: '2026-12-02', amt: '-512.25', first: 1, seen: 3, ...o });
+  const replacement = (o = {}) => line({ no: '0190000801', dn: '819000801', date: '2026-12-09', due: '2026-12-16', amt: '17920.25', seen: 2, ...o });
+  const go = (documents, o = {}) => run({
+    sivs: [siv({ dn: '819000801', amount: 1792025 })], documents, readings: three, ...o,
+  });
+
+  it('a bill and its credit replaced by one document for their net: "Matches", counted once', () => {
+    const out = go([bill(), credit(), replacement()]);
+    const r = only(out);
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 1792025, 'the AR asks the net once, not twice');
+    assert.equal(r.gap, 0);
+    assert.equal(r.pk_due_date, '2026-12-08', 'the due date is still the original bill\'s');
+    assert.equal(r.on_statement, true, 'the new document is on the statement as last read');
+    assert.equal(r.reading_at, at(2));
+    const stand = r.lines.find((l) => l.document_no === '0190000801');
+    assert.deepEqual(stand.stands_in, ['5900000801', '1400000801'], 'it names the lines it took the place of');
+    for (const l of r.lines.filter((x) => x !== stand)) assert.equal(l.stands_in, null);
+    assert.equal(r.lines.length, 3, 'every line still shows');
+    assert.equal(out.counts.matches, 1);
+    assert.equal(out.counts.differs, 0);
+    assert.deepEqual(out.pesos, { pk_asks: 1792025, should_ask: 1792025, gap: 0 });
+  });
+
+  it('the same with two readings only: the lines left in the reading that first showed the new one', () => {
+    const r = only(run({
+      sivs: [siv({ dn: '819000802', amount: 1792025 })],
+      documents: [
+        doc({ no: '5900000802', dn: '819000802', amt: '18432.50', seen: 1 }),
+        doc({ no: '1400000802', dn: '819000802', ref: '', amt: '-512.25', seen: 1 }),
+        doc({ no: '0190000802', dn: '819000802', date: '2026-12-09', amt: '17920.25', seen: 2 }),
+      ],
+    }));
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 1792025);
+  });
+
+  it('a real second bill of some other amount, after the bill left, is still added in: "Differs"', () => {
+    const r = only(go([bill({ amt: '17920.25' }), replacement({ amt: '4500.00' })]));
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.pk_total, 1792025 + 450000);
+    assert.equal(r.gap, 450000, 'the AR asks ₱4,500.00 more');
+    assert.ok(r.lines.every((l) => l.stands_in === null), 'nothing stands in');
+  });
+
+  it('a second bill while the first is still on the statement is added in, whatever its amount', () => {
+    const r = only(go([bill({ amt: '17920.25', seen: 2 }), replacement()]));
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.pk_total, 1792025 * 2);
+  });
+
+  it('a new line that equals only part of what left (the bill, not the bill less its credit) is not a stand-in', () => {
+    const r = only(go([bill(), credit(), replacement({ amt: '18432.50' })]));
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.pk_total, 1843250 - 51225 + 1843250, 'all three lines are added in');
+    assert.equal(r.gap, 1843250);
+    assert.ok(r.lines.every((l) => l.stands_in === null));
+  });
+
+  it('a new line of the same amount after a reading that still showed nothing had left is a second bill', () => {
+    // The bill was last seen on 3 Dec; the 5 Dec reading, which has lines, no longer showed it.
+    const r = only(go([bill({ amt: '17920.25', seen: 1 }), replacement()]));
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.gap, 1792025);
+  });
+
+  it('a reading saved as read with no lines between them does not make the lines look as if they left earlier', () => {
+    const withEmpty = three.map((r) => (r.id === 3 ? { ...r, document_count: 0 } : r));
+    const r = only(go([bill({ seen: 1 }), credit({ seen: 1 }), replacement()], { readings: withEmpty }));
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 1792025);
+  });
+
+  it('a late credit after the replacement still joins the SIV', () => {
+    const r = only(go([
+      bill({ seen: 1 }), credit({ seen: 1 }), replacement({ seen: 3, first: 3 }),
+      line({ no: '1400000809', dn: '819000801', ref: '', date: '2026-12-09', amt: '-120.00', seen: 2 }),
+    ], { sivs: [siv({ dn: '819000801', amount: 1792025 - 12000 })] }));
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 1792025 - 12000, 'the net once, less the late credit');
+  });
+
+  it('a document that replaced a replacement stands in for it in turn', () => {
+    const r = only(go([
+      bill({ seen: 1 }), credit({ seen: 1 }), replacement({ seen: 3, first: 3 }),
+      line({ no: '0190000809', dn: '819000801', date: '2026-12-10', amt: '17920.25', seen: 2 }),
+    ]));
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 1792025);
+  });
+
+  it('a new document seen only in a reading without a whole summary does not hold the SIV back', () => {
+    const notWhole = three.map((r) => (r.id === 2 ? { ...r, offsetting_outcome: 'first_page' } : r));
+    const r = only(go([bill(), credit(), replacement()], { readings: notWhole }));
+    assert.equal(r.outcome, 'matches', 'it is not a bill line, so it is not an extra line that may be what an offset left');
+  });
+
+  it('a remainder line an Offsetting Summary record names stays a remainder, not a stand-in', () => {
+    const r = only(go([bill(), credit(), replacement()], {
+      offsetting: [{ adjustment_no: 'ADJ0801', clearing_document_no: '1900000801', ara_remarks: '0190000801' }],
+    }));
+    const rem = r.lines.find((l) => l.document_no === '0190000801');
+    assert.equal(rem.remainder, true);
+    assert.equal(rem.stands_in, null);
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 1792025);
+  });
+
+  it('with no SIV in the app, the Delivery No. not entered is offered at the net once', () => {
+    const out = go([bill(), credit(), replacement()], { sivs: [] });
+    assert.equal(out.bills.not_entered.length, 1);
+    const b = out.bills.not_entered[0];
+    assert.equal(b.total, 1792025);
+    assert.equal(b.maybe_remainder, false);
+    assert.equal(b.only_remainder, false);
+    assert.equal(b.doc_date, '2026-12-01', 'dated by the original bill');
+  });
+});
+
 // ── An SIV with no lines ──────────────────────────────────────────────────────
 
 describe('an SIV with no lines', () => {
