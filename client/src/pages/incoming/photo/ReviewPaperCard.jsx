@@ -1,13 +1,14 @@
-import React, { useId, useState } from 'react';
+import React, { useState } from 'react';
 import NavIcon from '../../../components/layout/NavIcon';
 import Button from '../../../components/ui/Button';
 import FormField from '../../../components/ui/FormField';
 import { formatPeso } from '../../../utils/money';
 import { toCentavos } from '../../../utils/sivTotals.js';
-import { TotalCheck } from '../SivTotals';
 import {
-  emptyLine, filledLines, formAmount, formTotals, removeLine as removeFormLine, stockedCases, validateReturned, withFullRows,
+  emptyLine, filledLines, formAmount, formTotals, removeLine as removeFormLine, setEmptiesField, stockedCases,
+  validateReturned, withFullRows,
 } from '../sivForm.js';
+import { EmptiesBlock, PaperSection, SummaryBlock, WorkedOut } from '../PaperSections.jsx';
 import ReturnsSection from '../ReturnsSection';
 import AmountToPay from '../AmountToPay';
 import { plural } from '../truckloadStatus.js';
@@ -21,18 +22,22 @@ import { lineMark } from '../../../utils/priceHistory.js';
 // One SIV as read from its photos, on the review screen: its Delivery No large and its
 // Total, for a glance at the paper, then its marks — each value that could not be read
 // with its own box right under it — and Returns, where what went back is typed.
-// "Show and edit every value" opens the values the yardstick reads (Load No, payment
-// terms, each item's cases, price and cash discount, Containers, Total). The printed
-// sums (item Amount, Discount amount, Sub Total, Products, Discount, the EMPTIES block)
-// are still read and kept, and show only when the printed Total does not add up. An
-// item's Amount and Discount amount show worked out from its cases, price and discount,
-// as labels, with the paper's own figure beside them only when it differs.
+// "Show and edit every value" opens the rest of the paper, in the paper's own order
+// (PaperSections.jsx, design standard Q17): the header values (Load No, payment terms),
+// Items and Empties (pastel yellow), the Transaction summary (green); then Returns (red)
+// and What the AR should ask, which always show. Only what is read off the paper is a
+// box: each item's article, cases, price and discount a case; each EMPTIES row's code,
+// DEL, RET and deposit; the Total as printed. Everything else is worked out by the
+// yardstick (sivForm.js) and shown as a label — an item's Amount and Discount amount, an
+// EMPTIES row's NET and Amount, Total Empties, Sub Total, Products, Discount, Containers,
+// the Total — with the paper's own figure under it only when that was read and differs.
 
 const INPUT = `w-full h-12 px-3 border rounded-lg text-base text-slate-900 bg-white
                focus:outline-none focus:ring-2 focus:ring-blue-600`;
 const OK = 'border-slate-300';
-const FLAG = 'border-amber-500 bg-amber-50';
+const FLAG = 'border-2 border-amber-500 bg-amber-50';
 const SECTION_TITLE = 'text-sm font-bold text-slate-600 uppercase tracking-widest';
+const BAND = 'px-4 py-4 border-t border-slate-300';
 const peso = (cents) => formatPeso(cents / 100);
 const centsOf = (v) => { try { return toCentavos(v) ?? 0; } catch { return 0; } };
 
@@ -53,27 +58,6 @@ function Cell({ label, value, onChange, flagged, inputMode = 'numeric', type = '
         aria-invalid={flagged ? 'true' : undefined} data-testid={testId}
       />
     </FormField>
-  );
-}
-
-// An item's Amount or Discount amount: worked out from its cases, price and discount, so
-// a label, never a box. The paper's own figure shows under it only when it was read and
-// differs — that points at the cases, price or discount to fix.
-function WorkedOut({ label, cents, paper, testId }) {
-  const id = useId();
-  return (
-    <div className="flex flex-col gap-1.5">
-      <p id={id} className="text-sm font-semibold text-slate-700">{label}</p>
-      <p aria-labelledby={id} data-testid={testId}
-         className="h-12 flex items-center justify-end px-3 text-base font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-        {cents === null ? '—' : peso(cents)}
-      </p>
-      {paper !== null && (
-        <p className="flex flex-wrap justify-end gap-x-1 px-3 text-base font-semibold text-amber-900 tabular-nums" data-testid={`${testId}-paper`}>
-          <span>Paper:</span> <span className="whitespace-nowrap">{peso(paper)}</span>
-        </p>
-      )}
-    </div>
   );
 }
 
@@ -183,7 +167,8 @@ const pagesText = (pages) => {
 // The values a "could not be read" mark can point at, each typed in place under it.
 const INLINE_HEADER = new Set(['load_no', 'payment_terms_days', 'printed_total', 'containers_amount', 'invoice_date']);
 const INLINE_LINE = new Set(['article_no', 'cases', 'unit_price', 'discount_per_case']);
-const DECIMAL = new Set(['printed_total', 'containers_amount', 'unit_price', 'discount_per_case']);
+const INLINE_EMPTIES = new Set(['delivered', 'returned', 'deposit_per_case']);
+const DECIMAL = new Set(['printed_total', 'containers_amount', 'unit_price', 'discount_per_case', 'deposit_per_case']);
 const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 
 /**
@@ -197,6 +182,7 @@ const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
  * @param {ReactNode} actions     extra actions (move / keep / leave out)
  * @param {boolean}  [smallPhoto] a photo of this paper is under SMALL_LONG_SIDE
  * @param {Map}      [sizes]      the remembered sizes of empties (migration 055)
+ * @param {Map}      [deposits]   the remembered deposit of each EMPTIES code (migration 066)
  * @param {Function} [onSizes]    (sizes) a size was added
  * @param {string}   [truckDay]   the day the truck came ('YYYY-MM-DD'): what the amount's
  *                                due date counts from, and what each item's "up or down
@@ -206,13 +192,11 @@ const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
  */
 export function SivReviewCard({
   view, onPaper, onAccept, productById, onAnswer, onChangeMatch, onPhotos, actions,
-  sizes = new Map(), onSizes = () => {}, truckDay = null, smallPhoto = false,
+  sizes = new Map(), onSizes = () => {}, deposits = new Map(), truckDay = null, smallPhoto = false,
   onChoose = () => {}, onRetry = () => {},
 }) {
   const { paper, marks } = view;
   const locked = Boolean(paper.entered);
-  // The printed sums show only when the printed Total is there and does not add up.
-  const showSums = marks.some((m) => m.id === 'sum:total');
   const [open, setOpen] = useState(() => view.blocking.some((m) => m.type === 'sum'));
   const markHistory = useMarkHistory();
   const flagged = new Set(marks.filter((m) => !m.resolved && m.level !== 'info').flatMap((m) => m.fields));
@@ -224,6 +208,7 @@ export function SivReviewCard({
     .filter((id) => {
       const [scope, key, f] = id.split(':');
       if (scope === 'line') return INLINE_LINE.has(f) && form.lines.some((l) => l._key === key);
+      if (scope === 'empties') return INLINE_EMPTIES.has(f) && form.empties.some((e) => e._key === key);
       return INLINE_HEADER.has(id);
     });
   const totals = formTotals(form);
@@ -237,23 +222,28 @@ export function SivReviewCard({
     ...p, form: { ...p.form, lines: p.form.lines.map((l) => (l._key === key ? { ...l, [field]: value } : l)) },
   }));
   const setEmpties = (key, field) => (value) => onPaper((p) => ({
-    ...p, form: { ...p.form, empties: p.form.empties.map((e) => (e._key === key ? { ...e, [field]: value } : e)) },
+    ...p, form: { ...p.form, empties: p.form.empties.map((e) => (e._key === key ? setEmptiesField(e, field, value, deposits) : e)) },
   }));
-  const setPrinted = (field) => (value) => onPaper((p) => ({ ...p, printed: { ...p.printed, [field]: value } }));
+  const onForm = (fn) => onPaper((p) => ({ ...p, form: fn(p.form) }));
   const addLine = () => onPaper((p) => ({ ...p, form: { ...p.form, lines: [...p.form.lines, emptyLine()] } }));
   const removeLine = (key) => onPaper((p) => ({ ...p, form: removeFormLine(p.form, key) }));
   const inlineCell = (id) => {
     const [scope, key, f] = id.split(':');
-    const field = scope === 'line' ? f : id;
-    const value = scope === 'line' ? form.lines.find((l) => l._key === key)?.[f] : form[id];
-    const onChange = scope === 'line'
-      ? (v) => setLine(key, f)(f === 'discount_per_case' ? v.replace(/^[-−]\s*/, '') : v)
-      : setForm(id);
+    const field = scope === 'line' || scope === 'empties' ? f : id;
+    let value = form[id];
+    let onChange = setForm(id);
+    if (scope === 'line') {
+      value = form.lines.find((l) => l._key === key)?.[f];
+      onChange = (v) => setLine(key, f)(f === 'discount_per_case' ? v.replace(/^[-−]\s*/, '') : v);
+    } else if (scope === 'empties') {
+      value = form.empties.find((e) => e._key === key)?.[f];
+      onChange = setEmpties(key, f);
+    }
     return (
       <Cell key={id} label={capital(fieldName(paper, id))} value={value} onChange={onChange} flagged
             type={field === 'invoice_date' ? 'date' : 'text'}
             inputMode={DECIMAL.has(field) ? 'decimal' : 'numeric'} right={DECIMAL.has(field)}
-            testId={`review-fix-${field.replace(/_/g, '-')}`} />
+            testId={`review-fix-${scope === 'empties' ? 'empties-' : ''}${field.replace(/_/g, '-')}`} />
     );
   };
 
@@ -305,32 +295,22 @@ export function SivReviewCard({
         </div>
       </div>
 
-      <section className="px-4 py-4 border-t border-slate-300" data-testid="review-returns">
-        <p className={`${SECTION_TITLE} mb-3`}>Returns — what went back on the truck</p>
-        <ReturnsSection form={form} locked={locked} sizes={sizes} onSizes={onSizes} errors={returnsErrors}
-                        onForm={(fn) => onPaper((p) => ({ ...p, form: fn(p.form) }))} />
-      </section>
-      <section className="px-4 py-4 border-t border-slate-300" data-testid="review-amount">
-        <p className={`${SECTION_TITLE} mb-3`}>What the AR should ask</p>
-        <AmountToPay result={amount} truckDay={truckDay || form.received_at} terms={form.payment_terms_days} />
-      </section>
-
       {open && (
         <fieldset disabled={locked} className="border-t border-slate-300">
-          <section className="px-4 py-4 grid grid-cols-2 gap-3">
+          <PaperSection tone="neutral" className="px-4 py-4 grid grid-cols-2 gap-3" testId="review-section-header">
             <Cell label="Load No" value={form.load_no} onChange={setForm('load_no')} flagged={flagged.has('load_no')} testId="review-load-no" />
             <Cell label="Payment terms (days)" value={form.payment_terms_days} onChange={setForm('payment_terms_days')} flagged={flagged.has('payment_terms_days')} testId="review-terms" />
-          </section>
+          </PaperSection>
 
-          <section className="px-4 py-4 border-t border-slate-300">
-            <p className={`${SECTION_TITLE} mb-3`}>Items</p>
+          <PaperSection tone="goods" title="Items" className={BAND} testId="review-section-items">
             <div className="space-y-4">
               {form.lines.map((l, i) => {
                 const f = (name) => flagged.has(`line:${l._key}:${name}`);
                 const product = productById.get(String(l.product_id));
                 const into = stockedCases(l);
+                const w = lineWorkedOut(l, paper.printed?.lines?.[l._key]);
                 return (
-                  <div key={l._key} className="p-3 rounded-lg border border-slate-300 bg-slate-50" data-testid="review-line">
+                  <div key={l._key} className="p-3 rounded-lg border border-slate-300 bg-white" data-testid="review-line">
                     <div className="flex items-center justify-between gap-2 mb-2">
                       <p className="text-base font-semibold text-slate-900">Item {i + 1}</p>
                       {!locked && (
@@ -350,16 +330,11 @@ export function SivReviewCard({
                       <Cell label="Price / case (₱)" inputMode="decimal" right value={l.unit_price} onChange={setLine(l._key, 'unit_price')} flagged={f('unit_price')} testId="review-unit-price" />
                       <Cell label="Discount / case (₱)" inputMode="decimal" right value={l.discount_per_case}
                             onChange={(v) => setLine(l._key, 'discount_per_case')(v.replace(/^[-−]\s*/, ''))} flagged={f('discount_per_case')} testId="review-discount" />
-                      {showSums && (() => {
-                        const w = lineWorkedOut(l, paper.printed.lines[l._key]);
-                        return (
-                          <>
-                            <WorkedOut label="Amount" cents={w.amount} paper={w.amountDiffers ? w.paperAmount : null} testId="review-line-amount" />
-                            <WorkedOut label="Discount amount" cents={w.discAmount === null ? null : -w.discAmount}
-                                       paper={w.discAmountDiffers ? -w.paperDiscAmount : null} testId="review-line-disc-amount" />
-                          </>
-                        );
-                      })()}
+                      <WorkedOut label="Amount" cents={w.amount}
+                                 paper={w.amountDiffers ? (w.paperAmountCut ?? peso(w.paperAmount)) : null} testId="review-line-amount" />
+                      <WorkedOut label="Discount amount" cents={w.discAmount === null ? null : -w.discAmount}
+                                 paper={w.discAmountDiffers ? (w.paperDiscAmountCut ? `−${w.paperDiscAmountCut.replace(/^−/, '')}` : peso(-w.paperDiscAmount)) : null}
+                                 testId="review-line-disc-amount" />
                     </div>
                     <div className="mt-3 flex flex-col items-start sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 min-h-[48px]" data-testid="review-line-product">
                       {product ? (
@@ -389,55 +364,25 @@ export function SivReviewCard({
               })}
             </div>
             {!locked && <Button variant="secondary" size="sm" className="mt-3" onClick={addLine}>+ Add item</Button>}
-          </section>
+          </PaperSection>
 
-          {showSums && form.empties.length > 0 && (
-            <section className="px-4 py-4 border-t border-slate-300">
-              <p className={`${SECTION_TITLE} mb-3`}>Empties</p>
-              <div className="space-y-3">
-                {form.empties.map((e, i) => {
-                  const f = (name) => flagged.has(`empties:${e._key}:${name}`);
-                  return (
-                    <div key={e._key} className="grid grid-cols-3 sm:grid-cols-6 gap-3 p-3 rounded-lg border border-slate-300" data-testid="review-empties">
-                      <Cell label={`Code (row ${i + 1})`} value={e.code} onChange={setEmpties(e._key, 'code')} />
-                      <Cell label="DEL" value={e.delivered} onChange={setEmpties(e._key, 'delivered')} flagged={f('delivered')} />
-                      <Cell label="RET" value={e.returned} onChange={setEmpties(e._key, 'returned')} flagged={f('returned')} />
-                      <Cell label="NET" value={e.net} onChange={setEmpties(e._key, 'net')} flagged={f('net')} />
-                      <Cell label="Deposit (₱)" inputMode="decimal" right value={e.deposit_per_case} onChange={setEmpties(e._key, 'deposit_per_case')} flagged={f('deposit_per_case')} />
-                      <Cell label="Amount (₱)" inputMode="decimal" right value={e.amount} onChange={setEmpties(e._key, 'amount')} flagged={f('amount')} />
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="grid grid-cols-2 gap-3 mt-3">
-                <Cell label="Empties count" value={paper.printed.empties_count} onChange={setPrinted('empties_count')} flagged={flagged.has('empties_count')} />
-                <Cell label="Empties amount (₱)" inputMode="decimal" right value={paper.printed.empties_amount} onChange={setPrinted('empties_amount')} flagged={flagged.has('empties_amount')} />
-              </div>
-            </section>
-          )}
+          <PaperSection tone="goods" title="Empties" className={BAND} testId="review-section-empties">
+            <EmptiesBlock form={form} onForm={onForm} deposits={deposits} locked={locked} flagged={flagged}
+                          printed={paper.printed || {}} prefix="review" />
+          </PaperSection>
 
-          <section className="px-4 py-4 border-t border-slate-300">
-            <p className={`${SECTION_TITLE} mb-3`}>Transaction summary</p>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {showSums && (
-                <>
-                  <Cell label="Sub Total (cases)" value={paper.printed.sub_total_cases} onChange={setPrinted('sub_total_cases')} flagged={flagged.has('sub_total_cases')} testId="review-subtotal" />
-                  <Cell label="Products (₱)" inputMode="decimal" right value={paper.printed.products} onChange={setPrinted('products')} flagged={flagged.has('products')} />
-                  <Cell label="Discount (₱)" inputMode="decimal" right value={paper.printed.discount} onChange={(v) => setPrinted('discount')(v.replace(/^[-−]\s*/, ''))} flagged={flagged.has('discount')} />
-                </>
-              )}
-              <Cell label="Containers (₱)" inputMode="decimal" right value={form.containers_amount} onChange={setForm('containers_amount')} flagged={flagged.has('containers_amount')} testId="review-containers" />
-              <Cell label="Total as printed (₱)" inputMode="decimal" right value={form.printed_total} onChange={setForm('printed_total')} flagged={flagged.has('printed_total')} testId="review-printed-total" />
-            </div>
-            {showSums && (
-              <p className="mt-3 text-base text-slate-700">
-                Worked out: Products {peso(totals.products)} · Discount {peso(-totals.discount)} · Total {peso(totals.plain)}, or {peso(totals.withDeduction)} with the 1% deduction.
-              </p>
-            )}
-            <TotalCheck totals={totals} />
-          </section>
+          <PaperSection tone="summary" title="Transaction summary" className={BAND} testId="review-section-summary">
+            <SummaryBlock form={form} totals={totals} onField={setForm} printed={paper.printed || {}} flagged={flagged} prefix="review" />
+          </PaperSection>
         </fieldset>
       )}
+
+      <PaperSection tone="returns" title="Returns — what went back on the truck" className={BAND} testId="review-returns">
+        <ReturnsSection form={form} locked={locked} sizes={sizes} onSizes={onSizes} errors={returnsErrors} onForm={onForm} />
+      </PaperSection>
+      <PaperSection tone="neutral" title="What the AR should ask" className={BAND} testId="review-amount">
+        <AmountToPay result={amount} truckDay={truckDay || form.received_at} terms={form.payment_terms_days} />
+      </PaperSection>
     </article>
   );
 }

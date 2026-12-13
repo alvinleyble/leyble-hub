@@ -14,6 +14,8 @@ import { paperNumberKey } from '../../../utils/sivTotals.js';
 import { applyMatches } from '../DeliveryFormModal.jsx';
 import ArticleMatchModal from '../ArticleMatchModal';
 import { loadEmptySizes } from '../../../offline/emptySizes.js';
+import { loadEmptiesDeposits } from '../../../offline/emptiesDeposits.js';
+import { applyEmptiesDeposits } from '../sivForm.js';
 import { TruckloadDayDialog, fmtDay } from '../TruckloadDialogs.jsx';
 import { plural, truckloadNumber } from '../truckloadStatus.js';
 import {
@@ -83,6 +85,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const [adding, setAdding] = useState(false);
   // The remembered sizes of empties that go back (migration 055), shared by every SIV here.
   const [sizes, setSizes] = useState(new Map());
+  // The remembered deposit of each code in the printed EMPTIES block (migration 066).
+  const [deposits, setDeposits] = useState(new Map());
   // The second readings of the pages: { records, serverOff } (offline/secondReadings.js).
   const [seconds, setSeconds] = useState(null);
   const secondsRef = useRef(null);
@@ -132,6 +136,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       .then(setProducts).catch(() => {});
     loadArticleMatches().then(setMatches).catch(() => {});
     loadEmptySizes().then(setSizes).catch(() => {});
+    loadEmptiesDeposits().then(setDeposits).catch(() => {});
   }, []);
   const productById = useMemo(() => new Map(products.map((p) => [String(p.id), p])), [products]);
 
@@ -193,6 +198,21 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     });
     if (changed) update((s) => ({ ...s, papers }));
   }, [paperIds, matches, update]);
+
+  // A remembered deposit goes onto each EMPTIES row whose deposit the paper did not give.
+  const emptiesIds = (session?.papers || []).map((p) => `${p.id}:${p.kind === 'siv'
+    ? (p.form.empties || []).filter((e) => e.code && !String(e.deposit_per_case ?? '').trim()).map((e) => e.code).join(',') : ''}`).join('|');
+  useEffect(() => {
+    if (!ref.current || !deposits.size) return;
+    let changed = false;
+    const papers = ref.current.papers.map((p) => {
+      if (p.kind !== 'siv' || p.entered) return p;
+      const empties = applyEmptiesDeposits(p.form.empties, deposits);
+      if (empties.some((e, i) => e !== p.form.empties[i])) { changed = true; return { ...p, form: { ...p.form, empties } }; }
+      return p;
+    });
+    if (changed) update((s) => ({ ...s, papers }));
+  }, [emptiesIds, deposits, update]);
 
   const dupFinder = useMemo(() => (findDuplicate ? findDuplicate(null) : null), [findDuplicate]);
   const state = useMemo(() => (session ? reviewState(session, { truckloads, findDuplicate: dupFinder }) : null),
@@ -387,7 +407,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       <SivReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
                      productById={productById} onAnswer={() => askMatches(false)} onChangeMatch={changeMatch}
                      onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)} smallPhoto={smallPhotoOf(v.paper)}
-                     sizes={sizes} onSizes={setSizes} truckDay={dayOfPaper(v.paper)}
+                     sizes={sizes} onSizes={setSizes} deposits={deposits} truckDay={dayOfPaper(v.paper)}
                      onChoose={(fieldId, value) => onPaper(v.paper.id)((p) => chooseValue(p, fieldId, value))}
                      onRetry={() => retrySecondReadings(v.paper.pageIds).catch(() => {})} />
     );

@@ -14,7 +14,7 @@
 // so the review screen can check them and the person can correct them.
 
 import { paperNumberKey } from '../../../utils/sivTotals.js';
-import { centsText } from './readText.js';
+import { centsText, figureText } from './readText.js';
 import { sivDateToIso } from './sivRead.js';
 import { fullRowsFromLines, sivToFormState, withFullRows, DEFAULT_SUPPLIER } from '../sivForm.js';
 import { mergeJoined, secondFor } from './secondRead.js';
@@ -123,8 +123,9 @@ export function joinSivPages(group) {
     load_no: header.load_no,
     invoice_date: sivDateToIso(header.date),
     payment_terms_days: header.terms_days,
-    printed_total: centsText(summary.total),
-    containers_amount: centsText(summary.containers),
+    // A figure cut off at the form's edge stays its marked printed text (paperFigures.js).
+    printed_total: figureText(summary.total),
+    containers_amount: figureText(summary.containers),
     lines: items.map((it) => ({
       article_no: it.article_no,
       description: it.description,
@@ -132,18 +133,22 @@ export function joinSivPages(group) {
       unit_price: centsText(it.unit_price),
       discount_per_case: centsText(it.disc_case),
     })),
+    // NET and the amount as printed: the review works them out (DEL − RET, NET × the
+    // deposit) and shows these only where they differ. A deposit read off the paper is
+    // remembered for its code (migration 066).
     empties: rows.map((r) => ({
       code: r.code, delivered: r.del, returned: r.ret, net: r.net,
-      deposit_per_case: centsText(r.deposit), amount: centsText(r.amount),
+      deposit_per_case: centsText(r.deposit), amount: figureText(r.amount),
+      deposit_source: r.deposit !== null && r.deposit !== undefined ? 'paper' : '',
     })),
   };
   const printed = {
-    lines: items.map((it) => ({ amount: centsText(it.amount), disc_amount: centsText(it.disc_amount) })),
+    lines: items.map((it) => ({ amount: figureText(it.amount), disc_amount: figureText(it.disc_amount) })),
     sub_total_cases: first(pl.map((p) => p.sub_total_cases)),
-    products: centsText(summary.products),
-    discount: centsText(summary.discount),
+    products: figureText(summary.products),
+    discount: figureText(summary.discount),
     empties_count: first(pl.map((p) => p.empties?.total_count)),
-    empties_amount: centsText(first(pl.map((p) => p.empties?.total_amount))),
+    empties_amount: figureText(first(pl.map((p) => p.empties?.total_amount))),
   };
   // What the paper should have had, for marking a blank. Header on every SIV; the
   // table's values where the table was found; the summary where it was found.

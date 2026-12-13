@@ -23,6 +23,7 @@ shared piece named under the rule. Do not restyle it locally.
 | Main buttons, 48px targets (Q8, Q14) | `client/src/components/ui/Button.jsx` |
 | Money (Q15) | `client/src/utils/money.js` |
 | Going back | `client/src/components/ui/BackLink.jsx` |
+| An SIV's sections, tinted like the paper (Q17) | `client/src/pages/incoming/PaperSections.jsx` |
 
 ---
 
@@ -333,3 +334,29 @@ sizes**, checked against this standard before review:
 - [ ] Money follows Q15.
 - [ ] Main buttons are blue; red only for delete/cancel.
 - [ ] Detail views open read-only, with Edit.
+- [ ] An SIV screen's sections run in the paper's order, in their Q17 tints.
+
+## Q17. An SIV's sections follow the paper, each in its own pastel
+
+**Decision (captain's request, 2026-12-13):** on the SIV screens — the photo review card and
+the SIV form — the sections run in the order the paper is read, and each kind has its own
+light tint so the eye finds it:
+
+| Section | Tint |
+|---|---|
+| Header values (Delivery No, Load No, payment terms, the day) | none (white) |
+| Items, Empties (the supplier's printed EMPTIES block) | light yellow (`yellow-100`) |
+| Transaction summary | light green (`green-100`) |
+| Returns — what went back on the truck | light red (`red-100`) |
+| What the AR should ask | none (white) |
+
+The tint is the section's background. Inputs and item cards inside it stay white. Every text
+on a tint keeps at least 4.5:1: on a tint the lightest grey (`slate-500`) and the error red
+(`red-600`) are drawn one step darker (`.paper-tint` in `client/src/index.css`). A "things to
+check" box keeps its strong amber border (2px `amber-500`) so it still stands out on the
+yellow. A tint never carries meaning on its own: each section keeps its title in words.
+
+**Considered:**
+- *No tints, titles only:* what the screens had; the owners asked for colour to guide them.
+- *Stronger (200-level) tints:* easier to see, but on the red one even the darker error red
+  falls under 4.5:1.

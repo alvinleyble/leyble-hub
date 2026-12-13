@@ -122,3 +122,9 @@
    scrollbar; the faded edge is the hint instead. */
 .no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
+
+/* Incoming Supplies: an SIV's sections tinted like the paper (design standard Q17,
+   pages/incoming/PaperSections.jsx). On a tint the lightest grey and the error red are a
+   step darker, so every text keeps at least 4.5:1. Inputs and cards stay white. */
+.paper-tint .text-slate-500 { color: #475569; }
+.paper-tint .text-red-600 { color: #b91c1c; }
