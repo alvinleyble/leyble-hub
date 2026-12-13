@@ -1,12 +1,14 @@
 // A stand-in second reader, for tests and device runs only: never in production
 // (index.js refuses it there). It reads nothing. It answers from a JSON file of made-up
 // answers keyed by the photo's SHA-256, so a device run can show agreement, a difference
-// the sums settle and one they cannot, with no real reader called.
+// the sums settle and one they cannot — on an SIV page or a load manifest page — with no
+// real reader called.
 //
 //   SECOND_READER=stand-in
 //   SECOND_READER_STAND_IN_FILE   path to { "<sha256>": <answer> | { "fail": "<kind>" } }
 //
-// An answer is what a real reader returns: the schema's fields, every value as text.
+// An answer is what a real reader returns: the schema's fields, every value as text —
+// SIV_SCHEMA's for an SIV page, MANIFEST_SCHEMA's for a load manifest page (index.js).
 // A photo the file does not name gets 'unusable'. Each answer costs a made-up 1000 input
 // and 500 output tokens, so the spending guard can be seen working.
 

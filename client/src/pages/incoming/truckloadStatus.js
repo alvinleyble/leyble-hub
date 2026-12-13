@@ -53,3 +53,21 @@ export function truckloadNumber(t) {
 }
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${Number(n) === 1 ? one : many}`;
+
+// The papers check's one line (utils/truckloadCheck.js manifestLine), in words: the
+// truckload's load manifest(s) against its SIVs. Never a status and never a step.
+export const MANIFEST_LINE = {
+  label: 'Load manifest',
+  allIn: { words: 'All papers in', tone: 'text-emerald-800' },
+  gaps:  { tone: 'text-amber-900' },
+};
+
+/** "All papers in", or "900001 · 2 cases short, 900002 · 1 case short". */
+export function manifestLineWords(line) {
+  if (!line) return null;
+  if (line.all_in) return MANIFEST_LINE.allIn.words;
+  return [
+    ...line.short.map((s) => `${s.article_no} · ${plural(s.cases, 'case')} short`),
+    ...line.over.map((s) => `${s.article_no} · ${plural(s.cases, 'case')} over`),
+  ].join(', ');
+}

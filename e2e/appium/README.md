@@ -43,6 +43,14 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   question answered), confirmed; checks both SIVs are on the truckload of their Load No,
   stock went up by each article's cases, and the photos reopen full screen. It creates
   four throwaway products for the match question, so never point it at a shared database.
+- `tests/manifest-check.test.mjs` — the load manifest's papers check, on one device
+  (`DEVICE_UDID`, default `emulator-5558`) against a throwaway local backend (`TEST_API_URL`,
+  `TEST_OUTPUT_DIR`, `SHOT_PREFIX`): one invented truck's manifest and both its SIVs picked in
+  one go, then a second truck's manifest with one SIV missing; checks nothing is asked about
+  the manifest and Confirm is never held, and that the truckload says "Load manifest · All
+  papers in", then names each short article and its cases. With
+  `SECOND_READER_STAND_IN_FILE` (the backend started with `SECOND_READER=stand-in`) the
+  second reader reads the manifest too. Same throwaway products as photofill.
 - `tests/siv-returns.test.mjs` — what went back on the truck, on one device (`DEVICE_UDID`,
   default `emulator-5556`) against a throwaway local backend (`TEST_API_URL`,
   `TEST_OUTPUT_DIR`): an invented SIV with a BO, its deposit typed and empties of a size

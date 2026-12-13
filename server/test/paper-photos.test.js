@@ -352,11 +352,18 @@ describe('photos kept on the server, and their second reading (routes)', () => {
     assert.deepEqual(rows, [{ outcome: 'read', input_tokens: 1000, output_tokens: 500, cost: 0.014 }]);
   });
 
-  it('a load manifest page is kept but never sent to the reader', async () => {
+  it('a load manifest page is read too, asked for as a manifest (migration 063)', async () => {
+    adapterReply = async () => ({
+      answer: { shipment_no: '51001', delivery_date: null, page_number: '1', page_count: '1',
+        rows: [{ kind: 'article', article_no: '900001', description: null, cases: '10' }], total_delivered: '10' },
+      usage: { input_tokens: 1000, output_tokens: 500 }, model: 'stand-in',
+    });
     const { body: { id } } = await upload(fakePhoto(), 'manifest');
     const r = await call(`/incoming/photos/${id}/reading`, { method: 'POST', body: {} });
-    assert.equal(r.status, 400);
-    assert.equal(adapterCalls.length, 0);
+    assert.equal(r.status, 200);
+    assert.equal(adapterCalls.length, 1);
+    assert.equal(adapterCalls[0].schema, secondReader.MANIFEST_SCHEMA);
+    assert.deepEqual(r.body.reading.products, [{ article_no: '900001', description: null, cases: 10 }]);
   });
 
   it('says each no-reading kind in plain words, and calls nothing when off or over the limit', async () => {

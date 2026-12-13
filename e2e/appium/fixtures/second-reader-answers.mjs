@@ -63,6 +63,30 @@ export function sivAnswers(spec, change = (a) => a) {
   return change(answers);
 }
 
+/**
+ * The answer for a one-page load manifest, as manifestPage(spec) lays it out: its product
+ * rows in printed order, each group closed by its Sub-Total (server MANIFEST_SCHEMA).
+ * @param {object} spec    a synthetic truck's manifest
+ * @param {Function} [change]  (answer) → answer, to read something otherwise on purpose
+ */
+export function manifestAnswer(spec, change = (a) => a) {
+  const rows = [];
+  let total = 0;
+  for (const group of spec.groups) {
+    let sub = 0;
+    for (const r of group) {
+      rows.push({ kind: 'article', article_no: r.article, description: r.desc, cases: String(r.cases) });
+      sub += r.cases;
+    }
+    rows.push({ kind: 'sub_total', article_no: null, description: null, cases: String(sub) });
+    total += sub;
+  }
+  return change({
+    shipment_no: spec.shipment_no, delivery_date: spec.date, page_number: '1', page_count: '1',
+    rows, total_delivered: String(spec.printed?.total ?? total),
+  });
+}
+
 /** Add answers to the stand-in's file: [[photo file, answer], …]. */
 export function addStandInAnswers(standInFile, pairs) {
   let held = {};

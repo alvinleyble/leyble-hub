@@ -111,8 +111,12 @@ The server's own reading of the AR, once each weekday between 4 pm and 6 pm Mani
 _Avoid_: sync, auto-login, scrape, background reading
 
 **Second reading**:
-A second, independent reading of each SIV page, made away from the device, that is put together with the device's own reading so a value the two read differently is shown for a person to settle.
+A second, independent reading of each SIV page and each load manifest page, made away from the device, that is put together with the device's own reading so a value the two read differently is shown for a person to settle (on a manifest, left unread instead).
 _Avoid_: AI reading, cloud OCR, re-scan
+
+**Papers check**:
+A truckload's one line comparing what its load manifest lists — read by both readers, never typed — with the cases on its SIVs: "All papers in", or each article short and by how many cases. It only informs: it never asks, never blocks and is never a step, and with no manifest read there is no line.
+_Avoid_: manifest check, papers complete, confirm papers
 
 **Clean**:
 An SIV with no fix or check mark left open, whose second reading is in (or the second reader is off), and whose truck's day is not waiting on a person. Only a clean SIV can be entered.
