@@ -69,6 +69,8 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   entered" and "Others" unfolded, a differing bill's working and reason, and each SIV's
   outcome on Incoming Supplies' first screen, the sheet. Never point it at a shared database. See
   [PartnerKonnect](#partnerkonnect-made-up-site-one-device) below for the build it needs.
+- `tests/ar-daily-reading.test.mjs` — the server's own daily reading of the made-up AR,
+  set up from Settings; see [AR daily reading](#ar-daily-reading-made-up-site-server-side).
 - `helpers/driver.js` — connects to Appium, switches into the Capacitor WebView context, and
   `withSession(fn)` wraps both plus session teardown around a test body.
 - `helpers/auth.js` — `loginAs(driver)` (the login flow every test starts from; defaults to
@@ -339,6 +341,24 @@ environment when Gradle builds it; a release build never has one.
    screen says to set a screen lock.
 
 Screenshots land in the output folder's `screenshots/`, prefixed with `SHOT_PREFIX`.
+
+### AR daily reading (made-up site, server side)
+
+`tests/ar-daily-reading.test.mjs` — Settings > AR daily reading: a made-up login the site
+refuses is said in Settings and in the Needs Attention details, the right one brings a
+reading onto the AR sheet without the AR screen opening, and a changed sign-in page is a
+failed day of its own kind. Here the **server** signs in, so the throwaway backend is
+started pointing at the made-up site, with a throwaway secret you generate for the run:
+
+```bash
+AR_LOGIN_SECRET="$(openssl rand -hex 32)" AR_TEST_ORIGINS=http://127.0.0.1:18007,http://127.0.0.1:18443 \
+  DATABASE_URL=<throwaway> node server/src/index.js
+```
+
+`AR_TEST_ORIGINS` is refused when `NODE_ENV=production`. Then, with the made-up site running
+and any debug build, `pm clear` and
+`DEVICE_UDID=… TEST_API_URL=http://localhost:<port> PK_SITE=http://localhost:18443 TEST_OUTPUT_DIR=… npm run test:ar-daily-reading`.
+No PIN or fingerprint is needed.
 
 ## Adding a new test
 

@@ -54,6 +54,9 @@ export const PRODUCT_PRICE_HISTORY_CACHE = 'productPriceHistory';
 // The PartnerKonnect check's last answer (offline/partnerKonnectCheck.js): the bar and
 // the full list, as one value. Each SIV's own outcome rides the list by SIV's copy.
 export const PK_CHECK_CACHE = 'pkCheck';
+// The daily reading's last answer (offline/arDaily.js): whether it is on, that a login is
+// saved and when, and the latest failed day. Never the login itself.
+export const AR_DAILY_CACHE = 'arDaily';
 
 // Row caps per cached list. Deliberately generous enough that an outage never runs
 // off the end of what the owner would plausibly scroll, and small enough that the
@@ -153,7 +156,7 @@ export async function __clearBackOfficeCache() {
   for (const name of [DASHBOARD_CACHE, TICKETS_CACHE, DELIVERIES_CACHE,
                       AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE, ARTICLE_MATCHES_CACHE,
                       TRUCKLOADS_CACHE, TRUCKLOAD_DETAILS_CACHE, EMPTY_SIZES_CACHE, SIV_LIST_CACHE,
-                      ARTICLE_PRICES_CACHE, PRODUCT_PRICE_HISTORY_CACHE, PK_CHECK_CACHE]) {
+                      ARTICLE_PRICES_CACHE, PRODUCT_PRICE_HISTORY_CACHE, PK_CHECK_CACHE, AR_DAILY_CACHE]) {
     await nativeStore.remove(backOfficeKey(name));
   }
 }

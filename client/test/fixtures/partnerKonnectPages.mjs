@@ -54,12 +54,14 @@ export function sessionExpiredPage() {
 /**
  * The portal home a sign-in lands on (on the sign-in origin). Its "View Invoices & Make
  * Payments" link, to /arssc_new/Default.aspx with the session's own query, is the only
- * way into the statement's part of the site.
+ * way into the statement's part of the site. `signOut: 'postback'` makes its "Log out"
+ * an ASP.NET postback link (a form submitted by script) instead of a plain link.
  */
-export function portalHomePage({ entryHref }) {
+export function portalHomePage({ entryHref, signOut = 'link' }) {
+  const logout = signOut === 'postback' ? "javascript:__doPostBack('ctl00$lnkLogout','')" : 'Logout.aspx';
   return frame('Partner KOnnect', `<p>Welcome, ${esc(INVENTED_CUSTOMER)}.</p>
 <table><tr><td><a href="Default.aspx">Home</a></td><td><a href="EditProfile.aspx">Edit Profile</a></td>
-<td><a href="cp.aspx">Change Password</a></td><td><a href="Default.aspx">Log out</a></td></tr>
+<td><a href="cp.aspx">Change Password</a></td><td><a href="${esc(logout)}">Log out</a></td></tr>
 <tr><td colspan="4"><a href="${esc(entryHref)}"><img src="images/icons/View Invoices &amp;   Make Payments  .png" alt="View Invoices &amp; Make Payments"></a></td></tr></table>`);
 }
 

@@ -49,10 +49,11 @@ function arDaysFor(sivs, docDates) {
  * @param {object}   client      a transaction client
  * @param {object}   o
  * @param {object[]} o.documents this reading's documents (documentsFrom)
- * @param {number}   o.userId    who made the reading: the history names them
+ * @param {number}   o.userId    who made the reading: the history names them (null for the server)
+ * @param {boolean}  [o.byServer] the daily reading made it: the history says so in its line
  * @returns {Promise<{ set: object[], disagree: object[] }>}
  */
-async function applyArDays(client, { documents, userId }) {
+async function applyArDays(client, { documents, userId, byServer = false }) {
   const none = { set: [], disagree: [] };
   if (!documents?.length) return none;
   const { rows: sivs } = await client.query(
@@ -101,7 +102,9 @@ async function applyArDays(client, { documents, userId }) {
       `INSERT INTO activity_logs (entity_type, entity_id, action, summary, performed_by)
        SELECT 'truckload', x.id, 'edited', x.summary, $3
          FROM unnest($1::int[], $2::text[]) AS x(id, summary)`,
-      [moved.map((r) => r.id), moved.map((r) => `Truck came '${r.was}' → '${r.day}' (the AR's Doc. Date)`), userId]
+      [moved.map((r) => r.id),
+        moved.map((r) => `Truck came '${r.was}' → '${r.day}' (the AR's Doc. Date${byServer ? ', daily reading' : ''})`),
+        userId]
     );
   }
   return answer;
