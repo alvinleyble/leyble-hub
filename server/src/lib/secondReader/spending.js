@@ -47,14 +47,35 @@ async function limitReached(q, env = process.env) {
   return (await spentThisMonth(q)) >= limitUsd(env);
 }
 
-/** Record one call. */
-async function recordCall(q, { photoId, reader, model, outcome, usage, cost, reading = null, userId = null }) {
+/** Record one call. `detail` is why there was no reading (migration 064), or null. */
+async function recordCall(q, { photoId, reader, model, outcome, usage, cost, reading = null, detail = null, userId = null }) {
   await q.query(
     `INSERT INTO second_reader_calls
-       (photo_id, reader, model, outcome, input_tokens, output_tokens, cost_usd, reading, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+       (photo_id, reader, model, outcome, input_tokens, output_tokens, cost_usd, reading, error_detail, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
     [photoId, reader, model || null, outcome, Number(usage?.input_tokens || 0), Number(usage?.output_tokens || 0),
-     cost, reading ? JSON.stringify(reading) : null, userId]);
+     cost, reading ? JSON.stringify(reading) : null, detail ? JSON.stringify(detail) : null, userId]);
 }
 
-module.exports = { DEFAULT_LIMIT_USD, limitUsd, pricesFor, costUsd, spentThisMonth, limitReached, recordCall };
+/**
+ * The one server-log line for a call with no reading: which photo, the kind, and the
+ * reader's own reason. Never the key, the photo, a reading or a header — `detail` holds
+ * none of them (claude.js detailOf).
+ */
+function failureLine({ photoId, reader, model, outcome, detail }) {
+  const d = detail || {};
+  const parts = [
+    `photo ${photoId}`, `${reader || 'reader'}${model ? ` ${model}` : ''}`, outcome,
+    d.status !== undefined ? `status ${d.status}` : null,
+    d.type ? `type ${d.type}` : null,
+    d.error_code ? `code ${d.error_code}` : null,
+    d.stop_reason ? `stop_reason ${d.stop_reason}` : null,
+    d.request_id ? `request ${d.request_id}` : null,
+    d.message ? `message ${JSON.stringify(d.message)}` : null,
+  ].filter(Boolean);
+  return `[second-reader] no reading: ${parts.join(', ')}`;
+}
+
+module.exports = {
+  DEFAULT_LIMIT_USD, limitUsd, pricesFor, costUsd, spentThisMonth, limitReached, recordCall, failureLine,
+};

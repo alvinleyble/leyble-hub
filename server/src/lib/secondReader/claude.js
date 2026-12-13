@@ -8,7 +8,14 @@
 // The photo is sent once, at the size it arrived, as an image block beside the
 // instruction; the answer is held to our JSON schema by structured outputs
 // (output_config.format). Thinking cannot be turned off on this model; effort is set
-// explicitly.
+// explicitly. The image's media type is read from its bytes, never from its name or the
+// device's Content-Type: the API refuses a block whose declared type is not what the
+// bytes are. A photo the API would refuse anyway (not JPEG/PNG/GIF/WebP, or over its
+// per-image size) is not sent.
+//
+// When there is no reading, why is kept (ReaderError.detail): the API's status, error
+// type, message and request id, or the stop reason. Never the key, the photo, the
+// reading or a header.
 
 const Anthropic = require('@anthropic-ai/sdk');
 const { ReaderError } = require('./errors');
@@ -19,7 +26,44 @@ const TIMEOUT_MS = 90_000;
 // default when no price setting is given. Change both if SECOND_READER_MODEL changes.
 const prices = { input: 4, output: 20 };
 
-const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+// The API's limit on one image: 10 MB once base64-encoded (Vision, "Image size limits").
+// A photo the server keeps may be up to 10 MB before encoding (lib/paperPhotos.js).
+const MAX_IMAGE_BASE64_BYTES = 10 * 1024 * 1024;
+const MESSAGE_MAX = 500;
+
+/** The image type its first bytes say it is, of the four the API takes; else null. */
+function imageTypeOf(bytes) {
+  const b = Buffer.from(bytes || []);
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (b.length >= 6 && /^GIF8[79]a$/.test(b.subarray(0, 6).toString('latin1'))) return 'image/gif';
+  if (b.length >= 12 && b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  return null;
+}
+
+/** A message cut to a sane length, with anything shaped like a key taken out. */
+function safeMessage(m) {
+  if (m === null || m === undefined) return null;
+  const t = String(typeof m === 'string' ? m : JSON.stringify(m))
+    .replace(/sk-ant-[A-Za-z0-9_-]+/g, '[key]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!t) return null;
+  return t.length > MESSAGE_MAX ? `${t.slice(0, MESSAGE_MAX - 1)}…` : t;
+}
+
+/** Why an SDK error happened, as the API said it: nothing from the request, no header. */
+function detailOf(err) {
+  const pick = (v) => (v === null || v === undefined || v === '' ? undefined : v);
+  const d = {
+    status: pick(Number.isFinite(Number(err?.status)) ? Number(err.status) : null),
+    type: pick(err instanceof Anthropic.APIError ? err.type : null) ?? pick(err?.name),
+    message: pick(safeMessage(err instanceof Anthropic.APIError ? err.apiMessage ?? err.message : err?.message)),
+    request_id: pick(typeof err?.requestID === 'string' ? err.requestID.slice(0, 100) : null),
+    error_code: pick(typeof err?.errorCode === 'string' ? err.errorCode.slice(0, 100) : null),
+  };
+  return Object.fromEntries(Object.entries(d).filter(([, v]) => v !== undefined));
+}
 
 const configured = (env = process.env) => Boolean(String(env.ANTHROPIC_API_KEY || '').trim());
 const modelOf = (env = process.env) => String(env.SECOND_READER_MODEL || '').trim() || DEFAULT_MODEL;
@@ -60,7 +104,20 @@ function kindOf(err) {
 
 async function read({ bytes, mimeType, instruction, schema }) {
   const model = modelOf();
-  const mediaType = IMAGE_TYPES.has(mimeType) ? mimeType : 'image/jpeg';
+  const mediaType = imageTypeOf(bytes);
+  if (!mediaType) {
+    throw new ReaderError('unusable', {
+      model,
+      detail: { message: safeMessage(`Not sent: the photo is not a JPEG, PNG, GIF or WebP (it came as ${mimeType || 'no type'}).`) },
+    });
+  }
+  const data = Buffer.from(bytes).toString('base64');
+  if (data.length > MAX_IMAGE_BASE64_BYTES) {
+    throw new ReaderError('unusable', {
+      model,
+      detail: { message: `Not sent: the photo is ${data.length} bytes once encoded, over the API's ${MAX_IMAGE_BASE64_BYTES}-byte limit for one image.` },
+    });
+  }
   let res;
   try {
     res = await sdk().messages.create({
@@ -70,24 +127,40 @@ async function read({ bytes, mimeType, instruction, schema }) {
       messages: [{
         role: 'user',
         content: [
-          { type: 'image', source: { type: 'base64', media_type: mediaType, data: Buffer.from(bytes).toString('base64') } },
+          { type: 'image', source: { type: 'base64', media_type: mediaType, data } },
           { type: 'text', text: instruction },
         ],
       }],
     });
   } catch (err) {
-    throw new ReaderError(kindOf(err), { model });
+    throw new ReaderError(kindOf(err), { model, detail: detailOf(err) });
   }
   const usage = usageOf(res);
-  if (res?.stop_reason !== 'end_turn') throw new ReaderError('unusable', { usage, model });
+  if (res?.stop_reason !== 'end_turn') {
+    const category = res?.stop_details?.category;
+    throw new ReaderError('unusable', {
+      usage,
+      model,
+      detail: {
+        stop_reason: safeMessage(res?.stop_reason) || 'none',
+        ...(typeof category === 'string' ? { message: safeMessage(`Refusal category: ${category}`) } : {}),
+        ...(typeof res?._request_id === 'string' ? { request_id: res._request_id.slice(0, 100) } : {}),
+      },
+    });
+  }
   const textBlock = (res.content || []).find((b) => b.type === 'text');
   let answer;
   try {
     answer = JSON.parse(textBlock?.text ?? '');
   } catch {
-    throw new ReaderError('unusable', { usage, model });
+    throw new ReaderError('unusable', {
+      usage, model, detail: { stop_reason: 'end_turn', message: 'The answer was not JSON.' },
+    });
   }
   return { answer, usage, model };
 }
 
-module.exports = { name: 'claude', configured, read, prices, kindOf, DEFAULT_MODEL, __setClient };
+module.exports = {
+  name: 'claude', configured, read, prices, kindOf, detailOf, imageTypeOf, safeMessage,
+  DEFAULT_MODEL, MAX_IMAGE_BASE64_BYTES, __setClient,
+};

@@ -54,7 +54,12 @@ function currentAdapter(env = process.env) {
 
 // ── What is asked for ────────────────────────────────────────────────────────
 
-const text = { anyOf: [{ type: 'string' }, { type: 'null' }] };
+// A value as printed, or "" when it is not on the page or cannot be read. Never a
+// nullable anyOf: the API allows at most 16 union-typed parameters across a request's
+// schemas (structured outputs, "Schema complexity limits"), and SIV_SCHEMA has 27 of
+// these fields — a nullable one refused every call with a 400 before the page was read.
+// clean() below reads "" (and a null, should a reader send one) as nothing read.
+const text = { type: 'string' };
 const obj = (properties) => ({
   type: 'object', properties, required: Object.keys(properties), additionalProperties: false,
 });
@@ -96,7 +101,7 @@ const SIV_SCHEMA = obj({
 
 const SIV_INSTRUCTION = [
   'This photo is one page of a supplier\'s Delivery Receipt (an SIV). Copy what is printed on it into the fields.',
-  'Copy each value exactly as it is printed. Give null for any value that is not on this page or that you cannot read with certainty.',
+  'Copy each value exactly as it is printed. Give an empty string ("") for any value that is not on this page or that you cannot read with certainty.',
   'Never work a value out from other values, never correct a value that looks wrong, and never guess.',
   'delivery_no, order_no and load_no are the numbers after "Delivery No", "Ord.No" and "Load No". date is the value after "Date:" as printed.',
   'payment_terms_days is the number of days in "Payment terms: ... day from billing day". page_number and page_count come from "Page: n of n".',
@@ -223,10 +228,10 @@ const MANIFEST_SCHEMA = obj({
 
 const MANIFEST_INSTRUCTION = [
   'This photo is one page of a supplier\'s Load Manifest: the list of what one truck carries. Copy what is printed on it into the fields.',
-  'Copy each value exactly as it is printed. Give null for any value that is not on this page or that you cannot read with certainty.',
+  'Copy each value exactly as it is printed. Give an empty string ("") for any value that is not on this page or that you cannot read with certainty.',
   'Never work a value out from other values, never correct a value that looks wrong, and never guess.',
   'shipment_no is the number after "Shipment Number". delivery_date is the value after "Delivery Date" as printed. page_number and page_count come from "Page n of n".',
-  'rows: one entry per row of the product table, in printed order. An article row has kind "article", its 6-digit article number, its description and its quantity (cases). A "Sub-Total" row has kind "sub_total", its quantity as cases, and null article_no and description.',
+  'rows: one entry per row of the product table, in printed order. An article row has kind "article", its 6-digit article number, its description and its quantity (cases). A "Sub-Total" row has kind "sub_total", its quantity as cases, and an empty article_no and description.',
   'Leave out the EMPTIES block and everything under it. total_delivered is the quantity after "Total For Delivered Products".',
 ].join('\n');
 
@@ -282,7 +287,9 @@ const PAGES = {
 
 /**
  * Read one page of either paper.
- * @returns {Promise<{ ok: true, reading, usage, model } | { ok: false, kind, usage?, model? }>}
+ * @returns {Promise<{ ok: true, reading, usage, model } | { ok: false, kind, usage?, model?, detail? }>}
+ * `detail` says why there is no reading, in the reader's own words where it gave any
+ * (errors.js); never the photo, a reading or a key.
  */
 async function readPage(kind, { bytes, mimeType }, { adapter = currentAdapter() } = {}) {
   const page = PAGES[kind];
@@ -291,13 +298,22 @@ async function readPage(kind, { bytes, mimeType }, { adapter = currentAdapter() 
   try {
     out = await adapter.read({ bytes, mimeType, instruction: page.instruction, schema: page.schema });
   } catch (err) {
-    const why = err instanceof ReaderError ? err.kind : NO_READING.unreachable;
-    return { ok: false, kind: why, usage: err?.usage || null, model: err?.model || null };
+    const reader = err instanceof ReaderError;
+    return {
+      ok: false,
+      kind: reader ? err.kind : NO_READING.unreachable,
+      usage: err?.usage || null,
+      model: err?.model || null,
+      detail: reader ? err.detail || null : { message: 'The reader failed in an unexpected way.' },
+    };
   }
   try {
     return { ok: true, reading: page.toReading(out.answer), usage: out.usage, model: out.model };
   } catch {
-    return { ok: false, kind: NO_READING.unusable, usage: out.usage, model: out.model };
+    return {
+      ok: false, kind: NO_READING.unusable, usage: out.usage, model: out.model,
+      detail: { message: 'The answer did not have the shape of a reading.' },
+    };
   }
 }
 

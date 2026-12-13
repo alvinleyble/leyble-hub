@@ -31,6 +31,7 @@ const photos = require('../src/lib/paperPhotos');
 const store = require('../src/lib/paperPhotoStore');
 
 const MIGRATION = fs.readFileSync(path.join(__dirname, '../db/migrations/059_paper_photos.sql'), 'utf8');
+const MIGRATION_064 = fs.readFileSync(path.join(__dirname, '../db/migrations/064_second_reader_call_error.sql'), 'utf8');
 
 // A made-up SIV page answer, every value as text, the way a reader returns it.
 const ANSWER = {
@@ -52,7 +53,7 @@ const ANSWER = {
 let seq = 0;
 const fakePhoto = (size = 2048) => {
   const b = crypto.randomBytes(size);
-  b[0] = 0xff; b[1] = 0xd8; seq += 1; // looks like the start of a JPEG; the rest is noise
+  b[0] = 0xff; b[1] = 0xd8; b[2] = 0xff; seq += 1; // starts like a JPEG; the rest is noise
   return b;
 };
 
@@ -92,8 +93,50 @@ describe('the seam: a reader\'s answer becomes our reading', () => {
       if (s?.type === 'array') walk(s.items);
     };
     walk(secondReader.SIV_SCHEMA);
+    walk(secondReader.MANIFEST_SCHEMA);
     assert.match(secondReader.SIV_INSTRUCTION, /exactly as it is printed/);
     assert.match(secondReader.SIV_INSTRUCTION, /never guess/);
+  });
+
+  it('keeps both schemas inside the API\'s structured-output limits', () => {
+    // Structured outputs, "Schema complexity limits": at most 16 parameters with union
+    // types (anyOf / a type array) and 24 optional parameters across a request's schemas.
+    // SIV_SCHEMA once had 27 nullable anyOf fields, and every real call was refused.
+    const tally = (s, t = { unions: 0, optional: 0 }) => {
+      if (!s || typeof s !== 'object') return t;
+      if (Array.isArray(s.anyOf) || Array.isArray(s.type)) t.unions += 1;
+      if (s.type === 'object') {
+        t.optional += Object.keys(s.properties).filter((k) => !(s.required || []).includes(k)).length;
+        Object.values(s.properties).forEach((v) => tally(v, t));
+      }
+      if (s.type === 'array') tally(s.items, t);
+      (s.anyOf || []).forEach((v) => tally(v, t));
+      return t;
+    };
+    for (const schema of [secondReader.SIV_SCHEMA, secondReader.MANIFEST_SCHEMA]) {
+      const t = tally(schema);
+      assert.ok(t.unions <= 16, `union-typed parameters: ${t.unions}`);
+      assert.ok(t.optional <= 24, `optional parameters: ${t.optional}`);
+      assert.equal(t.unions, 0, 'no nullable fields at all: "" stands for nothing read');
+    }
+    assert.match(secondReader.SIV_INSTRUCTION, /empty string/);
+    assert.match(secondReader.MANIFEST_INSTRUCTION, /empty string/);
+  });
+
+  it('reads an empty string from the reader as nothing read', () => {
+    const blank = Object.fromEntries(Object.entries(ANSWER).map(([k, v]) => [k, typeof v === 'string' ? '' : v]));
+    blank.items = [{ article_no: '', description: '', cases: '', unit_price: '', amount: '', cash_discount_per_case: '', cash_discount_amount: '' }];
+    const r = secondReader.toSivReading(blank);
+    assert.deepEqual(r.header, { delivery_no: null, order_no: null, load_no: null, date: null, terms_days: null, page: null });
+    assert.deepEqual(r.items[0], { article_no: null, description: null, cases: null, unit_price: null, amount: null, disc_case: null, disc_amount: null });
+    assert.deepEqual(r.summary, { products: null, discount: null, containers: null, total: null });
+    const m = secondReader.toManifestReading({
+      shipment_no: '', delivery_date: '', page_number: '', page_count: '', total_delivered: '',
+      rows: [{ kind: 'article', article_no: '900001', description: '', cases: '10' }, { kind: 'sub_total', article_no: '', description: '', cases: '10' }],
+    });
+    assert.equal(m.shipment_no, null);
+    assert.deepEqual(m.products, [{ article_no: '900001', description: null, cases: 10 }]);
+    assert.deepEqual(m.subtotals, [10]);
   });
 
   it('picks the reader from the setting; with no key it is off; the stand-in never in production', () => {
@@ -126,12 +169,13 @@ describe('the Claude adapter, through a fake SDK client', () => {
   });
   after(() => claude.__setClient(null));
 
-  const read = (bytes = Buffer.from('photo bytes'), mimeType = 'image/png') => secondReader.readSivPage(
+  const read = (bytes = fakePhoto(512), mimeType = 'image/jpeg') => secondReader.readSivPage(
     { bytes, mimeType }, { adapter: claude });
+  const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), crypto.randomBytes(64)]);
 
   it('sends the photo once, as it came, with our schema as the answer\'s format', async () => {
     const bytes = fakePhoto(512);
-    const out = await read(bytes, 'image/png');
+    const out = await read(bytes, 'image/jpeg');
     assert.equal(out.ok, true);
     assert.equal(out.reading.header.delivery_no, '809000001');
     assert.deepEqual(out.usage, { input_tokens: 1500, output_tokens: 800 });
@@ -141,9 +185,41 @@ describe('the Claude adapter, through a fake SDK client', () => {
     assert.deepEqual(body.output_config.format, { type: 'json_schema', schema: secondReader.SIV_SCHEMA });
     const [image, text] = body.messages[0].content;
     assert.equal(image.type, 'image');
-    assert.deepEqual(image.source, { type: 'base64', media_type: 'image/png', data: bytes.toString('base64') });
+    assert.deepEqual(image.source, { type: 'base64', media_type: 'image/jpeg', data: bytes.toString('base64') });
     assert.equal(text.text, secondReader.SIV_INSTRUCTION);
     assert.equal(body.thinking, undefined, 'thinking is not turned off (this model refuses that)');
+    assert.deepEqual(body.output_config, { effort: 'medium', format: { type: 'json_schema', schema: secondReader.SIV_SCHEMA } });
+    assert.equal(body.max_tokens, 16000);
+    assert.deepEqual(Object.keys(body).sort(), ['max_tokens', 'messages', 'model', 'output_config'],
+      'nothing else: no tool_choice, no prefill, no sampling settings');
+  });
+
+  it('declares the type the bytes are, never the type the photo came with', async () => {
+    assert.equal(claude.imageTypeOf(fakePhoto(16)), 'image/jpeg');
+    assert.equal(claude.imageTypeOf(PNG), 'image/png');
+    assert.equal(claude.imageTypeOf(Buffer.from('GIF89a......')), 'image/gif');
+    assert.equal(claude.imageTypeOf(Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8 ')])), 'image/webp');
+    assert.equal(claude.imageTypeOf(Buffer.concat([Buffer.alloc(4), Buffer.from('ftypheic')])), null, 'HEIC is not one the API takes');
+    assert.equal(claude.imageTypeOf(Buffer.alloc(0)), null);
+
+    await read(PNG, 'image/jpeg');
+    assert.equal(sent[0].messages[0].content[0].source.media_type, 'image/png', 'a PNG named as a JPEG goes as a PNG');
+    await read(fakePhoto(64), 'application/octet-stream');
+    assert.equal(sent[1].messages[0].content[0].source.media_type, 'image/jpeg');
+  });
+
+  it('does not send a photo the API would refuse, and says why', async () => {
+    const heic = await read(Buffer.concat([Buffer.alloc(4), Buffer.from('ftypheic'), crypto.randomBytes(32)]), 'image/heic');
+    assert.equal(heic.ok, false);
+    assert.equal(heic.kind, 'unusable');
+    assert.match(heic.detail.message, /not a JPEG, PNG, GIF or WebP \(it came as image\/heic\)/);
+    const big = fakePhoto(Math.ceil((claude.MAX_IMAGE_BASE64_BYTES / 4) * 3) + 3);
+    const over = await read(big);
+    assert.equal(over.kind, 'unusable');
+    assert.match(over.detail.message, /over the API's 10485760-byte limit/);
+    assert.equal(sent.length, 0, 'neither was sent');
+    const under = fakePhoto(Math.floor((claude.MAX_IMAGE_BASE64_BYTES / 4) * 3));
+    assert.equal((await read(under)).ok, true, 'just under the limit is sent');
   });
 
   it('takes the model from SECOND_READER_MODEL', async () => {
@@ -163,7 +239,37 @@ describe('the Claude adapter, through a fake SDK client', () => {
       assert.equal(out.ok, false);
       assert.equal(out.kind, 'unusable');
       assert.deepEqual(out.usage, { input_tokens: 10, output_tokens: 5 });
+      assert.equal(out.detail.stop_reason, r.stop_reason, 'the stop reason is kept');
     }
+  });
+
+  it('keeps the API\'s own reason for a refused request, and never the key, the photo or a header', async () => {
+    const key = 'sk-ant-usr-not-a-real-key-0123456789';
+    const headers = new Headers({ 'request-id': 'req_011test', 'x-api-key': key, 'anthropic-workspace-id': 'wrkspc_test' });
+    const body = { type: 'error', error: { type: 'invalid_request_error', message: `output_config.format.schema: too many parameters with union types (27 > 16). key ${key} ${'x'.repeat(800)}` } };
+    const err = Anthropic.APIError.generate(400, body, undefined, headers);
+    assert.ok(err instanceof Anthropic.BadRequestError);
+    reply = async () => { throw err; };
+    const photo = fakePhoto(256);
+    const out = await read(photo);
+    assert.equal(out.kind, 'unusable');
+    assert.equal(out.detail.status, 400);
+    assert.equal(out.detail.type, 'invalid_request_error');
+    assert.equal(out.detail.request_id, 'req_011test');
+    assert.match(out.detail.message, /^output_config\.format\.schema: too many parameters with union types \(27 > 16\)/);
+    assert.ok(out.detail.message.length <= 500, 'cut to 500 characters');
+    const kept = JSON.stringify(out.detail);
+    assert.ok(!kept.includes(key) && !kept.includes('sk-ant-'), 'never the key');
+    assert.ok(!kept.includes('wrkspc_test') && !kept.includes('x-api-key'), 'never a header');
+    assert.ok(!kept.includes(photo.toString('base64').slice(0, 40)), 'never the photo');
+    assert.deepEqual(Object.keys(out.detail).sort(), ['message', 'request_id', 'status', 'type']);
+
+    // A connection failure has no status or request id: its own name and message.
+    reply = async () => { throw new Anthropic.APIConnectionTimeoutError(); };
+    const down = await read();
+    assert.equal(down.kind, 'unreachable');
+    assert.equal(down.detail.type, 'APIConnectionTimeoutError');
+    assert.equal(down.detail.status, undefined);
   });
 
   it('each SDK error becomes its own kind', async () => {
@@ -207,6 +313,12 @@ describe('migration 059', () => {
       await client.query('BEGIN');
       await client.query(MIGRATION);
       await client.query(MIGRATION);
+      await client.query(MIGRATION_064);
+      await client.query(MIGRATION_064);
+      const { rows: [col] } = await client.query(
+        `SELECT data_type, is_nullable FROM information_schema.columns
+          WHERE table_name = 'second_reader_calls' AND column_name = 'error_detail'`);
+      assert.deepEqual(col, { data_type: 'jsonb', is_nullable: 'YES' }, 'migration 064: one nullable column, twice over');
       const { rows } = await client.query(
         `SELECT table_name FROM information_schema.tables
           WHERE table_name IN ('paper_photos', 'paper_photo_bytes', 'second_reader_calls') ORDER BY 1`);
@@ -348,8 +460,8 @@ describe('photos kept on the server, and their second reading (routes)', () => {
     const again = await call(`/incoming/photos/${id}/reading`, { method: 'POST', body: {} });
     assert.deepEqual(again.body.reading, first.body.reading);
     assert.equal(adapterCalls.length, 1, 'the reader was asked once');
-    const { rows } = await db.query('SELECT outcome, input_tokens, output_tokens, cost_usd::float8 AS cost FROM second_reader_calls WHERE photo_id = $1', [id]);
-    assert.deepEqual(rows, [{ outcome: 'read', input_tokens: 1000, output_tokens: 500, cost: 0.014 }]);
+    const { rows } = await db.query('SELECT outcome, input_tokens, output_tokens, cost_usd::float8 AS cost, error_detail FROM second_reader_calls WHERE photo_id = $1', [id]);
+    assert.deepEqual(rows, [{ outcome: 'read', input_tokens: 1000, output_tokens: 500, cost: 0.014, error_detail: null }]);
   });
 
   it('a load manifest page is read too, asked for as a manifest (migration 063)', async () => {
@@ -403,6 +515,29 @@ describe('photos kept on the server, and their second reading (routes)', () => {
     } finally {
       delete process.env.SECOND_READER_MONTHLY_LIMIT_USD;
     }
+  });
+
+  it('keeps why a call gave no reading on its row, and logs one line of it', async () => {
+    const detail = { status: 400, type: 'invalid_request_error', message: 'Schema is too complex for compilation.', request_id: 'req_011route' };
+    adapterReply = async () => { throw new ReaderError('unusable', { model: 'claude-opus-5-5', detail }); };
+    const { body: { id } } = await upload(fakePhoto());
+    const logged = [];
+    const warn = console.warn;
+    console.warn = (...a) => logged.push(a.join(' '));
+    let r;
+    try {
+      r = await call(`/incoming/photos/${id}/reading`, { method: 'POST', body: {} });
+    } finally {
+      console.warn = warn;
+    }
+    assert.deepEqual([r.body.no_reading, r.body.error], ['unusable', 'The second reader\'s answer could not be used.'],
+      'the app is told exactly what it was told before');
+    assert.equal(r.body.detail, undefined, 'the reason stays on the server');
+    const { rows } = await db.query('SELECT outcome, model, error_detail FROM second_reader_calls WHERE photo_id = $1', [id]);
+    assert.deepEqual(rows, [{ outcome: 'unusable', model: 'claude-opus-5-5', error_detail: detail }]);
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0], `[second-reader] no reading: photo ${id}, stand-in claude-opus-5-5, unusable, status 400, `
+      + 'type invalid_request_error, request req_011route, message "Schema is too complex for compilation."');
   });
 
   it('the guard counts this month\'s calls and stops at the limit', async () => {
