@@ -17,7 +17,8 @@
 //                            away on the tablet) → { discarded }
 //
 // A photo is never part of any other answer, and never part of what a device downloads
-// to work offline. Nothing here logs a photo, a reading or a key.
+// to work offline. Nothing here logs a photo, a reading or a key; a call with no reading
+// logs one line of why (the reader API's status, type, message and request id).
 
 const express = require('express');
 const db = require('../db');
@@ -106,11 +107,16 @@ router.post('/:id/reading', async (req, res) => {
     if (!bytes) return res.status(404).json({ error: 'Photo not found' });
     const out = await secondReader.readPage(photo.kind, { bytes, mimeType: photo.mime_type }, { adapter });
     const cost = spending.costUsd(out.usage, spending.pricesFor(adapter));
-    await spending.recordCall(db, {
+    const call = {
       photoId: id, reader: adapter.name || 'reader', model: out.model, outcome: out.ok ? 'read' : out.kind,
-      usage: out.usage, cost, reading: out.ok ? out.reading : null, userId: req.user.id,
-    });
-    if (!out.ok) return noReading(out.kind);
+      usage: out.usage, cost, reading: out.ok ? out.reading : null, detail: out.ok ? null : out.detail || null,
+      userId: req.user.id,
+    };
+    await spending.recordCall(db, call);
+    if (!out.ok) {
+      console.warn(spending.failureLine(call)); // why, for Render's log: never the photo, a reading or a key
+      return noReading(out.kind);
+    }
     return res.json({ photo_id: id, reading: out.reading });
   } catch {
     return fail(res);
