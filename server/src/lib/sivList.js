@@ -12,6 +12,7 @@
 
 const { sivSummary } = require('./sivReturns');
 const { comparePartnerKonnect, manilaDay } = require('./partnerKonnectCheck');
+const { archiveDayOf } = require('./sivArchive');
 
 /** Every live SIV (a Delivery No., not voided), newest truck first, with its summary. */
 async function listSivs(runner) {
@@ -20,7 +21,8 @@ async function listSivs(runner) {
             sd.supplier_name, sd.truckload_id, sd.payment_terms_days, sd.printed_total,
             sd.containers_amount, sd.total_rule, sd.invoice_date::text AS invoice_date,
             COALESCE(t.received_at, sd.received_at) AS received_at,
-            to_char(COALESCE(t.received_at, sd.received_at) AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') AS truck_day
+            to_char(COALESCE(t.received_at, sd.received_at) AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') AS truck_day,
+            t.received_at AS truckload_received_at
        FROM supplier_deliveries sd
        LEFT JOIN supplier_truckloads t ON t.id = sd.truckload_id
       WHERE sd.voided_at IS NULL AND sd.delivery_no IS NOT NULL
@@ -56,8 +58,12 @@ async function listSivs(runner) {
   const itemsBy = by(items);
   const emptiesBy = by(empties);
   const returnedBy = by(returned);
-  return sivs.map((d) => ({
+  return sivs.map(({ truckload_received_at: truckloadReceivedAt, ...d }) => ({
     ...d,
+    // The day the 60 days count from (lib/sivArchive.js). Every SIV stays in this list
+    // archived or not, so the AR check and an older app see all of them; the device
+    // works out from this day whether the first screen shows it.
+    archive_day: archiveDayOf({ truckloadReceivedAt, printedDate: d.invoice_date }),
     ...sivSummary({
       printed_total: d.printed_total,
       containers_amount: d.containers_amount,
