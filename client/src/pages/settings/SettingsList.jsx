@@ -8,6 +8,8 @@ import { usePrinter } from '../../context/PrinterContext';
 import { getAppInfo } from '../../version/appVersion';
 import ShowEverythingSwitch from './ShowEverythingSwitch';
 import PartnerKonnectLoginRow from './PartnerKonnectLoginRow';
+import ArDailyReadingRow from './ArDailyReadingRow';
+import { useShowEverything } from '../../config/showEverything';
 
 // The Settings screen itself: one row per sub-setting — icon, name, a one-line summary
 // and a chevron. Tapping a row opens that sub-setting on its own screen
@@ -44,6 +46,8 @@ export default function SettingsList({
   userName, userId = null, receiptSummary, native = Capacitor.isNativePlatform(),
 }) {
   const about = useAboutSummary(native);
+  // The AR daily reading belongs to Incoming Supplies, so it shows only with the switch on.
+  const { showEverything } = useShowEverything();
 
   const summaries = {
     profile: userName,
@@ -83,6 +87,7 @@ export default function SettingsList({
         </ul>
       </nav>
       <ShowEverythingSwitch />
+      {showEverything && <ArDailyReadingRow />}
       {native && userId !== null && <PartnerKonnectLoginRow userId={userId} />}
     </Page>
   );

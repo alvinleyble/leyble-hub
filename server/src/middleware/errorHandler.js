@@ -19,6 +19,14 @@ function classifyDbError(err) {
 }
 
 function errorHandler(err, req, res, next) {
+  // A body that did not parse is never logged or echoed: express.json keeps the raw text
+  // on the error (`body`), and JSON.parse's own message quotes part of it — on the daily
+  // reading's login route (routes/partnerkonnect.js) that text is the AR login.
+  if (err?.type === 'entity.parse.failed' || err?.type === 'entity.too.large' || err?.type === 'encoding.unsupported') {
+    console.error(`Request body refused (${err.type}) on ${req.method} ${req.baseUrl || ''}${req.path || ''}`);
+    return res.status(err.status || 400).json({ error: 'The request body could not be read.' });
+  }
+  if (err && typeof err === 'object' && 'body' in err) delete err.body;
   console.error(err);
   const isProduction = process.env.NODE_ENV === 'production';
 
