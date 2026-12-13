@@ -29,6 +29,8 @@ const DELIVERY_NO_INDEX = 'supplier_deliveries_delivery_no_live_uniq';
 
 const CANCEL_REASONS = new Set(['wrong_item', 'wrong_booking', 'sotex', 'other']);
 
+const { deleteVoidedSiv } = require('../lib/deleteForGood');
+
 const router = express.Router();
 router.use(requireAuth);
 // The truckload and its load manifest (migration 054). Registered first: GET /:id below
@@ -1126,6 +1128,29 @@ router.delete('/:id', async (req, res, next) => {
   } catch (err) {
     await client.query('ROLLBACK');
     next(err);
+  } finally {
+    client.release();
+  }
+});
+
+// DELETE /api/v1/incoming/sivs/:id — delete a VOIDED SIV for good, alone: its lines,
+// empties and photos go; its truckload stays, with one line in its history naming it
+// (lib/deleteForGood.js). A live SIV is refused (409 `not_voided`), whatever the device
+// sends. Stock does not move: voiding already took it back. Needs a connection.
+router.delete('/sivs/:id', async (req, res, next) => {
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const out = await deleteVoidedSiv(client, req.params.id, req.user.id);
+    if (out.refuse) {
+      await client.query('ROLLBACK');
+      return res.status(out.refuse.status).json(out.refuse.body);
+    }
+    await client.query('COMMIT');
+    return res.json({ deleted: true, ...out.deleted });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    return next(err);
   } finally {
     client.release();
   }

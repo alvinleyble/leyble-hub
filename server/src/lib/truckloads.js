@@ -103,8 +103,8 @@ async function createTruckload(client, { receivedAt, numberKey, userId, clientKe
  *   4. a new truckload, on the day the device gave — a first guess when `daySource`
  *      says so (migration 060). Joining an existing truckload never touches its day.
  *
- * A target that has been voided in the meantime is passed over (so a paper entered
- * blind into it is never lost) and `passedOver` names it for the history. Locks the
+ * A target that has been voided (or deleted for good) in the meantime is passed over
+ * (so a paper entered blind into it is never lost) and `passedOver` names it for the history. Locks the
  * chosen truckload row for the rest of the transaction.
  */
 async function placeInTruckload(client, {
@@ -115,12 +115,13 @@ async function placeInTruckload(client, {
 
   if (truckloadId) {
     const t = await lockTruckload(client, truckloadId);
-    if (!t) throw httpError(404, 'Truckload not found');
-    if (!t.voided_at) {
+    if (t && !t.voided_at) {
       await rememberClientKey(client, truckloadKey, t.id);
       return { truckload: t, how: 'chosen', passedOver };
     }
-    passedOver = t.id;
+    // Voided, or voided and then deleted for good (lib/deleteForGood.js) while a paper
+    // entered into it waited on a device: passed over the same way, never refused.
+    passedOver = t ? t.id : Number(truckloadId);
   }
 
   if (truckloadKey) {

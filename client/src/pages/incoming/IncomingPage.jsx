@@ -10,7 +10,7 @@ import Spinner from '../../components/ui/Spinner';
 import Button from '../../components/ui/Button';
 import OfflineBanner from '../../components/ui/OfflineBanner';
 import { loadWithCache, TRUCKLOADS_CACHE } from '../../offline/backOfficeCache.js';
-import { mergeTruckloads, queuedPapers } from '../../offline/truckloads.js';
+import { forgetDeletedTruckloads, mergeTruckloads, queuedPapers } from '../../offline/truckloads.js';
 import { loadSivList, mergeSivRows } from '../../offline/sivList.js';
 import { subscribeOutbox } from '../../offline/outbox.js';
 import { loadArticleMatches } from '../../offline/articleMatches.js';
@@ -19,7 +19,7 @@ import TruckloadPanel from './TruckloadPanel.jsx';
 import DeliveryFormModal from './DeliveryFormModal.jsx';
 import PhotoFillScreen from './photo/PhotoFillScreen.jsx';
 import PartnerKonnectScreen from './partnerkonnect/PartnerKonnectScreen.jsx';
-import SivSheet, { dayOf, filterLines, isArchivedLine, sheetLines } from './SivSheet.jsx';
+import SivSheet, { dayOf, filterLines, isArchivedLine, isVoidedLine, sheetLines } from './SivSheet.jsx';
 import { listSessions, subscribePhotoSessions } from '../../offline/paperPhotos.js';
 import { loadPartnerKonnectCheck } from '../../offline/partnerKonnectCheck.js';
 import { fmtDay } from './TruckloadDialogs.jsx';
@@ -31,7 +31,8 @@ import { plural } from './truckloadStatus.js';
 //
 // An archived SIV — sixty days after its truck came (utils/sivArchive.js) — is off the
 // sheet and listed through the filter. Only the screen leaves it out: the AR check, its
-// "no papers yet" line, Returns and stock all still count it.
+// "no papers yet" line, Returns and stock all still count it. A voided truckload's grey
+// line is left out the same way, until "Show voided" is on.
 //
 // The truckload list (migration 054) is still read, not shown: entering papers, the
 // duplicate Delivery No check and opening a line all need it.
@@ -53,6 +54,8 @@ export default function IncomingPage({ now: nowProp } = {}) {
   // The archived SIVs, sixty days after their truck came, are listed only through this
   // filter (and then only they are).
   const [archived, setArchived] = useState(false);
+  // A voided truckload's line, only with "Show voided".
+  const [showVoided, setShowVoided] = useState(false);
 
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt]   = useState(null);
@@ -74,6 +77,12 @@ export default function IncomingPage({ now: nowProp } = {}) {
     if (!silent) setLoading(true);
     const [held, sivs, ar] = await Promise.all([
       loadWithCache(TRUCKLOADS_CACHE, () => api.get('/incoming/truckloads'), { dateField: 'received_at' })
+        .then(async (out) => {
+          // The whole list, live: what was deleted for good since leaves the truckloads
+          // this device holds opened, too.
+          if (!out.fromCache) await forgetDeletedTruckloads(out.data);
+          return out;
+        })
         .catch(() => null),
       loadSivList(),
       // An older server, or nothing held offline: no line, nothing else changes.
@@ -140,8 +149,9 @@ export default function IncomingPage({ now: nowProp } = {}) {
   // its next refresh.
   const now = useMemo(() => nowProp || new Date(), [nowProp, lines]);
   const archivedCount = useMemo(() => lines.filter((l) => isArchivedLine(l, now)).length, [lines, now]);
-  const shown = useMemo(() => filterLines(lines, { query, fromDate, toDate, archived, now }),
-    [lines, query, fromDate, toDate, archived, now]);
+  const voidedCount = useMemo(() => lines.filter(isVoidedLine).length, [lines]);
+  const shown = useMemo(() => filterLines(lines, { query, fromDate, toDate, archived, voided: showVoided, now }),
+    [lines, query, fromDate, toDate, archived, showVoided, now]);
   const hasFilters = Boolean(query.trim() || fromDate || toDate);
 
   const openLine = (l) => {
@@ -166,6 +176,7 @@ export default function IncomingPage({ now: nowProp } = {}) {
 
   const activeFilters = [
     archived && { key: 'archived', label: 'Archived', onRemove: () => setArchived(false) },
+    showVoided && { key: 'voided', label: 'Showing voided', onRemove: () => setShowVoided(false) },
     fromDate && { key: 'from', label: `From ${fmtDay(fromDate)}`, onRemove: () => setFromDate('') },
     toDate && { key: 'to', label: `To ${fmtDay(toDate)}`, onRemove: () => setToDate('') },
   ].filter(Boolean);
@@ -233,6 +244,11 @@ export default function IncomingPage({ now: nowProp } = {}) {
                 </select>
               </FilterField>
             </div>
+            <label className="sm:col-span-2 flex items-center gap-3 min-h-[48px] cursor-pointer select-none">
+              <input type="checkbox" checked={showVoided} onChange={(e) => setShowVoided(e.target.checked)}
+                     className="w-6 h-6 accent-blue-700" data-testid="siv-list-voided-filter" />
+              <span className="text-base text-slate-800 font-medium">Show voided ({voidedCount})</span>
+            </label>
             <FilterField label="From">
               <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)}
                      className={FILTER_INPUT} aria-label="From date" />

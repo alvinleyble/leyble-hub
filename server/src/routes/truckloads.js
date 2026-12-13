@@ -19,6 +19,7 @@ const {
   createTruckload, placeInTruckload, truckloadCheck, afterPapersChanged, syncTruckloadDay,
   truckloadLabels, dayText, allQueries,
 } = require('../lib/truckloads');
+const { deleteVoidedTruckload } = require('../lib/deleteForGood');
 
 const router = express.Router();
 
@@ -138,6 +139,8 @@ async function getManifest(id, runner = db) {
 // ─── Reading truckloads ────────────────────────────────────────────────────────
 
 // GET /api/v1/incoming/truckloads — one row per truckload, newest truck first.
+// `voided_siv_ids` lists the voided SIVs still in it, so a device can drop from the
+// truckloads it holds opened one deleted for good since (offline/truckloads.js).
 //
 // `q` finds a truckload by any of its papers' numbers (Delivery No, Load No, Ord.No,
 // Shipment Number — leading zeros ignored) or its supplier. `status` narrows to one of
@@ -175,7 +178,9 @@ router.get('/truckloads', async (req, res, next) => {
               COALESCE(s.siv_count, 0)::int AS siv_count,
               COALESCE(s.cases_total, 0)::int AS cases_total,
               COALESCE(s.total_differs, FALSE) AS total_differs,
-              COALESCE(k.client_keys, '{}') AS client_keys
+              COALESCE(k.client_keys, '{}') AS client_keys,
+              COALESCE((SELECT ARRAY_AGG(vd.id ORDER BY vd.id) FROM supplier_deliveries vd
+                         WHERE vd.truckload_id = t.id AND vd.voided_at IS NOT NULL), '{}') AS voided_siv_ids
          FROM supplier_truckloads t
          LEFT JOIN users u ON u.id = t.created_by
          LEFT JOIN supplier_load_manifests m ON m.truckload_id = t.id AND m.removed_at IS NULL
@@ -398,6 +403,16 @@ router.post('/truckloads/:id/void', async (req, res, next) => inTransaction(res,
   );
   await logTruckload(client, t.id, 'voided', 'Truckload voided', req.user.id);
   return { body: () => getTruckloadDetail(t.id) };
+}));
+
+// DELETE /api/v1/incoming/truckloads/:id — delete a VOIDED truckload for good, with
+// every SIV in it, its load manifest and its photos (lib/deleteForGood.js). A live one is
+// refused (409 `not_voided`), whatever the device sends. Stock does not move: voiding
+// already took it back. One line in the activity log names it and who deleted it.
+router.delete('/truckloads/:id', async (req, res, next) => inTransaction(res, next, async (client) => {
+  const out = await deleteVoidedTruckload(client, req.params.id, req.user.id);
+  if (out.refuse) return out;
+  return { body: { deleted: true, ...out.deleted } };
 }));
 
 // ─── The load manifest ─────────────────────────────────────────────────────────

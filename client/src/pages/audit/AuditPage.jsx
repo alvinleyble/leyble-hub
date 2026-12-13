@@ -81,6 +81,9 @@ const ACTIVITY_ACTION_COLORS = {
   resolved:       'bg-slate-100  text-slate-700  border-slate-300',
   price_set:      'bg-blue-100   text-blue-800   border-blue-300',
   voided:         'bg-red-100    text-red-800    border-red-300',
+  // Migration 065: a voided truckload or SIV deleted for good.
+  deleted:        'bg-red-100    text-red-800    border-red-300',
+  siv_deleted:    'bg-red-100    text-red-800    border-red-300',
 };
 
 function fmtFilterDate(v) {

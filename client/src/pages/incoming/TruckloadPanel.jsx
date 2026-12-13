@@ -14,7 +14,7 @@ import { paperNumberKey } from '../../utils/sivTotals.js';
 import { SivDetail, fmtWhen, savedAmount } from './SivDetail.jsx';
 import { NOT_ON_THIS_DEVICE, PaperPhotoStrip, ServerPaperPhoto, usePaperPhotos } from './photo/PaperPhotos.jsx';
 import DeliveryFormModal from './DeliveryFormModal';
-import { TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
+import { DeleteForGoodDialog, TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
 import { useShowEverything } from '../../config/showEverything';
 import { manifestLine } from '../../utils/truckloadCheck.js';
 import {
@@ -55,7 +55,9 @@ const sivCases = (d) => (d.items
 
 /**
  * One truckload, opened: its day, the photos of its papers, its SIVs (each opening in
- * place, several at once), its history, and voiding it. Under its day, the papers
+ * place, several at once), its history, and voiding it. Once voided, it can be deleted
+ * for good, and so can a voided SIV in a live one (migration 065); both need a
+ * connection. Under its day, the papers
  * check's one line when a manifest photo of it was read (ManifestLine). A load manifest
  * stored by an older build stays in the database and in the history, unshown.
  *
@@ -95,6 +97,9 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
   const [busy, setBusy]           = useState(false);
   const [confirmVoid, setConfirmVoid]     = useState(false);
   const [showVoided, setShowVoided]       = useState(false);
+  // Deleting a voided record for good: { kind: 'truckload' } or { kind: 'siv', siv }.
+  const [toDelete, setToDelete]           = useState(null);
+  const [deleting, setDeleting]           = useState(false);
 
   const load = useCallback(async ({ quiet = false } = {}) => {
     if (!serverId) { setDetail(null); setLoading(false); return; }
@@ -194,6 +199,31 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
 
   const voidTruckload = () => run(() => api.post(`/incoming/truckloads/${serverId}/void`, {}), 'Truckload voided.')
     .then((ok) => { if (ok) setConfirmVoid(false); });
+
+  const sivName = (d) => (d.delivery_no ? `SIV ${d.delivery_no}` : `${d.supplier_name} (before SIV entry)`);
+  const voidedSivs = detail?.voided_sivs || [];
+
+  // Online only, like void. The server refuses anything not voided, whatever is sent.
+  const deleteForGood = async () => {
+    setDeleting(true);
+    try {
+      if (toDelete.kind === 'truckload') {
+        await api.del(`/incoming/truckloads/${serverId}`);
+        addToast(`${title} deleted for good.`, 'success');
+        setToDelete(null);
+        onClose();
+        return;
+      }
+      await api.del(`/incoming/sivs/${toDelete.siv.id}`);
+      addToast(`${sivName(toDelete.siv)} deleted for good.`, 'success');
+      setToDelete(null);
+      await changed();
+    } catch (err) {
+      addToast(err.message || 'That was not deleted.', 'error');
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const savedPaper = async (result) => {
     setDialog(null);
@@ -398,13 +428,26 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                     {showVoided ? 'Hide' : 'Show'} voided SIVs ({detail.voided_sivs.length})
                   </Button>
                   {showVoided && (
-                    <ul className="mt-2 space-y-1">
+                    <ul className="mt-2 space-y-2">
                       {detail.voided_sivs.map((d) => (
-                        <li key={d.id} className="text-base text-slate-600">
-                          {d.delivery_no ? `SIV ${d.delivery_no}` : d.supplier_name} — voided {fmtDay(d.voided_at)}
-                          {d.voided_by_name ? ` by ${d.voided_by_name}` : ''}
+                        <li key={d.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-base text-slate-600"
+                            data-testid="truckload-voided-siv">
+                          <span className="min-w-0">
+                            {d.delivery_no ? `SIV ${d.delivery_no}` : d.supplier_name} — voided {fmtDay(d.voided_at)}
+                            {d.voided_by_name ? ` by ${d.voided_by_name}` : ''}
+                          </span>
+                          {/* A voided SIV in a live truckload; in a voided one the whole
+                              truckload is what is deleted. */}
+                          {!voided && (
+                            <Button variant="danger" size="sm" onClick={() => setToDelete({ kind: 'siv', siv: d })}
+                                    disabled={blocked} title={blocked ? 'Needs a connection' : undefined}
+                                    data-testid="voided-siv-delete">
+                              Delete for good
+                            </Button>
+                          )}
                         </li>
                       ))}
+                      {!voided && blocked && <li className="text-sm text-slate-600">Deleting needs a connection.</li>}
                     </ul>
                   )}
                 </div>
@@ -424,6 +467,21 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                     </li>
                   ))}
                 </ol>
+              </div>
+            )}
+
+            {/* ── Delete for good: a voided truckload, where Void was ── */}
+            {voided && !isLocal && (
+              <div className="px-4 sm:px-6 py-5">
+                <p className="text-sm font-bold text-red-700 uppercase tracking-widest mb-3">Danger Zone</p>
+                <Button variant="danger" onClick={() => setToDelete({ kind: 'truckload' })}
+                        disabled={blocked} data-testid="truckload-delete">
+                  Delete for good
+                </Button>
+                <p className="text-sm text-slate-600 mt-2">
+                  {blocked ? 'Deleting needs a connection.'
+                    : 'Takes this truckload away with everything still in it: its voided SIVs, their photos and any load manifest. It cannot be undone.'}
+                </p>
               </div>
             )}
 
@@ -459,6 +517,21 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
         )}
       </div>
 
+      {toDelete && (
+        <DeleteForGoodDialog
+          name={toDelete.kind === 'truckload' ? title : sivName(toDelete.siv)}
+          goes={toDelete.kind === 'truckload'
+            ? [
+              voidedSivs.length ? `its ${plural(voidedSivs.length, 'voided SIV')} (${voidedSivs.map(sivName).join(', ')})` : null,
+              voidedSivs.length ? 'their lines and photos' : null,
+              detail?.manifest ? `its load manifest (Shipment ${detail.manifest.shipment_no})` : null,
+            ].filter(Boolean)
+            : ['its lines and its photos']}
+          deleting={deleting}
+          onClose={() => setToDelete(null)}
+          onDelete={deleteForGood}
+        />
+      )}
       {dialog?.kind === 'day' && (
         <TruckloadDayDialog
           title="Change the day the truck came" initial={base.received_at} confirmLabel="Save day"

@@ -26,6 +26,7 @@ export const HISTORY_ACTION = {
   siv_added:          'SIV added',
   siv_corrected:      'SIV corrected',
   siv_voided:         'SIV voided',
+  siv_deleted:        'SIV deleted for good',
   siv_moved_in:       'SIV moved here',
   siv_moved_out:      'SIV moved away',
   manifest_added:     'Load manifest added',
@@ -37,6 +38,8 @@ export const HISTORY_ACTION = {
   reopened:           `Reopened: ${TRUCKLOAD_STATUS.incomplete.label}`,
   papers_changed:     `Back to ${TRUCKLOAD_STATUS.incomplete.label}`,
   voided:             TRUCKLOAD_STATUS.voided.label,
+  // Migration 065: the one line left once a voided truckload is deleted for good.
+  deleted:            'Deleted for good',
 };
 export const historyLabel = (action) => HISTORY_ACTION[action] || action;
 
