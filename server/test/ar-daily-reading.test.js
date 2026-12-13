@@ -36,8 +36,18 @@ const SECRET = 'throwaway-test-secret-for-the-daily-reading-0001';
 const OTHER_SECRET = 'a-different-throwaway-secret-for-the-daily-0002';
 const MIGRATION = fs.readFileSync(path.join(__dirname, '../db/migrations/061_ar_daily_reading.sql'), 'utf8');
 
-// A Monday in Manila, far enough ahead that every login saved now was saved before it.
-const MONDAY = '2027-01-04';
+// The job's made-up clock is compared with times the database stamps with its real
+// NOW() (a login's saved_at, an attempt's started_at), so its days are always ahead of
+// the real clock: the first Monday at least two weeks from today, and the days around it.
+const dayAfter = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+const MONDAY = (() => {
+  let d = dayAfter(new Date().toISOString().slice(0, 10), 14);
+  while (new Date(`${d}T00:00:00Z`).getUTCDay() !== 1) d = dayAfter(d, 1);
+  return d;
+})();
+const FRIDAY = dayAfter(MONDAY, -3);
+const TUESDAY = dayAfter(MONDAY, 1);
+const WEDNESDAY = dayAfter(MONDAY, 2);
 const at = (day, hhmm) => new Date(`${day}T${hhmm}:00+08:00`);
 
 let ar;        // the made-up AR
@@ -370,13 +380,14 @@ describe('a connection that fails at the sign-in post', () => {
 
 describe('when it runs: Manila weekdays, between 16:00 and 18:00', () => {
   const salt = 'test-salt';
+  const A_MONDAY = '2027-01-04'; // a Monday on the calendar
   it('15:59 no; inside the window from the day\'s minute; 18:00 no; Saturday no', () => {
-    const due = schedule.dueAt(MONDAY, salt);
-    assert.equal(schedule.dueDay(at(MONDAY, '15:59'), salt), null);
+    const due = schedule.dueAt(A_MONDAY, salt);
+    assert.equal(schedule.dueDay(at(A_MONDAY, '15:59'), salt), null);
     assert.equal(schedule.dueDay(new Date(due.getTime() - 60_000), salt), null);
-    assert.equal(schedule.dueDay(due, salt), MONDAY);
-    assert.equal(schedule.dueDay(at(MONDAY, '17:59'), salt), MONDAY);
-    assert.equal(schedule.dueDay(at(MONDAY, '18:00'), salt), null);
+    assert.equal(schedule.dueDay(due, salt), A_MONDAY);
+    assert.equal(schedule.dueDay(at(A_MONDAY, '17:59'), salt), A_MONDAY);
+    assert.equal(schedule.dueDay(at(A_MONDAY, '18:00'), salt), null);
     assert.equal(schedule.dueDay(at('2027-01-09', '17:59'), salt), null, 'Saturday');
     assert.equal(schedule.dueDay(at('2027-01-10', '17:59'), salt), null, 'Sunday');
     const m = schedule.manilaParts(due).minute;
@@ -384,9 +395,9 @@ describe('when it runs: Manila weekdays, between 16:00 and 18:00', () => {
   });
 
   it('the Manila day, not the UTC day: 08:30 UTC Monday is 16:30 Manila Monday; 16:30 UTC is Tuesday 00:30', () => {
-    assert.equal(schedule.manilaParts(new Date('2027-01-04T08:30:00Z')).day, MONDAY);
+    assert.equal(schedule.manilaParts(new Date('2027-01-04T08:30:00Z')).day, A_MONDAY);
     assert.equal(schedule.manilaParts(new Date('2027-01-04T16:30:00Z')).day, '2027-01-05');
-    assert.equal(schedule.dueDay(new Date('2027-01-04T09:59:00Z'), salt), MONDAY, '17:59 Manila');
+    assert.equal(schedule.dueDay(new Date('2027-01-04T09:59:00Z'), salt), A_MONDAY, '17:59 Manila');
     assert.equal(schedule.dueDay(new Date('2027-01-04T16:30:00Z'), salt), null, 'Tuesday 00:30 Manila');
     // Friday 23:30 UTC is Saturday in Manila.
     assert.equal(schedule.dueDay(new Date('2027-01-08T09:30:00Z'), salt), '2027-01-08');
@@ -429,13 +440,13 @@ describe('the daily reading job', () => {
     assert.equal(await job.tick(db, { env: ENV, now: at(MONDAY, '17:59') }), null);
     assert.equal(ar.state.signIns.length, 1);
     // The next weekday: it runs.
-    const next = await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') });
+    const next = await job.tick(db, { env: ENV, now: at(TUESDAY, '17:59') });
     assert.equal(next.result, 'read');
     assert.equal(ar.state.signIns.length, 2);
   });
 
   it('two ticks at once make one sign-in; a restart inside the window makes none after the day is claimed', async () => {
-    await job.saveLogin(db, { user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at('2027-01-01', '10:00') })
+    await job.saveLogin(db, { user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(FRIDAY, '10:00') })
       .then((s) => s.done);
     ar.reset();
     const now = at(MONDAY, '17:59');
@@ -456,7 +467,7 @@ describe('the daily reading job', () => {
     assert.equal(status.login, null);
     assert.equal(status.stopped, 'refused');
     assert.equal(status.failure.kind, 'refused');
-    assert.equal(await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') }), null);
+    assert.equal(await job.tick(db, { env: ENV, now: at(TUESDAY, '17:59') }), null);
     assert.equal(ar.state.signIns.length, 1, 'never tried again by itself');
   });
 
@@ -469,7 +480,7 @@ describe('the daily reading job', () => {
     let status = await job.dailyStatus(db, { env: ENV });
     assert.equal(status.stopped, 'unclear', 'the answer says it has stopped');
     assert.ok(status.login);
-    assert.equal(await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') }), null);
+    assert.equal(await job.tick(db, { env: ENV, now: at(TUESDAY, '17:59') }), null);
 
     await clearDaily();
     ar.reset();
@@ -480,7 +491,7 @@ describe('the daily reading job', () => {
     status = await job.dailyStatus(db, { env: ENV });
     assert.equal(status.stopped, 'no_answer', 'not a plain "no connection": it has stopped');
     assert.deepEqual(status.failure, { day: MONDAY, kind: 'no_connection' });
-    assert.equal(await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') }), null);
+    assert.equal(await job.tick(db, { env: ENV, now: at(TUESDAY, '17:59') }), null);
     assert.equal(ar.state.signIns.length, 1);
   });
 
@@ -500,7 +511,7 @@ describe('the daily reading job', () => {
     const status = await job.dailyStatus(db, { env: ENV });
     assert.equal(status.stopped, null);
     assert.deepEqual(status.failure, { day: MONDAY, kind: 'no_connection' });
-    assert.equal((await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') })).result, 'read');
+    assert.equal((await job.tick(db, { env: ENV, now: at(TUESDAY, '17:59') })).result, 'read');
     assert.equal(ar.state.signIns.length, 1);
   });
 
@@ -522,7 +533,7 @@ describe('the daily reading job', () => {
     assert.equal(a.step, 'sign-in page');
 
     ar.configure({ signInPage: 'changed' });
-    out = await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') });
+    out = await job.tick(db, { env: ENV, now: at(TUESDAY, '17:59') });
     assert.equal(out.result, 'page');
     assert.equal(ar.state.posts.length, 0, 'nothing posted to a sign-in page the app does not know');
     assert.equal((await loginRow()).stop_reason, null);
@@ -533,7 +544,7 @@ describe('the daily reading job', () => {
     assert.deepEqual(b.form_fields, [], 'the names of the form fields seen: none on that page');
 
     ar.reset();
-    out = await job.tick(db, { env: ENV, now: at('2027-01-06', '17:59') });
+    out = await job.tick(db, { env: ENV, now: at(WEDNESDAY, '17:59') });
     assert.equal(out.result, 'read');
   });
 
@@ -555,7 +566,7 @@ describe('the daily reading job', () => {
     assert.equal(stepAtPost, 'sign-in', 'recorded before the sign-in was sent');
 
     // Back up the next weekday, inside the window.
-    assert.equal(await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') }), null);
+    assert.equal(await job.tick(db, { env: ENV, now: at(TUESDAY, '17:59') }), null);
     assert.deepEqual((await attempts()).map((a) => [a.day, a.result]), [[MONDAY, 'no_connection']], 'no new day claimed');
     assert.equal((await loginRow()).stop_reason, 'no_answer');
     const status = await job.dailyStatus(db, { env: ENV });
@@ -573,9 +584,9 @@ describe('the daily reading job', () => {
     });
     await firstPageAsked;
 
-    const out = await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') });
+    const out = await job.tick(db, { env: ENV, now: at(TUESDAY, '17:59') });
     assert.equal(out.result, 'read');
-    assert.deepEqual((await attempts()).map((a) => [a.day, a.result]), [[MONDAY, 'did_not_run'], ['2027-01-05', 'read']]);
+    assert.deepEqual((await attempts()).map((a) => [a.day, a.result]), [[MONDAY, 'did_not_run'], [TUESDAY, 'read']]);
     assert.equal((await loginRow()).stop_reason, null);
     assert.equal(ar.state.signIns.length, 1);
   });
@@ -590,11 +601,11 @@ describe('the daily reading job', () => {
     await firstPageAsked;
     await job.removeLogin(db);
 
-    assert.equal(await job.tick(db, { env: ENV, now: at('2027-01-05', '17:59') }), null);
+    assert.equal(await job.tick(db, { env: ENV, now: at(TUESDAY, '17:59') }), null);
     const status = await job.dailyStatus(db, { env: ENV });
     assert.equal(status.latest.running, false);
     assert.equal(status.latest.result, 'did_not_run');
-    const { out } = await saveAndWait({}, { now: at('2027-01-06', '10:00') });
+    const { out } = await saveAndWait({}, { now: at(WEDNESDAY, '10:00') });
     assert.equal(out.result, 'read');
   });
 
@@ -625,34 +636,34 @@ describe('the daily reading job', () => {
   });
 
   it('a weekday whose window passed with no attempt is recorded as "did not run", the latest such day only', async () => {
-    await saveAndWait({}, { now: at('2027-01-01', '10:00') }); // a Friday, read at once
+    await saveAndWait({}, { now: at(FRIDAY, '10:00') }); // a Friday, read at once
     ar.reset();
     // Wednesday 09:00: Monday and Tuesday both went by with no attempt.
-    assert.equal(await job.tick(db, { env: ENV, now: at('2027-01-06', '09:00') }), null);
+    assert.equal(await job.tick(db, { env: ENV, now: at(WEDNESDAY, '09:00') }), null);
     const list = await attempts();
-    assert.deepEqual(list.map((a) => [a.day, a.result]), [['2027-01-01', 'read'], ['2027-01-05', 'did_not_run']]);
+    assert.deepEqual(list.map((a) => [a.day, a.result]), [[FRIDAY, 'read'], [TUESDAY, 'did_not_run']]);
     assert.equal(ar.state.signIns.length, 0, 'recording it signs in nowhere');
     const status = await job.dailyStatus(db, { env: ENV });
-    assert.deepEqual(status.failure, { day: '2027-01-05', kind: 'did_not_run' });
+    assert.deepEqual(status.failure, { day: TUESDAY, kind: 'did_not_run' });
     // A later reading by the server takes the line away.
-    await job.tick(db, { env: ENV, now: at('2027-01-06', '17:59') });
+    await job.tick(db, { env: ENV, now: at(WEDNESDAY, '17:59') });
     assert.equal((await job.dailyStatus(db, { env: ENV })).failure, null);
   });
 
   it('several weekdays failed: the line names the latest day and its kind only', async () => {
     const env = { ...ENV, AR_TEST_ORIGINS: 'http://127.0.0.1:9,http://127.0.0.1:10' };
-    await saveAndWait({}, { env, now: at('2027-01-01', '10:00') }); // Friday: no connection
+    await saveAndWait({}, { env, now: at(FRIDAY, '10:00') }); // Friday: no connection
     await job.tick(db, { env, now: at(MONDAY, '17:59') });
-    await job.tick(db, { env, now: at('2027-01-05', '17:59') });
+    await job.tick(db, { env, now: at(TUESDAY, '17:59') });
     const status = await job.dailyStatus(db, { env });
-    assert.deepEqual(status.failure, { day: '2027-01-05', kind: 'no_connection' });
+    assert.deepEqual(status.failure, { day: TUESDAY, kind: 'no_connection' });
   });
 
   it('a changed secret stops the job and asks for the login again; no secret: nothing is stored or run', async () => {
     await saveAndWait();
     ar.reset();
     const env = { ...ENV, AR_LOGIN_SECRET: OTHER_SECRET };
-    const out = await job.tick(db, { env, now: at('2027-01-05', '17:59') });
+    const out = await job.tick(db, { env, now: at(TUESDAY, '17:59') });
     assert.equal(out.result, 'login_unreadable');
     assert.equal(ar.state.signIns.length, 0);
     assert.equal((await loginRow()).stop_reason, 'unreadable');
@@ -664,7 +675,7 @@ describe('the daily reading job', () => {
 
     const none = { AR_TEST_ORIGINS: ENV.AR_TEST_ORIGINS };
     await assert.rejects(job.saveLogin(db, { user: 'X', password: 'Y', userId: null, env: none }), { status: 409, code: 'not_available' });
-    assert.equal(await job.tick(db, { env: none, now: at('2027-01-06', '17:59') }), null);
+    assert.equal(await job.tick(db, { env: none, now: at(WEDNESDAY, '17:59') }), null);
     assert.deepEqual(await job.dailyStatus(db, { env: none }), {
       available: false, reason: 'no_secret', login: null, stopped: null, latest: null, failure: null,
     });
@@ -687,7 +698,7 @@ describe('the daily reading job', () => {
   });
 
   it('a phone\'s reading does not stand in for the server\'s: the day still runs', async () => {
-    await saveAndWait({}, { now: at('2027-01-01', '10:00') });
+    await saveAndWait({}, { now: at(FRIDAY, '10:00') });
     ar.reset();
     // A person reads the AR with the one tap on Monday afternoon: nothing in the job moves.
     const out = await job.tick(db, { env: ENV, now: at(MONDAY, '17:59') });
