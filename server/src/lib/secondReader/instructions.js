@@ -9,6 +9,12 @@
 // smudged digit is settled by the description printed beside the number. The list is
 // data from our own database: article numbers and the supplier's descriptions as they
 // were entered, nothing else.
+//
+// An SIV page also has a RETURNS box the store fills in by hand after unloading (what went
+// back on the truck). It is read as written, row by row, and never settled from the rest
+// of the page: the app suggests Returns from it and a person accepts them
+// (client photo/returnsSuggest.js). The sizes of empties the store remembers are sent with
+// it, names only, so "Kasalo" or "8z" in a hurried hand is recognised.
 
 /** The known articles as lines of the instruction, or a sentence when there are none. */
 function articleList(known = []) {
@@ -20,6 +26,19 @@ function articleList(known = []) {
     });
   if (!rows.length) return 'The store has no articles on record yet, so every article number is read from the page alone.';
   return `The articles the store already knows, each with its description as the supplier prints it:\n${rows.join('\n')}`;
+}
+
+/**
+ * The sizes of empties the store remembers (supplier_empty_sizes, migration 055), in the
+ * family's own words, as a line of the instruction: what a written size in the RETURNS
+ * box is most likely to say. Names only, never a deposit.
+ */
+function sizeList(sizes = []) {
+  const names = [...new Set((Array.isArray(sizes) ? sizes : [])
+    .map((s) => String((s && typeof s === 'object' ? s.name : s) || '').replace(/\s+/g, ' ').trim().slice(0, 40))
+    .filter(Boolean))];
+  if (!names.length) return 'The store has no sizes of empties on record yet, so a size in the RETURNS box is copied as written.';
+  return `The sizes of empties the store already knows, in its own words (a size written in the RETURNS box is most likely one of these, perhaps spelled or spaced differently): ${names.join(', ')}`;
 }
 
 const SIV_PAPER = `You are reading a photo of one page of a supplier's Delivery Receipt, which the store calls an SIV. The supplier is the Coca-Cola bottler; the store is a small drinks distributor in the Philippines. Every value you give becomes a stock count or a peso amount the store pays, and the same page is also read by the tablet's own text recognition. Where the two readings differ, the app checks the paper's own sums and asks the owner only when it cannot tell which is right. So a blank costs little: it is asked about. A wrong value given with confidence costs a lot: it may be entered.
@@ -49,7 +68,13 @@ The fields:
 - sub_total_cases is the count printed between ">>" and "<<" under the items.
 - empties: one entry per row of the EMPTIES block (code, DEL, RET, NET, DEPOSIT, AMOUNT); empties_total_count and empties_total_amount are its printed totals. Leave the list empty when this page has no EMPTIES block.
 - has_transaction_summary says whether this page has the TRANSACTION SUMMARY; products, discount, containers and total are its values.
-- concluded: the values you settled rather than copied, as described above. Empty when you copied everything.`;
+- concluded: the values you settled rather than copied, as described above. Empty when you copied everything.
+- returns: the rows written by hand in the RETURNS box, described below. Empty when the box is blank or not on this page.
+
+The RETURNS box. After the truck is unloaded, the store writes by pen in the box headed RETURNS what goes back on the truck. It is handwriting, often shorthand, and it is not printed by the supplier, so none of the facts above apply to it. Its columns are an article number, PRODUCT DESCRIPTION, FULL, EMPTIES and a reason. Each written row is one of two things:
+- full goods going back: a count of cases under FULL. The row names one of this SIV's items, by its article number or by a short name written under PRODUCT DESCRIPTION ("Coke 1.5", "Sprite 8oz"). The reason says why, for example BO (bad order) or cancelled.
+- empties going back: a count of cases under EMPTIES. The row names a size of empty case in the store's own words ("Kasalo", "8z"), usually with no article number.
+Give one entry per written row, in written order: article_no as written (or "" when none is written), description as the words written under PRODUCT DESCRIPTION, full as the count under FULL (or ""), empties as the count under EMPTIES (or ""), and reason as written (or ""). Copy the words as written, shorthand and all; do not expand them or replace them with a printed description. Printed grid lines, printed column headings, stamps and signatures crossing the box are not rows. A row you cannot read is left out, and a count you cannot read is "". Never add a row that is not written in the box. Never put a row of the printed item table or the printed EMPTIES block here: only what is handwritten in the RETURNS box.`;
 
 const MANIFEST_PAPER = `You are reading a photo of one page of a supplier's Load Manifest: the list of what one truck from the Coca-Cola bottler carries to a small drinks distributor in the Philippines. The store checks the SIVs it is billed against this list, so every article number and case count you give is compared with what the supplier says was delivered. A blank costs little: that line is left unchecked. A wrong value given with confidence costs a lot: it may hide a shortage.
 
@@ -68,9 +93,9 @@ The fields:
 - Leave out the EMPTIES block and everything under it. total_delivered is the quantity after "Total For Delivered Products".
 - concluded: the values you settled rather than copied. Empty when you copied everything.`;
 
-/** The instruction for one SIV page, with the articles the store knows. */
-const sivInstruction = (known = []) => `${SIV_PAPER}\n\n${articleList(known)}`;
+/** The instruction for one SIV page, with the articles and the sizes of empties the store knows. */
+const sivInstruction = (known = [], sizes = []) => `${SIV_PAPER}\n\n${articleList(known)}\n\n${sizeList(sizes)}`;
 /** The instruction for one load manifest page, with the articles the store knows. */
 const manifestInstruction = (known = []) => `${MANIFEST_PAPER}\n\n${articleList(known)}`;
 
-module.exports = { sivInstruction, manifestInstruction, articleList };
+module.exports = { sivInstruction, manifestInstruction, articleList, sizeList };
