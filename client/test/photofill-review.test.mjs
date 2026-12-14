@@ -249,7 +249,7 @@ test('an SIV photographed twice is counted once, and the screen says so', async 
   await settle();
   assert.equal(view.$$('review-siv').length, 1, 'counted once');
   assert.match(view.$('photofill-repeats').textContent,
-    /^SIV 800000102(, page \d+,)? was photographed twice\. It is counted once\.$/);
+    /^SIV 800000102(, page \d+,)? was chosen twice\. It is counted once\.$/);
   view.unmount();
 });
 

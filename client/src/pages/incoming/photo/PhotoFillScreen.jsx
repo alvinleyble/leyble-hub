@@ -31,6 +31,8 @@ import { isSmallPhoto, pickPhotos, photoSrc, readerAvailable, removePhoto, scree
 import { SivReviewCard } from './ReviewPaperCard.jsx';
 import PhotoViewer from './PhotoViewer.jsx';
 import { RemovedPhotos } from './PaperPhotos.jsx';
+import PhotoCheck from './PhotoCheck.jsx';
+import { chosenCheck } from './photoCheck.js';
 import { expireOldPhotos, holdOpenSession } from '../../../offline/photoExpiry.js';
 import { manilaDay } from '../../../utils/sivArchive.js';
 
@@ -257,7 +259,9 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const dayOfPaper = (p) => state.dests.get(state.destOf.get(p.id))?.day || null;
 
   // ── Photos in ──
-  const addFrom = async (source) => {
+  // `replacing`: a photo the summary said to choose again. It goes only once a new one
+  // is in hand, so backing out of the picker keeps it.
+  const addFrom = async (source, { replacing = null } = {}) => {
     if (!readerAvailable()) {
       addToast('Photos are read in the app on a device.', 'error');
       return;
@@ -268,6 +272,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
         ? await takePhoto().then((r) => (r?.cancelled || !r?.photo ? [] : [r.photo]))
         : await pickPhotos();
       if (!photos.length) return;
+      if (replacing) await dropPage(replacing);
       await update((s) => addPhotos(s, photos, source), { now: true });
     } catch (err) {
       addToast(err?.message || 'No photo was added.', 'error');
@@ -463,6 +468,13 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const finishable = canFinish(session, state);
   const waitsOn = state.toEnter.length ? confirmWaitsOn(state) : [];
   const tally = setTally(session, state);
+  // What was picked, once the tablet has read every photo (the second reader is not
+  // waited for): what to do now, while the papers are at hand.
+  const checkItems = pages.length > 0 && toRead.length === 0 ? chosenCheck(session, state) : null;
+  const viewPage = (pageId) => {
+    const i = pages.findIndex((p) => p.id === pageId);
+    if (i >= 0 && !pages[i].removed_at) setViewer({ items: [{ photo: pages[i].photo, label: `Photo ${i + 1}` }], start: 0 });
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-100 flex flex-col" role="dialog" aria-modal="true" aria-labelledby="photofill-title"
@@ -485,6 +497,12 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       ) : (
         <>
           <div className="flex-1 overflow-y-auto">
+            {checkItems && (
+              <PhotoCheck items={checkItems} pages={pages} adding={adding}
+                          onAdd={() => addFrom('pick')}
+                          onAgain={(pageId, source) => addFrom(source === 'camera' ? 'camera' : 'pick', { replacing: pageId })}
+                          onLeaveOut={dropPage} onView={viewPage} />
+            )}
             {/* ── Photos ── */}
             <section className={SECTION} data-testid="photofill-photos">
               <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
@@ -547,17 +565,6 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                       );
                     })}
                   </ul>
-                  {/* A slip and what the app did about it. Only SIVs: a load manifest is
-                      set aside, so it is not counted at all. */}
-                  {(session.repeats || []).some((r) => r.kind === 'siv') && (
-                    <ul className="mt-3 space-y-1" data-testid="photofill-repeats">
-                      {session.repeats.filter((r) => r.kind === 'siv').map((r) => (
-                        <li key={r.pageId} className="text-base text-slate-800">
-                          SIV {r.number || ''}{r.n ? `, page ${r.n},` : ''} was photographed twice. It is counted once.
-                        </li>
-                      ))}
-                    </ul>
-                  )}
                 </>
               )}
             </section>

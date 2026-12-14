@@ -30,6 +30,7 @@ import { buildReviewPapers, missingPages, secondHeads } from './truckloadRead.js
 import { blocking, leftOut, sivMarks } from './reviewMarks.js';
 import { knownLoadNos, withKnownNumbers } from './knownNumbers.js';
 import { readPhoto, removePhoto } from './textReader.js';
+import { readQuality } from './photoCheck.js';
 import { newId } from '../../../offline/paperPhotos.js';
 import { isRemoveDue, keptUntil } from '../../../utils/photoDays.js';
 
@@ -168,7 +169,8 @@ export async function readWaiting(io, { read = readPhoto, place = placePage, sec
 /** One read → the page's fields, or a refusal when it is not one of the two papers. */
 export function placePage(doc) {
   const { kind } = pageKind(doc);
-  if (kind === 'siv') return { state: 'read', kind, placed: placeSivPage(doc) };
+  // How well an SIV photo read, for the summary's "hard to read" (photoCheck.js).
+  if (kind === 'siv') return { state: 'read', kind, placed: placeSivPage(doc), quality: readQuality(doc) };
   if (kind === 'manifest') return { state: 'read', kind, placed: placeManifestPage(doc) };
   return { state: 'refused', refusal: 'not-paper', kind: null, placed: null };
 }
