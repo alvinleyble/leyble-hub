@@ -12,7 +12,9 @@
 //             printed block runs off the photo where the form has a margin (readQuality)
 //   entered   an SIV already entered, left out
 //   repeat    a page chosen twice, counted once
-//   ready     how many SIVs and load manifests were read and wait for review
+//   ready     how many SIVs and load manifests were read and wait for review, and —
+//             with the AR on the device — how many of them agree with it and need no
+//             look (arStanding.js)
 //
 // It never blocks reviewing or Confirm, and each card keeps its own lines.
 
@@ -207,6 +209,7 @@ export function chosenCheck(session, state) {
   items.push({
     kind: 'ready', key: 'ready',
     sivs: toEnter.filter((v) => !called.has(v.paper.id)).length,
+    agree: toEnter.filter((v) => !called.has(v.paper.id) && v.ar?.kind === 'agrees').length,
     more: called.size > 0,
     manifests,
     entered: (session?.papers || []).some((p) => p.entered),
@@ -218,6 +221,13 @@ const andList = (xs) => (xs.length <= 1 ? String(xs[0] ?? '') : `${xs.slice(0, -
 const pagesWords = (ns) => `${ns.length === 1 ? 'page' : 'pages'} ${andList(ns)}`;
 const SIDE_WORDS = { top: 'the top', left: 'the left side', bottom: 'the bottom' };
 const again = (source) => (source === 'camera' ? 'Take' : 'Choose');
+
+// How many of the SIVs read agree with the AR and need no look.
+function agreeWords(agree, sivs) {
+  if (!agree) return '';
+  if (agree === sivs) return sivs === 1 ? ' It matches the AR and needs no look.' : ' All of them match the AR and need no look.';
+  return agree === 1 ? ' 1 matches the AR and needs no look.' : ` ${agree} match the AR and need no look.`;
+}
 
 /**
  * The words of one summary item.
@@ -257,7 +267,8 @@ export function checkWords(item) {
       const parts = [];
       if (item.sivs) parts.push(plural(item.sivs, item.more ? 'more SIV' : 'SIV', item.more ? 'more SIVs' : 'SIVs'));
       if (item.manifests) parts.push(plural(item.manifests, 'load manifest'));
-      if (parts.length) return { text: `Read and ready to review: ${parts.join(' and ')}.` };
+      const agree = agreeWords(item.agree, item.sivs);
+      if (parts.length) return { text: `Read and ready to review: ${parts.join(' and ')}.${agree}` };
       return { text: item.entered ? 'Nothing left to review.' : (item.more ? 'Nothing else was read.' : 'No SIV or load manifest was read.') };
     }
     default:
