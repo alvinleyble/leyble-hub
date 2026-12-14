@@ -26,7 +26,7 @@ import { filledLines, formToPayload } from '../sivForm.js';
 import { dayOf as storedDay, loadNoOf, numberKeysOf, truckloadForLoadNo } from '../truckloadTarget.js';
 import { placeSivPage } from './sivRead.js';
 import { pageKind, placeManifestPage } from './manifestRead.js';
-import { buildReviewPapers } from './truckloadRead.js';
+import { buildReviewPapers, missingPages, secondHeads } from './truckloadRead.js';
 import { blocking, leftOut, sivMarks } from './reviewMarks.js';
 import { knownLoadNos, withKnownNumbers } from './knownNumbers.js';
 import { readPhoto, removePhoto } from './textReader.js';
@@ -179,12 +179,17 @@ function setPage(session, id, patch) {
 
 /**
  * Rebuild the papers from the read pages, keeping the person's work on unchanged ones.
+ * The pages join into SIVs by both readers (truckloadRead.js groupPages): what the
+ * second reader read at the top of each page is kept on the session (`secondHeads`), so
+ * a rebuild with no second readings at hand joins them the same way. A set saved by an
+ * older build has none: it joins by both readers the first time it is rebuilt with them.
  * @param {object} [seconds]  the second readings ({ records, serverOff }); left out, a
  *        paper already built keeps whatever second reading it was built with
  */
 export function rebuild(session, seconds = null) {
-  const { papers, setAside, repeats } = buildReviewPapers(session.pages, session.papers, seconds);
-  return { ...session, papers, setAside, repeats };
+  const heads = seconds ? secondHeads(seconds.records, session.secondHeads) : (session.secondHeads || null);
+  const { papers, setAside, repeats } = buildReviewPapers(session.pages, session.papers, seconds, { heads });
+  return { ...session, papers, setAside, repeats, ...(heads ? { secondHeads: heads } : {}) };
 }
 
 /** Take a page out (the person removed a photo). Its file is deleted. */
@@ -701,4 +706,67 @@ export const onlyRemovedNotice = (session) => Boolean(session?.removed?.count) &
 /** Everything is entered (or deliberately left out): the session can go. */
 export function finished(session, state) {
   return state.toEnter.length === 0 && session.papers.some((p) => p.entered);
+}
+
+/**
+ * Nothing is left to enter, so the set can be finished (Finish, in place of Confirm):
+ * every SIV it holds is entered or left out — already entered elsewhere, read twice, or
+ * left out by the person — and no photo is still being read. Unlike `finished`, it does
+ * not need an SIV entered: a set holding only an SIV that was entered two days earlier
+ * can be closed too.
+ */
+export function canFinish(session, state) {
+  return !state.stillReading && state.toEnter.length === 0 && (session.pages || []).length > 0;
+}
+
+/**
+ * What closing the set keeps and throws away: the SIVs it entered (they stay, with their
+ * photos), the SIVs left out, and the photos kept with no SIV — those are thrown away.
+ */
+export function setTally(session, state = null) {
+  const entered = (session.papers || []).filter((p) => p.kind === 'siv' && p.entered);
+  const leftOut = state ? state.view.filter((v) => v.leftOut && !v.paper.entered).map((v) => v.paper) : [];
+  const waiting = state ? state.toEnter.map((v) => v.paper) : [];
+  return { entered, leftOut, waiting, discard: pagesToDiscard(session) };
+}
+
+const sivName = (paper) => {
+  const n = String(paper?.form?.delivery_no || '').trim();
+  return n ? `SIV ${n}` : 'An SIV with no Delivery No';
+};
+
+/**
+ * Why Confirm cannot enter anything yet, one plain line per SIV waiting (and per truck
+ * whose day is asked), the most useful first: a missing page names the page.
+ * @param {object} state  reviewState(…)
+ * @returns {string[]}
+ */
+export function confirmWaitsOn(state) {
+  if (state.stillReading) return ['The photos are still being read.'];
+  const out = [];
+  // Most useful first: a reading to ask for again, a page to photograph, then the rest.
+  const rank = (v) => (v.paper.second?.state === 'stopped' ? 0
+    : v.blocking.some((m) => m.id === 'pages:missing') ? 1 : 2);
+  const toEnter = [...state.toEnter].sort((a, b) => rank(a) - rank(b));
+  for (const v of toEnter) {
+    if (v.clean) continue;
+    const name = sivName(v.paper);
+    const st = v.paper.second?.state;
+    if (st === 'stopped') { out.push(`${name}: its second reading stopped. Tap “Try again” on it.`); continue; }
+    if (st === 'waiting') { out.push(`${name}: waiting for its second reading.`); continue; }
+    const missing = v.blocking.find((m) => m.id === 'pages:missing');
+    const pages = missingPages(v.paper.pages || []);
+    if (missing && pages.missing.length) {
+      const which = pages.missing.length === 1 ? `page ${pages.missing[0]}` : `pages ${pages.missing.join(', ')}`;
+      const rest = v.blocking.length - 1;
+      out.push(`${name}: ${which} of ${pages.of} is not here${rest > 0 ? `, and ${rest} more ${rest === 1 ? 'thing' : 'things'} to check` : ''}.`);
+      continue;
+    }
+    if (v.blocking.length) { out.push(`${name}: ${v.blocking.length === 1 ? '1 thing' : `${v.blocking.length} things`} to check.`); continue; }
+    if (v.dayWaiting && !(state.dayMarks || []).length) out.push(`${name}: the day its truck came.`);
+  }
+  for (const d of state.dayMarks || []) {
+    out.push(`${d.number ? `Load No ${d.number}` : 'An SIV with no Load No'}: pick the day the truck came.`);
+  }
+  return [...new Set(out)];
 }

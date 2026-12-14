@@ -563,7 +563,7 @@ test('an SIV already entered is left out of Confirm and said so', async () => {
   await pick(view, [photo('b', sivDocs(TRUCK.sivB)[0]), photo('a', sivDocs(TRUCK.sivOther)[0])]);
   await until(readingDone(view));
   await settle();
-  assert.match(view.$('photofill-left-out').textContent, /SIV 800000102 is already entered\. This one will be left out/);
+  assert.match(view.$('photofill-left-out').textContent, /Already entered \(SIV 800000102\)\. Left out, so it is not entered twice/);
   view.unmount();
 });
 

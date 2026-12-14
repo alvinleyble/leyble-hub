@@ -286,6 +286,20 @@ export function sivMarks(rawPaper, ctx = {}) {
     });
   }
 
+  // A page the second reader read as another SIV's here, that did not fit it.
+  if (paper.apart?.number) {
+    const a = paper.apart;
+    const page = a.n ? `page ${a.n}${a.of ? ` of ${a.of}` : ''}` : 'a page';
+    const why = a.why === 'page-here' ? `SIV ${a.number} already has its ${page} here`
+      : a.why === 'of-differs' ? `this page says ${page}, and SIV ${a.number}'s other pages say otherwise`
+        : 'no page number could be read on this page';
+    marks.push({
+      id: 'info:apart', type: 'apart', level: 'info', fields: [],
+      text: `The second reader read Delivery No ${a.number} on this photo, but it is not put with SIV ${a.number}: ${why}. Look at the photos: remove the one that is wrong, or the one taken twice.`,
+      fixed: false,
+    });
+  }
+
   // Numbers.
   const deliveryNo = String(form.delivery_no || '').trim();
   if (deliveryNo && !DELIVERY_NO_SHAPE.test(deliveryNo)) {
@@ -300,7 +314,9 @@ export function sivMarks(rawPaper, ctx = {}) {
   if (dup) {
     marks.push({
       id: 'info:duplicate', type: 'duplicate', level: 'info', fields: ['delivery_no'],
-      text: `SIV ${dup.delivery_no} is already entered${dup._where ? ` (${dup._where})` : ''}. This one will be left out. If the Delivery No was read wrong, correct it.`,
+      text: `Already entered${dup._entered ? ` on ${dup._entered}` : ''} (SIV ${dup.delivery_no}${dup._where ? `, ${dup._where}` : ''}). Left out, so it is not entered twice. If the Delivery No was read wrong, correct it.`,
+      // The same reason, once the set is finished (nothing left to correct).
+      done: `already entered${dup._entered ? ` on ${dup._entered}` : ''}${dup._where ? `, ${dup._where}` : ''}. Not entered twice.`,
       fixed: false,
     });
   } else if (ctx.repeatedInSession?.has(paper.id)) {
@@ -308,6 +324,14 @@ export function sivMarks(rawPaper, ctx = {}) {
       id: 'info:duplicate', type: 'duplicate', level: 'info', fields: ['delivery_no'],
       text: `Another SIV here has the same Delivery No ${deliveryNo}. This one will be left out. If the Delivery No was read wrong, correct it.`,
       fixed: false,
+    });
+  }
+  // Left out by the person: said so, with how to undo it.
+  if (paper.target === 'skip') {
+    marks.push({
+      id: 'info:skipped', type: 'skipped', level: 'info', fields: [],
+      text: 'You left this one out. It is not entered. Tap “Put it back” to enter it.',
+      done: 'you left it out. Not entered.', fixed: false,
     });
   }
   // What the SIV form itself refuses (full cases over what was delivered, …).

@@ -190,7 +190,7 @@ const sivSummary = (d) => ({
   id: d.id, delivery_no: d.delivery_no, delivery_no_key: d.delivery_no_key || paperNumberKey(d.delivery_no),
   load_no: d.load_no, load_no_key: d.load_no_key || paperNumberKey(d.load_no), order_no: d.order_no,
   delivery_ref: d.delivery_ref, supplier_name: d.supplier_name, printed_total: d.printed_total,
-  total_rule: d.total_rule, cases_total: d.cases_total, _unsynced: true,
+  total_rule: d.total_rule, cases_total: d.cases_total, created_at: d.created_at || d.queued_at || null, _unsynced: true,
 });
 
 const differs = (s) => Boolean(s.delivery_no && s.printed_total != null && !s.total_rule);
