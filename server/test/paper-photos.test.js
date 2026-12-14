@@ -169,6 +169,45 @@ describe('the seam: a reader\'s answer becomes our reading', () => {
     assert.deepEqual(m.concluded, [{ field: 'rows.article_no', path: 'rows.article_no', index: 0, reason: 'the description beside it' }]);
   });
 
+  it('reads the handwritten RETURNS box: explained, with the sizes the store remembers, asked for as rows of text', () => {
+    const siv = secondReader.sivInstruction([], [{ name: 'Testsize' }, 'Other Size', { name: '  ' }, 'Testsize']);
+    assert.match(siv, /The RETURNS box/);
+    assert.match(siv, /handwriting, often shorthand/);
+    assert.match(siv, /a count of cases under FULL/);
+    assert.match(siv, /a count of cases under EMPTIES/);
+    assert.match(siv, /grid lines[^.]*signatures crossing the box are not rows/);
+    assert.match(siv, /Never add a row that is not written in the box/);
+    assert.match(siv, /in its own words[^:]*: Testsize, Other Size$/m, 'each remembered size once, names only');
+    assert.match(secondReader.sivInstruction([]), /no sizes of empties on record yet/);
+    assert.doesNotMatch(secondReader.manifestInstruction([]), /RETURNS/, 'a manifest has no RETURNS box');
+    const row = secondReader.SIV_SCHEMA.properties.returns;
+    assert.equal(row.type, 'array');
+    assert.deepEqual(Object.keys(row.items.properties).sort(), ['article_no', 'description', 'empties', 'full', 'reason']);
+    assert.ok(Object.values(row.items.properties).every((p) => p.type === 'string'), 'text only, never a union');
+  });
+
+  it('keeps each RETURNS row as written: a full row and two empties rows, and nothing for a row it could not use', () => {
+    const r = secondReader.toSivReading({
+      ...ANSWER,
+      returns: [
+        { article_no: '900 001', description: 'Test cola', full: '2', empties: '', reason: 'BO' },
+        { article_no: '', description: '  Testsize ', full: '', empties: '10', reason: '' },
+        { article_no: '', description: 'Other size', full: '', empties: '4', reason: '' },
+        { article_no: '', description: 'smudge', full: '', empties: '', reason: '' },
+        { article_no: '', description: '', full: '3', empties: '', reason: '' },
+        { article_no: '', description: 'Odd count', full: 'two', empties: '', reason: '' },
+        'nonsense',
+      ],
+    });
+    assert.deepEqual(r.returns, [
+      { article_no: '900001', description: 'Test cola', full: 2, empties: null, reason: 'BO' },
+      { article_no: null, description: 'Testsize', full: null, empties: 10, reason: null },
+      { article_no: null, description: 'Other size', full: null, empties: 4, reason: null },
+    ]);
+    assert.deepEqual(secondReader.toSivReading({ ...ANSWER, returns: [] }).returns, [], 'a blank box: read, nothing written');
+    assert.deepEqual(secondReader.toSivReading(ANSWER).returns, [], 'an answer without the box reads as nothing written');
+  });
+
   it('keeps both schemas inside the API\'s structured-output limits', () => {
     // Structured outputs, "Schema complexity limits": at most 16 parameters with union
     // types (anyOf / a type array) and 24 optional parameters across a request's schemas.
@@ -572,6 +611,26 @@ describe('photos kept on the server, and their second reading (routes)', () => {
     assert.deepEqual(kept.reading.concluded, concluded, 'kept with the reading');
     const again = await call(`/incoming/photos/${id}/reading`, { method: 'POST', body: {} });
     assert.deepEqual(again.body.reading.concluded, concluded, 'and answered from what was kept');
+  });
+
+  it('sends the remembered sizes of empties with an SIV page, and returns the RETURNS rows as read', async () => {
+    const name = `Testsize ${stamp}`;
+    await db.query(
+      `INSERT INTO supplier_empty_sizes (name_key, name, deposit_per_case) VALUES ($1, $2, 100.00)
+       ON CONFLICT (name_key) DO NOTHING`, [name.toLowerCase(), name]);
+    adapterReply = async () => ({
+      answer: { ...ANSWER, returns: [{ article_no: '', description: name, full: '', empties: '10', reason: '' }] },
+      usage: { input_tokens: 1000, output_tokens: 500 }, model: 'stand-in',
+    });
+    const { body: { id } } = await upload(fakePhoto());
+    const read = await call(`/incoming/photos/${id}/reading`, { method: 'POST', body: {} });
+    assert.equal(read.status, 200);
+    assert.ok(adapterCalls[0].instruction.includes(name), 'the size is in the instruction');
+    const rows = [{ article_no: null, description: name, full: null, empties: 10, reason: null }];
+    assert.deepEqual(read.body.reading.returns, rows);
+    const { rows: [kept] } = await db.query("SELECT reading FROM second_reader_calls WHERE photo_id = $1 AND outcome = 'read'", [id]);
+    assert.deepEqual(kept.reading.returns, rows, 'kept with the reading');
+    await db.query('DELETE FROM supplier_empty_sizes WHERE name_key = $1', [name.toLowerCase()]);
   });
 
   it('a load manifest page is read too, asked for as a manifest (migration 063)', async () => {

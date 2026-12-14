@@ -11,6 +11,10 @@
 // reason, which the review screen shows beside it. A value the page does not settle is
 // still nothing read.
 //
+// An SIV page's reading also carries `returns`: the rows written by hand in the RETURNS
+// box, as written (returnsRows below). The app suggests Returns from them and a person
+// accepts them (client photo/returnsSuggest.js); nothing is entered from them alone.
+//
 // Which reader does it is a server setting, and nothing outside its adapter file knows
 // which company answered:
 //
@@ -148,6 +152,12 @@ const SIV_SCHEMA = obj({
   containers: text,
   total: text,
   concluded: concludedOf(SIV_CONCLUDABLE),
+  // The RETURNS box, handwritten (instructions.js): one entry per written row, every
+  // value as written. Plain strings only, like the rest: no union against the limits.
+  returns: {
+    type: 'array',
+    items: obj({ article_no: text, description: text, full: text, empties: text, reason: text }),
+  },
 });
 
 // The instruction with no known articles; the one sent carries the store's list
@@ -202,6 +212,8 @@ const articleNo = ofLength(ARTICLE_DIGITS);
 const deliveryNo = ofLength(DELIVERY_NO_DIGITS);
 
 const MAX_CONCLUDED = 40;
+const MAX_RETURNS = 20;
+const WRITTEN_MAX = 80;
 const REASON_MAX = 160;
 
 /**
@@ -254,6 +266,34 @@ function printedDate(v) {
 
 const abs = (cents) => (cents === null ? null : Math.abs(cents));
 
+/** Words written by hand, one line, or null. */
+const written = (v) => clean(v)?.replace(/\s+/g, ' ').slice(0, WRITTEN_MAX) ?? null;
+
+/**
+ * The handwritten RETURNS box as read → its rows, as written: `article_no` only when it
+ * is one the paper can print (6 digits), the words under PRODUCT DESCRIPTION, the cases
+ * under FULL and under EMPTIES, and the reason. A row with no count either side, or with
+ * nothing to say what went back, is nothing read and is left out. Nothing is matched to
+ * an item or a size here: the app does that, and a person accepts it.
+ */
+function returnsRows(raw) {
+  const out = [];
+  for (const r of (Array.isArray(raw) ? raw : [])) {
+    if (!r || typeof r !== 'object' || out.length >= MAX_RETURNS) continue;
+    const row = {
+      article_no: articleNo(r.article_no),
+      description: written(r.description),
+      full: count(r.full),
+      empties: count(r.empties),
+      reason: written(r.reason),
+    };
+    if (!row.full && !row.empties) continue;
+    if (!row.article_no && !row.description) continue;
+    out.push(row);
+  }
+  return out;
+}
+
 /**
  * The reader's answer → our reading of one SIV page: the same shape the tablet's own
  * reader places a page into (sivRead.js placeSivPage), money in centavos, null where
@@ -299,6 +339,9 @@ function toSivReading(answer) {
       containers: money(answer.containers),
       total: money(answer.total),
     },
+    // What was written in the RETURNS box. A reading kept before the box was read has no
+    // `returns` at all: that is "not read", never "nothing went back".
+    returns: returnsRows(answer.returns),
   };
   reading.found = {
     items: reading.items.length > 0,
@@ -420,17 +463,21 @@ const PAGES = {
 
 /**
  * Read one page of either paper. `knownArticles` (knownArticles.js) goes into the
- * instruction, so an unclear digit is settled by the description printed beside it.
+ * instruction, so an unclear digit is settled by the description printed beside it; on
+ * an SIV page so do `emptySizes` (knownArticles.js knownEmptySizes), so a size written in
+ * the RETURNS box is recognised.
  * @returns {Promise<{ ok: true, reading, usage, model } | { ok: false, kind, usage?, model?, detail? }>}
  * `detail` says why there is no reading, in the reader's own words where it gave any
  * (errors.js); never the photo, a reading or a key.
  */
-async function readPage(kind, { bytes, mimeType }, { adapter = currentAdapter(), knownArticles = [] } = {}) {
+async function readPage(kind, { bytes, mimeType }, { adapter = currentAdapter(), knownArticles = [], emptySizes = [] } = {}) {
   const page = PAGES[kind];
   if (!adapter || !page) return { ok: false, kind: NO_READING.off };
   let out;
   try {
-    out = await adapter.read({ bytes, mimeType, instruction: page.instruction(knownArticles), schema: page.schema });
+    out = await adapter.read({
+      bytes, mimeType, instruction: page.instruction(knownArticles, emptySizes), schema: page.schema,
+    });
   } catch (err) {
     const reader = err instanceof ReaderError;
     return {
@@ -459,5 +506,5 @@ const readManifestPage = (photo, opts) => readPage('manifest', photo, opts);
 module.exports = {
   NO_READING, SIV_SCHEMA, SIV_INSTRUCTION, MANIFEST_SCHEMA, MANIFEST_INSTRUCTION, currentAdapter,
   readPage, readSivPage, readManifestPage, toSivReading, toManifestReading, manifestDate, money, count, digits,
-  articleNo, deliveryNo, sivInstruction, manifestInstruction, __setAdapter,
+  articleNo, deliveryNo, sivInstruction, manifestInstruction, returnsRows, __setAdapter,
 };

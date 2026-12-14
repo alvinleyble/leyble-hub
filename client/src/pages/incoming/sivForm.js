@@ -20,8 +20,9 @@
 //     returned_empties: [{ size_name, cases, deposit_per_case }],
 //   }
 //
-// What went back on the truck (migration 055) is typed by the person, never read from
-// a photo, all in one place, the Returns section: the Full part as rows of an item of
+// What went back on the truck (migration 055) is entered by the person, all in one place,
+// the Returns section — typed, or on the photo review suggested from the handwritten
+// RETURNS box and put there only by one tap (photo/returnsSuggest.js): the Full part as rows of an item of
 // this SIV, a number of cases and BO or Cancelled (`full_rows`, stored per item as
 // `bo_cases` / `cancelled_cases`), the empties that went back as rows of a size and a
 // number of cases (`returned_empties`), and — only where the EMPTIES block cannot tell

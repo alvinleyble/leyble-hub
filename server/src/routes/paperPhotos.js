@@ -12,7 +12,10 @@
 //                            what was kept, at no cost. The reading carries
 //                            `concluded`: each value the reader settled from the rest
 //                            of the page rather than copied, with its reason
-//                            (lib/secondReader/index.js). A manifest page may carry
+//                            (lib/secondReader/index.js). An SIV page's reading also
+//                            carries `returns`, the rows written by hand in its RETURNS
+//                            box (absent from a reading kept before that box was read:
+//                            not read, never nothing went back). A manifest page may carry
 //                            { device_reading }, the device's own reading, kept with
 //                            the photo for the papers check (migration 063). Both kinds
 //                            count against the same monthly limit. A photo removed 14
@@ -37,7 +40,7 @@ const photos = require('../lib/paperPhotos');
 const store = require('../lib/paperPhotoStore');
 const secondReader = require('../lib/secondReader');
 const spending = require('../lib/secondReader/spending');
-const { knownArticles } = require('../lib/secondReader/knownArticles');
+const { knownArticles, knownEmptySizes } = require('../lib/secondReader/knownArticles');
 const manifestCheck = require('../lib/manifestCheck');
 
 const router = express.Router();
@@ -132,8 +135,11 @@ router.post('/:id/reading', async (req, res) => {
     if (!bytes) return res.status(404).json({ error: 'Photo not found' });
     // The articles the store knows go with the instruction; without them the page is
     // still read, from the page alone.
+    // On an SIV page, so do the remembered sizes of empties, for its handwritten RETURNS box.
     const known = await knownArticles(db).catch(() => []);
-    const out = await secondReader.readPage(photo.kind, { bytes, mimeType: photo.mime_type }, { adapter, knownArticles: known });
+    const emptySizes = photo.kind === 'siv' ? await knownEmptySizes(db).catch(() => []) : [];
+    const out = await secondReader.readPage(photo.kind, { bytes, mimeType: photo.mime_type },
+      { adapter, knownArticles: known, emptySizes });
     const cost = spending.costUsd(out.usage, spending.pricesFor(adapter));
     const call = {
       photoId: id, reader: adapter.name || 'reader', model: out.model, outcome: out.ok ? 'read' : out.kind,

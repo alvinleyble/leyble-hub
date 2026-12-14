@@ -42,4 +42,19 @@ async function knownArticles(db) {
     .map((r) => ({ article_no: r.article_no, description: r.description || null }));
 }
 
-module.exports = { knownArticles, MAX_ARTICLES };
+const MAX_SIZES = 50;
+
+/**
+ * The sizes of empties the store remembers (supplier_empty_sizes, migration 055), names
+ * only, for the RETURNS box in the SIV instruction (instructions.js sizeList).
+ * @param {{ query: Function }} db
+ * @returns {Promise<string[]>}
+ */
+async function knownEmptySizes(db) {
+  const { rows } = await db.query(
+    'SELECT name FROM supplier_empty_sizes ORDER BY updated_at DESC, name_key LIMIT $1', [MAX_SIZES]
+  );
+  return rows.map((r) => String(r.name || '').trim()).filter(Boolean);
+}
+
+module.exports = { knownArticles, knownEmptySizes, MAX_ARTICLES, MAX_SIZES };

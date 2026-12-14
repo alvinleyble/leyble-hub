@@ -18,6 +18,7 @@ import { centsText, figureText } from './readText.js';
 import { sivDateToIso } from './sivRead.js';
 import { fullRowsFromLines, sivToFormState, withFullRows, DEFAULT_SUPPLIER } from '../sivForm.js';
 import { DELIVERY_NO_DIGITS, mergeJoined, secondFor } from './secondRead.js';
+import { returnsReadFrom } from './returnsSuggest.js';
 
 const valuesRead = (placed) => {
   // How much a page read: a crude count of filled values, to keep the better copy of a
@@ -448,6 +449,10 @@ export function sivReviewPaper(group, { id, second = null, isKnownArticle = null
     value: x.value, other: x.other,
   })).filter((x) => x.fieldId);
   paper.second = { state: second?.state || 'off', why: second?.why || null };
+  // The rows written by hand in the RETURNS box, as the second reader read them, or null
+  // when no reading read the box. Only ever suggested (returnsSuggest.js): nothing goes
+  // under Returns until a person taps "Use these returns".
+  paper.returnsRead = second?.state === 'both' ? returnsReadFrom(second.placed) : null;
   // The values as read, so a rebuild when the second reading arrives keeps what the
   // person has typed since (carryEdits).
   paper.read = {
@@ -585,4 +590,6 @@ function carryOver(before, fresh) {
   if (!fresh.form.full_rows.length) fresh.form.full_rows = fullRowsFromLines(fresh.form.lines);
   fresh.form.returned_empties = old.returned_empties || [];
   fresh.form = withFullRows(fresh.form);
+  // Suggested Returns already used stay used, and say where they came from.
+  if (before.returnsTaken) fresh.returnsTaken = before.returnsTaken;
 }

@@ -10,8 +10,12 @@ import { Dialog } from './TruckloadDialogs.jsx';
 import { emptyFullRow, emptyReturnedRow, filledLines, fullBack, withFullRows } from './sivForm.js';
 
 // Returns: what went back on the truck, as the family writes it in the SIV's RETURNS
-// box after unloading. Typed, never read from a photo. The one place what went back is
-// typed.
+// box after unloading. The one place what went back is entered: typed here, or — on the
+// photo review card — suggested from the handwritten box as the second reader read it
+// (or worked out from the AR) and put here by one tap on "Use these returns"
+// (photo/returnsSuggest.js). A row put here that way says where it came from, and is
+// changed or removed like any typed row; nothing is ever entered from a photo without
+// that tap.
 //
 //   Full     rows of an item of this SIV, a number of cases, and BO or Cancelled (BO
 //            unless changed) — with, where the EMPTIES block cannot tell it, the
@@ -29,6 +33,17 @@ const NEW_SIZE = '__new__';
 
 const centsOf = (v) => { try { return toCentavos(v); } catch { return undefined; } };
 const itemName = (l, i) => [l.article_no, l.description].filter((x) => String(x || '').trim()).join(' · ') || `Item ${i + 1}`;
+/** Where a row came from, when it was suggested from the photo and used with one tap. */
+function RowSource({ row }) {
+  if (!row.suggested) return null;
+  return (
+    <p className="text-sm text-slate-700 mt-2" data-testid="returns-row-source" data-source={row.suggested}>
+      {row.suggested === 'ar' ? 'Worked out from the AR' : 'Read from the paper'}
+      {row.read_as ? ` — written as “${row.read_as}”` : ''}
+    </p>
+  );
+}
+
 const KIND_BUTTON = `h-12 min-w-[6rem] px-4 text-base font-semibold border focus-visible:outline-none focus-visible:ring-2
                      focus-visible:ring-blue-600 disabled:opacity-60`;
 
@@ -166,6 +181,7 @@ export default function ReturnsSection({ form: rawForm, onForm: setRaw, sizes, o
                     );
                   })}
                 </div>
+                <RowSource row={r} />
                 {askDeposit && (
                   <FullDeposit line={l} inferred={inferredFor(l)} locked={locked} typing={typing.has(l._key)}
                                error={lineErrors[l._key]?.return_deposit_per_case}
@@ -238,6 +254,7 @@ export default function ReturnsSection({ form: rawForm, onForm: setRaw, sizes, o
                   </div>
                 )}
                 {re.deposit_per_case && <p role="alert" className="text-sm text-red-600 font-medium mt-1">{re.deposit_per_case}</p>}
+                <RowSource row={r} />
               </div>
             );
           })}

@@ -10,6 +10,8 @@ import {
 } from '../sivForm.js';
 import { EmptiesBlock, PaperSection, SummaryBlock, WorkedOut } from '../PaperSections.jsx';
 import ReturnsSection from '../ReturnsSection';
+import SuggestedReturns from './SuggestedReturns.jsx';
+import { answerSuggestedRow, suggestReturns, takeSuggestedReturns } from './returnsSuggest.js';
 import AmountToPay from '../AmountToPay';
 import { plural } from '../truckloadStatus.js';
 import Spinner from '../../../components/ui/Spinner';
@@ -22,7 +24,9 @@ import { keptUntilText, removedPhotoText } from './PaperPhotos.jsx';
 
 // One SIV as read from its photos, on the review screen: its Delivery No large and its
 // Total, for a glance at the paper, then its marks — each value that could not be read
-// with its own box right under it — and Returns, where what went back is typed.
+// with its own box right under it — and Returns, where what went back is typed, or
+// suggested from the handwritten RETURNS box (or from the AR) for one tap to use
+// (returnsSuggest.js, SuggestedReturns.jsx).
 // "Show and edit every value" opens the rest of the paper, in the paper's own order
 // (PaperSections.jsx, design standard Q17): the header values (Load No, payment terms),
 // Items and Empties (pastel yellow), the Transaction summary (green); then Returns (red)
@@ -215,11 +219,13 @@ const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
  * @param {string}   [keptUntil]  a paper not entered yet: the last day its photos are kept
  *                                ('YYYY-MM-DD', ADR 0023); it goes with them the day after
  * @param {boolean}  [photosRemoved] an entered paper whose photos are past their 14 days
+ * @param {object}   [arCheck]    the AR as this device last read it: suggested Returns are
+ *                                checked against its bill for this Delivery No
  */
 export function SivReviewCard({
   view, onPaper, onAccept, productById, onAnswer, onChangeMatch, onPhotos, actions,
   sizes = new Map(), onSizes = () => {}, deposits = new Map(), truckDay = null, smallPhoto = false,
-  onChoose = () => {}, onRetry = () => {}, keptUntil = null, photosRemoved = false,
+  onChoose = () => {}, onRetry = () => {}, keptUntil = null, photosRemoved = false, arCheck = null,
 }) {
   const { paper, marks } = view;
   const locked = Boolean(paper.entered);
@@ -239,8 +245,10 @@ export function SivReviewCard({
     });
   const totals = formTotals(form);
   const cases = filledLines(form).reduce((n, l) => n + (Number(l.cases) || 0), 0);
-  // What went back is typed here, never read from the photo; the amount follows it.
+  // What went back is typed here, or suggested from the photo and used with one tap
+  // (never entered without it); the amount follows it.
   const amount = formAmount(form, truckDay || form.received_at);
+  const suggestion = locked ? null : suggestReturns(paper, { sizes, arCheck, truckDay });
   const returnsErrors = validateReturned(form, {});
 
   const setForm = (field) => (value) => onPaper((p) => ({ ...p, form: { ...p.form, [field]: value } }));
@@ -416,6 +424,13 @@ export function SivReviewCard({
       )}
 
       <PaperSection tone="returns" title="Returns — what went back on the truck" className={BAND} testId="review-returns">
+        {suggestion && (
+          <div className="mb-5">
+            <SuggestedReturns suggestion={suggestion} form={form} sizes={sizes}
+                              onAnswer={(rowId, value) => onPaper((p) => answerSuggestedRow(p, rowId, value))}
+                              onUse={() => onPaper((p) => takeSuggestedReturns(p, suggestion))} />
+          </div>
+        )}
         <ReturnsSection form={form} locked={locked} sizes={sizes} onSizes={onSizes} errors={returnsErrors} onForm={onForm} />
       </PaperSection>
       <PaperSection tone="neutral" title="What the AR should ask" className={BAND} testId="review-amount">

@@ -454,7 +454,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                      onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)} smallPhoto={smallPhotoOf(v.paper)}
                      keptUntil={v.paper.entered ? null : paperKeptUntil(session, v.paper)}
                      photosRemoved={v.paper.pageIds.every((id) => pages.find((p) => p.id === id)?.removed_at)}
-                     sizes={sizes} onSizes={setSizes} deposits={deposits} truckDay={dayOfPaper(v.paper)}
+                     sizes={sizes} onSizes={setSizes} deposits={deposits} truckDay={dayOfPaper(v.paper)} arCheck={arCheck}
                      onChoose={(fieldId, value) => onPaper(v.paper.id)((p) => chooseValue(p, fieldId, value))}
                      onRetry={() => retrySecondReadings(v.paper.pageIds).catch(() => {})} />
     );
