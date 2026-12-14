@@ -170,7 +170,8 @@ export function sivMarks(rawPaper, ctx = {}) {
     const v = String(fieldValue(paper, fieldId) ?? '');
     marks.push({
       id: `differ:${fieldId}`, type: 'differ', level: 'check', fields: [fieldId],
-      text: `${capital(fieldName(paper, fieldId))}: check it on the paper.`,
+      // With why, when the AR's number is offered first (knownNumbers.js).
+      text: `${capital(fieldName(paper, fieldId))}: check it on the paper.${d.why ? ` ${d.why}` : ''}`,
       choices: d.choices,
       fixed: Boolean(paper.decided?.[fieldId]) || v !== String(d.filled ?? ''),
     });
@@ -396,6 +397,20 @@ function stillHolds(paper, fieldId, value) {
   return paperNumberKey(now) === paperNumberKey(value);
 }
 
+// Why a number was put right from what the app already knows (knownNumbers.js): the
+// rest of the note after "Read as …".
+const holder = (k) => (k.source === 'manifest' ? 'the load manifest here has' : 'a truckload on the list has');
+const KNOWN_WHY = {
+  delivery_no: {
+    second: (k) => `; the AR has ${k.value} with no SIV yet, one digit from it, and the second reader read ${k.value}`,
+    shape: (k) => `, which cannot be a Delivery No (not 9 digits); the AR has ${k.value} with no SIV yet, one digit from it`,
+  },
+  load_no: {
+    second: (k) => `; ${holder(k)} ${k.held ?? k.value}, one digit from it, and the second reader read ${k.value}`,
+    length: (k) => `; ${holder(k)} ${k.held ?? k.value}, the same with one digit ${k.read.length < String(k.held ?? k.value).replace(/^0+/, '').length ? 'missing' : 'extra'}`,
+  },
+};
+
 const IMPOSSIBLE_WHY = {
   article_no: 'every article number is 6 digits starting with 1',
   delivery_no: 'a Delivery No is 9 digits',
@@ -409,11 +424,21 @@ const IMPOSSIBLE_WHY = {
  *   no-empties  Containers is 0 because every page is here and none has an EMPTIES block
  *               (sivForm.js containersOf), when the second reader did not already say so
  *   impossible  one reader read a value the paper cannot print, so the other's was taken
+ *   known       a Delivery No or Load No read one slip from a number the app already
+ *               knows (the AR, a load manifest, a truckload), put right (knownNumbers.js)
  * A note goes once the person types another value there.
  */
 export function readerNotes(rawPaper) {
   const paper = { ...rawPaper, form: withFullRows(rawPaper.form) };
   const notes = [];
+  for (const [fieldId, k] of Object.entries(paper.known || {})) {
+    const why = KNOWN_WHY[fieldId]?.[k.why];
+    if (!why || !stillHolds(paper, fieldId, k.value)) continue;
+    notes.push({
+      id: `known:${fieldId}`, type: 'known', fields: [fieldId],
+      text: `${capital(fieldName(paper, fieldId))}: ${k.value}. Read as ${k.read}${why(k)}.`,
+    });
+  }
   for (const [fieldId, c] of Object.entries(paper.concluded || {})) {
     if (!fieldExists(paper, fieldId) || !stillHolds(paper, fieldId, c.value)) continue;
     notes.push({

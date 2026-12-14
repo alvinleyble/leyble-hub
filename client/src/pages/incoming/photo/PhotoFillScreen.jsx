@@ -67,9 +67,11 @@ function pageCaption(page, view, setAside = []) {
  * @param {object}   [target]      the truckload, when opened inside one
  * @param {object[]} truckloads    the Incoming list (merged with waiting papers)
  * @param {Function} findDuplicate (exceptId) → (deliveryNoKey) → SIV already holding it
+ * @param {object}   [arCheck]     the AR as this device last read it (GET /partnerkonnect/check):
+ *                                 a Delivery No read one digit off a bill on it is put right or asked
  */
 export default function PhotoFillScreen({ sessionId = null, target = null, truckloads = [],
-  findDuplicate, onClose, onChanged }) {
+  findDuplicate, arCheck = null, onClose, onChanged }) {
   const { addToast } = useToast();
   const [session, setSessionState] = useState(null);
   const ref = useRef(null);
@@ -226,8 +228,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   }, [emptiesIds, deposits, update]);
 
   const dupFinder = useMemo(() => (findDuplicate ? findDuplicate(null) : null), [findDuplicate]);
-  const state = useMemo(() => (session ? reviewState(session, { truckloads, findDuplicate: dupFinder }) : null),
-    [session, truckloads, dupFinder]);
+  const state = useMemo(() => (session ? reviewState(session, { truckloads, findDuplicate: dupFinder, arCheck }) : null),
+    [session, truckloads, dupFinder, arCheck]);
 
   if (!session || !state) {
     return (
@@ -337,7 +339,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   };
 
   const doConfirm = async (s = ref.current) => {
-    const st = reviewState(s, { truckloads, findDuplicate: dupFinder });
+    const st = reviewState(s, { truckloads, findDuplicate: dupFinder, arCheck });
     if (!st.canConfirm) return;
     setBusy(true);
     try {
@@ -349,7 +351,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
         keepPhotos,
         photoIdOf: (pageId) => secondsRef.current?.records.get(pageId)?.photo_id || null,
       });
-      const after = reviewState(out.session, { truckloads, findDuplicate: null });
+      const after = reviewState(out.session, { truckloads, findDuplicate: null, arCheck });
       const done = finished(out.session, after) && !out.refused.length;
       if (!done) {
         // Papers remain: the screen stays on them, saying what this tap entered.

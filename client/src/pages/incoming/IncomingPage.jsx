@@ -380,6 +380,7 @@ export default function IncomingPage({ now: nowProp } = {}) {
           target={photoFill.target || null}
           truckloads={all}
           findDuplicate={findDuplicate}
+          arCheck={arCheck}
           onClose={() => { setPhotoFill(null); setPhotosClosed((n) => n + 1); reloadAll(); }}
           onChanged={reloadAll}
         />
