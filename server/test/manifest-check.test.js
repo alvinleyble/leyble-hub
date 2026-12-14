@@ -138,6 +138,7 @@ describe('the server reads a manifest page into the device\'s shape', () => {
       subtotals: [10],
       total_delivered: 10,
       found: { products: true },
+      concluded: [],
     });
     assert.throws(() => secondReader.toManifestReading('nonsense'));
   });

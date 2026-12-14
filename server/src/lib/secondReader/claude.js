@@ -8,7 +8,10 @@
 // The photo is sent once, at the size it arrived, as an image block beside the
 // instruction; the answer is held to our JSON schema by structured outputs
 // (output_config.format). Thinking cannot be turned off on this model; effort is set
-// explicitly. The image's media type is read from its bytes, never from its name or the
+// explicitly, to high: the reader is asked to settle a cut-off or unclear value from the
+// rest of the page (instructions.js), which is reasoning, not copying. A reading that
+// runs out of max_tokens is kept as no reading, with stop_reason 'max_tokens' in its
+// detail (second_reader_calls.detail), so a limit too small shows. The image's media type is read from its bytes, never from its name or the
 // device's Content-Type: the API refuses a block whose declared type is not what the
 // bytes are. A photo the API would refuse anyway (not JPEG/PNG/GIF/WebP, or over its
 // per-image size) is not sent.
@@ -123,7 +126,7 @@ async function read({ bytes, mimeType, instruction, schema }) {
     res = await sdk().messages.create({
       model,
       max_tokens: 16000,
-      output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
+      output_config: { effort: 'high', format: { type: 'json_schema', schema } },
       messages: [{
         role: 'user',
         content: [

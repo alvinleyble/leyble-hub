@@ -13,7 +13,7 @@ import ReturnsSection from '../ReturnsSection';
 import AmountToPay from '../AmountToPay';
 import { plural } from '../truckloadStatus.js';
 import Spinner from '../../../components/ui/Spinner';
-import { fieldName, lineWorkedOut } from './reviewMarks.js';
+import { fieldName, lineWorkedOut, readerNotes } from './reviewMarks.js';
 import { SECOND_WAITS } from './photoSession.js';
 import PriceMark from '../../../components/priceHistory/PriceMark.jsx';
 import useMarkHistory from '../../../components/priceHistory/useMarkHistory.js';
@@ -94,6 +94,28 @@ export function MarkList({ marks, onAccept, onChoose = () => {} }) {
               </Button>
             </div>
           )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * What was settled without asking (reviewMarks.js readerNotes): a value the second
+ * reader concluded from the rest of the page, Containers 0 with no EMPTIES block, a
+ * reading the paper cannot print. Plain notes, nothing to do.
+ */
+export function ReaderNotes({ notes }) {
+  if (!notes.length) return null;
+  return (
+    <ul className="space-y-2" data-testid="review-reader-notes">
+      {notes.map((n) => (
+        <li key={n.id} className="p-3 rounded-lg border border-slate-300 bg-slate-50 text-slate-800"
+            data-testid="review-reader-note" data-note={n.type}>
+          <div className="flex items-start gap-2">
+            <NavIcon name="check" className="w-5 h-5 shrink-0 mt-0.5 text-slate-600" />
+            <p className="text-base min-w-0 break-words">{n.text}</p>
+          </div>
         </li>
       ))}
     </ul>
@@ -280,6 +302,7 @@ export function SivReviewCard({
         {smallPhoto && !locked && <SmallPhotoNote />}
         {!locked && !view.leftOut && SECOND_WAITS.has(paper.second?.state) && <SecondWaiting second={paper.second} onRetry={onRetry} />}
         {!locked && <MarkList marks={marks} onAccept={onAccept} onChoose={onChoose} />}
+        {!locked && <ReaderNotes notes={readerNotes(paper)} />}
         {inline.length > 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="review-fix">{inline.map(inlineCell)}</div>
         )}
