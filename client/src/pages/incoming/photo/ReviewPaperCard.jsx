@@ -21,6 +21,7 @@ import PriceMark from '../../../components/priceHistory/PriceMark.jsx';
 import useMarkHistory from '../../../components/priceHistory/useMarkHistory.js';
 import { lineMark } from '../../../utils/priceHistory.js';
 import { keptUntilText, removedPhotoText } from './PaperPhotos.jsx';
+import { ArStandingLine } from './ArStandingLine.jsx';
 
 // One SIV as read from its photos, on the review screen: its Delivery No large and its
 // Total, for a glance at the paper, then its marks — each value that could not be read
@@ -199,7 +200,7 @@ const DECIMAL = new Set(['printed_total', 'containers_amount', 'unit_price', 'di
 const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 
 /**
- * @param {object}   view         { paper, marks, leftOut, blocking } from reviewState
+ * @param {object}   view         { paper, marks, leftOut, blocking, ar } from reviewState
  * @param {Function} onPaper      (paper → paper) change this paper
  * @param {Function} onAccept     (markId, accepted)
  * @param {Map}      productById
@@ -320,6 +321,9 @@ export function SivReviewCard({
         {!locked && !view.leftOut && SECOND_WAITS.has(paper.second?.state) && <SecondWaiting second={paper.second} onRetry={onRetry} />}
         {!locked && <MarkList marks={marks} onAccept={onAccept} onChoose={onChoose} />}
         {!locked && <ReaderNotes notes={readerNotes(paper)} />}
+        {/* Where it stands against the AR (arStanding.js): on the closed face, so a
+            difference is seen without opening the card. */}
+        {!locked && !view.leftOut && <ArStandingLine ar={view.ar} />}
         {inline.length > 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="review-fix">{inline.map(inlineCell)}</div>
         )}

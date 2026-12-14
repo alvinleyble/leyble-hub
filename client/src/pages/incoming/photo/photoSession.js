@@ -31,6 +31,7 @@ import { blocking, leftOut, sivMarks } from './reviewMarks.js';
 import { knownLoadNos, withKnownNumbers } from './knownNumbers.js';
 import { readPhoto, removePhoto } from './textReader.js';
 import { readQuality } from './photoCheck.js';
+import { arStanding } from './arStanding.js';
 import { newId } from '../../../offline/paperPhotos.js';
 import { isRemoveDue, keptUntil } from '../../../utils/photoDays.js';
 
@@ -394,6 +395,9 @@ export function reviewState(session, { truckloads = [], findDuplicate = null, ar
     const d = dests.get(destOf.get(v.paper.id));
     v.dayWaiting = !v.paper.entered && !v.leftOut && Boolean(d?.dayWaiting);
     v.clean = isClean(v, d);
+    // Where it stands against the AR as this device last read it (arStanding.js), or
+    // null with no AR on the device.
+    v.ar = arStanding(v, { arCheck, truckDay: d?.day || null });
   }
   const toEnter = view.filter((v) => !v.leftOut && !v.paper.entered);
   // A truck marked for its day, once, whatever the number of its SIVs.
@@ -553,6 +557,8 @@ export async function confirmSession(session, state, io) {
       entered: {
         at: new Date().toISOString(), synced: Boolean(result?.synced), delivery_ref: result?.deliveryRef || null,
         truckload: where, dest: { key: d.key, kind: d.kind, number: d.number, day: d.day, daySource: d.daySource || null },
+        // It went in agreeing with the AR (arStanding.js): Confirm's result counts these.
+        ...(v.ar?.kind === 'agrees' ? { matched_ar: true } : {}),
       },
     }));
     entered.push({ paper: p, dest: d, target: { id: where.truckload_id ?? target.id ?? null, client_key: where.truckload_key ?? target.client_key ?? null } });

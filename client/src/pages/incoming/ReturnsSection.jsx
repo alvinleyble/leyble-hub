@@ -33,13 +33,21 @@ const NEW_SIZE = '__new__';
 
 const centsOf = (v) => { try { return toCentavos(v); } catch { return undefined; } };
 const itemName = (l, i) => [l.article_no, l.description].filter((x) => String(x || '').trim()).join(' · ') || `Item ${i + 1}`;
-/** Where a row came from, when it was suggested from the photo and used with one tap. */
+/**
+ * Where a row came from, when it was suggested from the photo: used with one tap, or —
+ * read from the paper — used by the app because with it the SIV matches what the AR asks
+ * (photo/arStanding.js). A row a person changes no longer says the app used it.
+ */
+export const APP_USED_TEXT = 'Used because, with them, this matches what the AR asks.';
 function RowSource({ row }) {
   if (!row.suggested) return null;
+  const byApp = row.taken_by === 'app';
   return (
-    <p className="text-sm text-slate-700 mt-2" data-testid="returns-row-source" data-source={row.suggested}>
+    <p className="text-sm text-slate-700 mt-2" data-testid="returns-row-source" data-source={row.suggested}
+       data-by={byApp ? 'app' : 'person'}>
       {row.suggested === 'ar' ? 'Worked out from the AR' : 'Read from the paper'}
       {row.read_as ? ` — written as “${row.read_as}”` : ''}
+      {byApp ? `. ${APP_USED_TEXT}` : ''}
     </p>
   );
 }
@@ -84,14 +92,14 @@ export default function ReturnsSection({ form: rawForm, onForm: setRaw, sizes, o
     ...f, lines: f.lines.map((l) => (l._key === key ? { ...l, [field]: value } : l)),
   }));
   const setFull = (key, patch) => onForm((f) => ({
-    ...f, full_rows: f.full_rows.map((r) => (r._key === key ? { ...r, ...patch } : r)),
+    ...f, full_rows: f.full_rows.map((r) => (r._key === key ? { ...r, ...patch, taken_by: undefined } : r)),
   }));
   const addFull = () => onForm((f) => ({
     ...f, full_rows: [...f.full_rows, emptyFullRow(lines.length === 1 ? { line_key: lines[0]._key } : {})],
   }));
   const removeFull = (key) => onForm((f) => ({ ...f, full_rows: f.full_rows.filter((r) => r._key !== key) }));
   const setRow = (key, patch) => onForm((f) => ({
-    ...f, returned_empties: (f.returned_empties || []).map((r) => (r._key === key ? { ...r, ...patch } : r)),
+    ...f, returned_empties: (f.returned_empties || []).map((r) => (r._key === key ? { ...r, ...patch, taken_by: undefined } : r)),
   }));
   const addRow = () => onForm((f) => ({ ...f, returned_empties: [...(f.returned_empties || []), emptyReturnedRow()] }));
   const removeRow = (key) => onForm((f) => ({ ...f, returned_empties: (f.returned_empties || []).filter((r) => r._key !== key) }));
