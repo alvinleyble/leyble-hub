@@ -123,10 +123,12 @@ test('they differ and nothing settles it: one check mark on that box, the two va
   assert.deepEqual([t.type, t.choices], ['differ', ['7']]);
   assert.equal(p2.form.payment_terms_days, '7');
 
-  // A price both read differently with the Total unread: the sums cannot say which.
+  // A price both read differently with no printed sum read that it feeds (the item's
+  // Amount, Products, the Total): the sums cannot say which.
   const [pg3] = sivDocs(TRUCK.sivB).map((d) => page(d));
-  pg3.placed.summary.total = null;
-  const p3 = paperWith([pg3], [done(pg3, secondOf(pg3, (p) => { p.items[0].unit_price = 48500; p.items[0].amount = null; p.summary.total = null; return p; }), 7)]);
+  const unreadSums = (p) => { p.items[0].amount = null; p.summary.total = null; p.summary.products = null; return p; };
+  unreadSums(pg3.placed);
+  const p3 = paperWith([pg3], [done(pg3, secondOf(pg3, (p) => { p.items[0].unit_price = 48500; return p; }), 7)]);
   assert.ok(open(sivMarks(p3)).some((mk) => mk.type === 'differ' && mk.choices.join() === '480.00,485.00'));
 });
 

@@ -119,6 +119,9 @@ test('a paper that went on without its second reading never agrees', () => {
   const went = { ...view, clean: true, paper: { ...view.paper, second: { state: 'stopped', why: 'limit', goneOn: true } } };
   assert.equal(arStanding(went, { arCheck: AR({ 800000531: BARE }) }).kind, 'matchesOnly');
   assert.equal(arStanding({ ...went, paper: view.paper }, { arCheck: AR({ 800000531: BARE }) }).kind, 'agrees');
+  // One page of a two-reading SIV gone on without: still one reading there.
+  const onePage = { ...view, clean: true, paper: { ...view.paper, second: { ...view.paper.second, state: 'both', one: true } } };
+  assert.equal(arStanding(onePage, { arCheck: AR({ 800000531: BARE }) }).kind, 'matchesOnly');
 });
 
 test('an article waiting for a product: matches the amount, but does not agree', () => {
