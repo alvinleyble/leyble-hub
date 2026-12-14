@@ -13,7 +13,7 @@ import { loadWithCache, TRUCKLOADS_CACHE } from '../../offline/backOfficeCache.j
 import { forgetDeletedTruckloads, mergeTruckloads, queuedPapers } from '../../offline/truckloads.js';
 import { loadSivList, mergeSivRows } from '../../offline/sivList.js';
 import { subscribeOutbox } from '../../offline/outbox.js';
-import { loadArticleMatches } from '../../offline/articleMatches.js';
+import { loadArticleMatches, loadArticleSuggestions } from '../../offline/articleMatches.js';
 import { paperNumberKey } from '../../utils/sivTotals.js';
 import TruckloadPanel from './TruckloadPanel.jsx';
 import DeliveryFormModal from './DeliveryFormModal.jsx';
@@ -111,8 +111,11 @@ export default function IncomingPage({ now: nowProp } = {}) {
   useEffect(() => { load(); }, [load]);
   // Hold the remembered article matches while the line is up, so an SIV entered here
   // later without a connection still knows its products (they are otherwise first read
-  // when a form opens, which may be offline).
-  useEffect(() => { loadArticleMatches().catch(() => {}); }, []);
+  // when a form opens, which may be offline). The suggested pairs ride along the same way.
+  useEffect(() => {
+    loadArticleMatches().catch(() => {});
+    loadArticleSuggestions().catch(() => {});
+  }, []);
 
   // Papers entered blind live in the outbox until they drain. Merge them in, or the
   // truck someone deliberately entered during the outage is invisible on exactly the

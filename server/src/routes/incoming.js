@@ -10,7 +10,7 @@ const {
   isDuplicateRequestKey, isDuplicateReceiptNumber, isUniqueViolation,
 } = require('../lib/idempotency');
 const {
-  toCentavos, centavosToText, computeSivTotals, paperNumberKey,
+  toCentavos, centavosToText, computeSivTotals, paperNumberKey, articleText, articleKey,
 } = require('../lib/sivTotals');
 const {
   normalizeClientKey, normalizeTruckloadId, placeInTruckload, logTruckload, lockTruckload,
@@ -122,7 +122,8 @@ function sivLineRow(it, index) {
   const unitPrice = money(it.unit_price ?? it.unit_cost, `Line ${n}: unit price`, { required: true });
   if (unitPrice < 0) throw badRequest(`Line ${n}: unit price cannot be negative`);
   const discount = Math.abs(money(it.discount_per_case, `Line ${n}: discount`) || 0);
-  const articleNo = blankToNull(it.article_no);
+  // Kept with no spaces in it: "107 001" is article 107001 (articleText).
+  const articleNo = blankToNull(articleText(it.article_no));
   const source = it.match_source === 'asked' || it.match_source === 'changed' ? it.match_source : null;
   // The container deposit per case of the cases that went back (migration 055), typed
   // where the EMPTIES block cannot tell it. Absent from an older app's body: the key
@@ -405,10 +406,13 @@ async function insertEmpties(client, deliveryId, rows) {
 // 'asked' (first time this device saw the article) never overwrites a match another
 // device stored first; 'changed' (someone deliberately re-pointed it) does. A line
 // with no source used a match already held, which needs no write.
+//
+// An answered article is no longer a suggestion (migration 069): whichever product the
+// person chose, the suggested pair for that article is removed in the same transaction.
 async function rememberMatches(client, rows, userId) {
   const byKey = new Map();
   for (const r of rows) {
-    const key = paperNumberKey(r.article_no);
+    const key = articleKey(r.article_no);
     if (!key || !r.match_source) continue;
     const prev = byKey.get(key);
     if (!prev || r.match_source === 'changed') byKey.set(key, r);
@@ -425,6 +429,9 @@ async function rememberMatches(client, rows, userId) {
          : 'NOTHING'}`,
       [key, r.article_no.trim(), r.description, r.product_id, userId]
     );
+  }
+  if (byKey.size) {
+    await client.query('DELETE FROM supplier_article_suggestions WHERE article_key = ANY($1::text[])', [[...byKey.keys()]]);
   }
 }
 
@@ -642,6 +649,26 @@ router.get('/article-matches', async (req, res, next) => {
        FROM supplier_article_matches m
        JOIN products p ON p.id = m.product_id
        ORDER BY m.article_key`
+    );
+    res.json(rows);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/incoming/article-suggestions — the suggested pairs (migration 069): for an
+// article not yet paired, the product the owner's list says it probably is. Never used
+// as a pair: the question for that article still asks, and offers this product first as
+// one tap. An article that has a confirmed pair is left out. Registered above GET /:id.
+router.get('/article-suggestions', async (req, res, next) => {
+  try {
+    const { rows } = await db.query(
+      `SELECT s.article_key, s.article_no, s.description, s.product_id, s.note,
+              p.name AS product_name, p.sku, p.unit, p.is_active
+       FROM supplier_article_suggestions s
+       JOIN products p ON p.id = s.product_id
+       WHERE NOT EXISTS (SELECT 1 FROM supplier_article_matches m WHERE m.article_key = s.article_key)
+       ORDER BY s.article_key`
     );
     res.json(rows);
   } catch (err) {

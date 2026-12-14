@@ -124,3 +124,21 @@ export function paperNumberKey(value) {
   if (text === '') return null;
   return text.replace(/^0+/, '') || '0';
 }
+
+/**
+ * An article number as it is kept: with no spaces in it. An article number is one run of
+ * digits, so "107 001" typed or read with a gap is the same article as "107001".
+ */
+export function articleText(value) {
+  if (value === null || value === undefined) return value;
+  return String(value).replace(/\s+/g, '');
+}
+
+/**
+ * The comparison form of an article number: paperNumberKey of its text with no spaces,
+ * so " 00107 001 " and "107001" are one article. What supplier_article_matches and
+ * supplier_article_suggestions are keyed by (migrations 053, 069).
+ */
+export function articleKey(value) {
+  return paperNumberKey(articleText(value));
+}

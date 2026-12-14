@@ -299,7 +299,11 @@ test('confirming an SIV with a new article asks which product it is, then saves 
   assert.ok(q, 'the match question is open');
   assert.match(q.textContent, /Article 700001/);
 
-  // Pick our product in the question's search.
+  // "Test Cola 1L x12" fits Test Cola 1L by name, so that is offered; the full search is
+  // one tap away. Pick our product in the question's search.
+  assert.equal(q.querySelectorAll('[data-testid="siv-match-candidate"]').length, 1);
+  r.click(q.querySelector('[data-testid="siv-match-search-open"]'));
+  await settle();
   const input = q.querySelector('input[role="combobox"]');
   act(() => { input.focus(); });
   typeInto(input, 'TC-1L');
