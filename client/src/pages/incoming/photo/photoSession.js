@@ -21,7 +21,7 @@
 // The session is saved after every step (offline/paperPhotos.js), so leaving the screen
 // or closing the app in the middle loses nothing.
 
-import { paperNumberKey } from '../../../utils/sivTotals.js';
+import { articleKey, paperNumberKey } from '../../../utils/sivTotals.js';
 import { filledLines, formToPayload } from '../sivForm.js';
 import { dayOf as storedDay, loadNoOf, numberKeysOf, truckloadForLoadNo } from '../truckloadTarget.js';
 import { placeSivPage } from './sivRead.js';
@@ -423,7 +423,7 @@ export function matchQuestions(state) {
     if (v.paper.kind !== 'siv') continue;
     for (const l of filledLines(v.paper.form)) {
       if (l.product_id) continue;
-      const key = paperNumberKey(l.article_no) || `${v.paper.id}:${l._key}`;
+      const key = articleKey(l.article_no) || `${v.paper.id}:${l._key}`;
       if (!seen.has(key)) seen.set(key, { key, article_no: l.article_no || '—', description: l.description });
     }
   }
@@ -439,9 +439,9 @@ export function applyAnswers(session, answers) {
       form: {
         ...p.form,
         lines: p.form.lines.map((l) => {
-          const key = paperNumberKey(l.article_no) || `${p.id}:${l._key}`;
+          const key = articleKey(l.article_no) || `${p.id}:${l._key}`;
           return answers[key]
-            ? { ...l, product_id: String(answers[key]), match_source: 'asked', _matchKey: paperNumberKey(l.article_no) }
+            ? { ...l, product_id: String(answers[key]), match_source: 'asked', _matchKey: articleKey(l.article_no) }
             : l;
         }),
       },

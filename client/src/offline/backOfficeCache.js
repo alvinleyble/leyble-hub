@@ -37,6 +37,10 @@ export const AUDIT_ACTIVITY_CACHE  = 'audit.activity';
 // Article number → our product (SIV entry). Small and unbounded: one row per article
 // the store has ever received. Held so a blind tablet still applies remembered matches.
 export const ARTICLE_MATCHES_CACHE = 'articleMatches';
+// The suggested pairs (migration 069): the product an unpaired article probably is, from
+// the owner's list, offered first when it is asked about. Small and unbounded, like the
+// matches; held so a blind tablet still offers them.
+export const ARTICLE_SUGGESTIONS_CACHE = 'articleSuggestions';
 // The Incoming list, one row per truckload (migration 054), and the truckloads this
 // device has opened, in full, so one can still be read blind (offline/truckloads.js).
 export const TRUCKLOADS_CACHE = 'truckloads';
@@ -157,7 +161,7 @@ export async function loadWithCache(name, fetcher, { cacheable = true, dateField
 // Test seam.
 export async function __clearBackOfficeCache() {
   for (const name of [DASHBOARD_CACHE, TICKETS_CACHE, DELIVERIES_CACHE,
-                      AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE, ARTICLE_MATCHES_CACHE,
+                      AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE, ARTICLE_MATCHES_CACHE, ARTICLE_SUGGESTIONS_CACHE,
                       TRUCKLOADS_CACHE, TRUCKLOAD_DETAILS_CACHE, EMPTY_SIZES_CACHE, EMPTIES_DEPOSITS_CACHE, SIV_LIST_CACHE,
                       ARTICLE_PRICES_CACHE, PRODUCT_PRICE_HISTORY_CACHE, PK_CHECK_CACHE, AR_DAILY_CACHE]) {
     await nativeStore.remove(backOfficeKey(name));
