@@ -4,6 +4,13 @@
 // the paper's own sums decide, and on a manifest the line is left unread —
 // lib/manifestCheck.js).
 //
+// What the reader is told about the paper is in instructions.js, with the articles the
+// store already knows (knownArticles.js). It copies what is printed; where a value is cut
+// off or unclear and the rest of the page leaves only one value it can be, it gives that
+// value and says so — the reading's `concluded` list, one entry per value with its
+// reason, which the review screen shows beside it. A value the page does not settle is
+// still nothing read.
+//
 // Which reader does it is a server setting, and nothing outside its adapter file knows
 // which company answered:
 //
@@ -24,6 +31,7 @@
 
 const { ReaderError } = require('./errors');
 const { parsePkDate } = require('../partnerKonnect');
+const { sivInstruction, manifestInstruction } = require('./instructions');
 
 const ADAPTERS = {
   claude: () => require('./claude'),
@@ -65,6 +73,47 @@ const obj = (properties) => ({
   type: 'object', properties, required: Object.keys(properties), additionalProperties: false,
 });
 
+// A value the reader settled from the rest of the page rather than copied (instructions.js):
+// which field, the row counting from 1 for an item or an EMPTIES row ("" otherwise), and
+// one line of why. The field names are the schema's own; `enum` is a plain string type,
+// not a union, so it costs nothing against the limits above.
+const concludedOf = (fields) => ({
+  type: 'array',
+  items: obj({ field: { type: 'string', enum: Object.keys(fields) }, row: text, reason: text }),
+});
+
+// Each field a reader may say it concluded → where it sits in our reading. `row` says the
+// field belongs to an item ('items') or an EMPTIES row ('rows'), so the entry's row
+// number is checked against what was read.
+const SIV_CONCLUDABLE = {
+  delivery_no: { path: 'header.delivery_no' },
+  order_no: { path: 'header.order_no' },
+  load_no: { path: 'header.load_no' },
+  date: { path: 'header.date' },
+  payment_terms_days: { path: 'header.terms_days' },
+  page_number: { path: 'header.page' },
+  page_count: { path: 'header.page' },
+  'items.article_no': { path: 'items.article_no', row: 'items' },
+  'items.cases': { path: 'items.cases', row: 'items' },
+  'items.unit_price': { path: 'items.unit_price', row: 'items' },
+  'items.amount': { path: 'items.amount', row: 'items' },
+  'items.cash_discount_per_case': { path: 'items.disc_case', row: 'items' },
+  'items.cash_discount_amount': { path: 'items.disc_amount', row: 'items' },
+  sub_total_cases: { path: 'sub_total_cases' },
+  'empties.code': { path: 'empties.rows.code', row: 'rows' },
+  'empties.del': { path: 'empties.rows.del', row: 'rows' },
+  'empties.ret': { path: 'empties.rows.ret', row: 'rows' },
+  'empties.net': { path: 'empties.rows.net', row: 'rows' },
+  'empties.deposit': { path: 'empties.rows.deposit', row: 'rows' },
+  'empties.amount': { path: 'empties.rows.amount', row: 'rows' },
+  empties_total_count: { path: 'empties.total_count' },
+  empties_total_amount: { path: 'empties.total_amount' },
+  products: { path: 'summary.products' },
+  discount: { path: 'summary.discount' },
+  containers: { path: 'summary.containers' },
+  total: { path: 'summary.total' },
+};
+
 // Every value as printed, as text; turned into numbers here, never by the reader.
 const SIV_SCHEMA = obj({
   delivery_no: text,
@@ -98,19 +147,12 @@ const SIV_SCHEMA = obj({
   discount: text,
   containers: text,
   total: text,
+  concluded: concludedOf(SIV_CONCLUDABLE),
 });
 
-const SIV_INSTRUCTION = [
-  'This photo is one page of a supplier\'s Delivery Receipt (an SIV). Copy what is printed on it into the fields.',
-  'Copy each value exactly as it is printed. Give an empty string ("") for any value that is not on this page or that you cannot read with certainty.',
-  'Never work a value out from other values, never correct a value that looks wrong, and never guess.',
-  'delivery_no, order_no and load_no are the numbers after "Delivery No", "Ord.No" and "Load No". date is the value after "Date:" as printed.',
-  'payment_terms_days is the number of days in "Payment terms: ... day from billing day". page_number and page_count come from "Page: n of n".',
-  'items: one entry per article row of the item table, in printed order. The "Cash Discount" row under an article belongs to that article: its value under UNIT PRICE is cash_discount_per_case and its value under AMOUNT is cash_discount_amount.',
-  'sub_total_cases is the count printed between ">>" and "<<" under the items.',
-  'empties: one entry per row of the EMPTIES block (code, DEL, RET, NET, DEPOSIT, AMOUNT); empties_total_count and empties_total_amount are its printed totals.',
-  'has_transaction_summary says whether this page has the TRANSACTION SUMMARY; products, discount, containers and total are its values.',
-].join('\n');
+// The instruction with no known articles; the one sent carries the store's list
+// (readPage, knownArticles.js).
+const SIV_INSTRUCTION = sivInstruction([]);
 
 // ── The answer → our reading ─────────────────────────────────────────────────
 
@@ -143,6 +185,67 @@ function digits(v) {
   return t && /^\d+$/.test(t) ? t : null;
 }
 
+// The shapes the paper always prints (instructions.js): an article number is 6 digits
+// and a Delivery No is 9. Anything else was misread — a digit dropped or doubled — and is
+// nothing read, so the app never weighs it against the tablet's reading. (That an
+// article starts with 1 is left to the reader and the app: the made-up papers the tests
+// run on use other first digits on purpose.)
+const ARTICLE_DIGITS = 6;
+const DELIVERY_NO_DIGITS = 9;
+const ofLength = (n) => (v) => {
+  const t = digits(v);
+  return t && t.length === n ? t : null;
+};
+/** An article number as printed: its 6 digits, or null. */
+const articleNo = ofLength(ARTICLE_DIGITS);
+/** A Delivery No as printed: its 9 digits, or null. */
+const deliveryNo = ofLength(DELIVERY_NO_DIGITS);
+
+const MAX_CONCLUDED = 40;
+const REASON_MAX = 160;
+
+/**
+ * The values the reader says it settled rather than copied → [{ field, path, index,
+ * reason }]: `field` the schema's name, `path` where it sits in our reading, `index` the
+ * item or row (from 0) or null. An entry is kept only when it names a field the page
+ * has, a row that was read, a reason, and a value the reading holds — a conclusion that
+ * gave nothing is not one. Nothing is ever added here: only what the reader said.
+ */
+function concludedList(raw, table, { valueAt, rowCount }) {
+  const out = [];
+  const seen = new Set();
+  for (const c of (Array.isArray(raw) ? raw : [])) {
+    if (!c || typeof c !== 'object' || out.length >= MAX_CONCLUDED) continue;
+    const spec = Object.prototype.hasOwnProperty.call(table, c.field) ? table[c.field] : null;
+    const reason = clean(c.reason)?.replace(/\s+/g, ' ').slice(0, REASON_MAX);
+    if (!spec || !reason) continue;
+    let index = null;
+    if (spec.row) {
+      const n = count(c.row);
+      if (!n || n > rowCount(spec.row)) continue;
+      index = n - 1;
+    }
+    const value = valueAt(spec.path, index);
+    if (value === null || value === undefined) continue;
+    const key = `${spec.path}:${index}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ field: c.field, path: spec.path, index, reason });
+  }
+  return out;
+}
+
+/** The value at a dotted path of a reading; a row path ('items.cases') takes an index. */
+function readingValue(reading, path, index) {
+  const parts = path.split('.');
+  let v = reading;
+  for (const part of parts) {
+    if (v === null || v === undefined) return null;
+    v = Array.isArray(v) ? v[index]?.[part] : v[part];
+  }
+  return v ?? null;
+}
+
 /** "12/03/2026" as printed, or null. */
 function printedDate(v) {
   const t = clean(v)?.replace(/\s/g, '');
@@ -165,7 +268,7 @@ function toSivReading(answer) {
   const reading = {
     kind: 'siv',
     header: {
-      delivery_no: digits(answer.delivery_no),
+      delivery_no: deliveryNo(answer.delivery_no),
       order_no: digits(answer.order_no),
       load_no: digits(answer.load_no),
       date: printedDate(answer.date),
@@ -173,7 +276,7 @@ function toSivReading(answer) {
       page: n && of ? { n, of } : null,
     },
     items: items.filter((it) => it && typeof it === 'object').map((it) => ({
-      article_no: digits(it.article_no),
+      article_no: articleNo(it.article_no),
       description: clean(it.description)?.slice(0, 80) ?? null,
       cases: count(it.cases),
       unit_price: money(it.unit_price),
@@ -203,6 +306,11 @@ function toSivReading(answer) {
     summary: answer.has_transaction_summary === true
       || Object.values(reading.summary).some((v) => v !== null),
   };
+  // What the reader settled from the rest of the page, with why (the review shows it).
+  reading.concluded = concludedList(answer.concluded, SIV_CONCLUDABLE, {
+    valueAt: (path, index) => readingValue(reading, path, index),
+    rowCount: (row) => (row === 'items' ? reading.items.length : reading.empties.rows.length),
+  });
   return reading;
 }
 
@@ -212,6 +320,16 @@ function toSivReading(answer) {
 // reading has the same shape as the tablet's (manifestRead.js placeManifestPage). The
 // Delivery Date, printed "13.12.2026" or "12/13/2026" (month first), is kept as
 // "13.12.2026" either way, the same rule as the tablet's (manifestDate below).
+const MANIFEST_CONCLUDABLE = {
+  shipment_no: { path: 'shipment_no' },
+  delivery_date: { path: 'delivery_date' },
+  page_number: { path: 'page' },
+  page_count: { path: 'page' },
+  'rows.article_no': { path: 'rows.article_no', row: 'rows' },
+  'rows.cases': { path: 'rows.cases', row: 'rows' },
+  total_delivered: { path: 'total_delivered' },
+};
+
 const MANIFEST_SCHEMA = obj({
   shipment_no: text,
   delivery_date: text,
@@ -227,16 +345,10 @@ const MANIFEST_SCHEMA = obj({
     }),
   },
   total_delivered: text,
+  concluded: concludedOf(MANIFEST_CONCLUDABLE),
 });
 
-const MANIFEST_INSTRUCTION = [
-  'This photo is one page of a supplier\'s Load Manifest: the list of what one truck carries. Copy what is printed on it into the fields.',
-  'Copy each value exactly as it is printed. Give an empty string ("") for any value that is not on this page or that you cannot read with certainty.',
-  'Never work a value out from other values, never correct a value that looks wrong, and never guess.',
-  'shipment_no is the number after "Shipment Number". delivery_date is the value after "Delivery Date" as printed. page_number and page_count come from "Page n of n".',
-  'rows: one entry per row of the product table, in printed order. An article row has kind "article", its 6-digit article number, its description and its quantity (cases). A "Sub-Total" row has kind "sub_total", its quantity as cases, and an empty article_no and description.',
-  'Leave out the EMPTIES block and everything under it. total_delivered is the quantity after "Total For Delivered Products".',
-].join('\n');
+const MANIFEST_INSTRUCTION = manifestInstruction([]);
 
 /**
  * A manifest's Delivery Date as the app keeps it, "13.12.2026", or null. The page prints
@@ -275,40 +387,50 @@ function toManifestReading(answer) {
     total_delivered: count(answer.total_delivered),
     found: { products: rows.length > 0 },
   };
+  // Each printed row as read, in order: what a concluded row number points at.
+  const printed = [];
   for (const r of rows) {
     const cases = count(r.cases);
     if (r.kind === 'sub_total') {
       reading.seq.push({ kind: 'sub', cases });
       reading.subtotals.push(cases);
+      printed.push({ article_no: null, cases });
       continue;
     }
     reading.seq.push({ kind: 'art', cases });
-    reading.products.push({
-      article_no: digits(r.article_no),
+    const product = {
+      article_no: articleNo(r.article_no),
       description: clean(r.description)?.slice(0, 80) ?? null,
       cases,
-    });
+    };
+    reading.products.push(product);
+    printed.push(product);
   }
+  reading.concluded = concludedList(answer.concluded, MANIFEST_CONCLUDABLE, {
+    valueAt: (path, index) => readingValue({ ...reading, rows: printed }, path, index),
+    rowCount: () => printed.length,
+  });
   return reading;
 }
 
 const PAGES = {
-  siv: { instruction: SIV_INSTRUCTION, schema: SIV_SCHEMA, toReading: toSivReading },
-  manifest: { instruction: MANIFEST_INSTRUCTION, schema: MANIFEST_SCHEMA, toReading: toManifestReading },
+  siv: { instruction: sivInstruction, schema: SIV_SCHEMA, toReading: toSivReading },
+  manifest: { instruction: manifestInstruction, schema: MANIFEST_SCHEMA, toReading: toManifestReading },
 };
 
 /**
- * Read one page of either paper.
+ * Read one page of either paper. `knownArticles` (knownArticles.js) goes into the
+ * instruction, so an unclear digit is settled by the description printed beside it.
  * @returns {Promise<{ ok: true, reading, usage, model } | { ok: false, kind, usage?, model?, detail? }>}
  * `detail` says why there is no reading, in the reader's own words where it gave any
  * (errors.js); never the photo, a reading or a key.
  */
-async function readPage(kind, { bytes, mimeType }, { adapter = currentAdapter() } = {}) {
+async function readPage(kind, { bytes, mimeType }, { adapter = currentAdapter(), knownArticles = [] } = {}) {
   const page = PAGES[kind];
   if (!adapter || !page) return { ok: false, kind: NO_READING.off };
   let out;
   try {
-    out = await adapter.read({ bytes, mimeType, instruction: page.instruction, schema: page.schema });
+    out = await adapter.read({ bytes, mimeType, instruction: page.instruction(knownArticles), schema: page.schema });
   } catch (err) {
     const reader = err instanceof ReaderError;
     return {
@@ -336,5 +458,6 @@ const readManifestPage = (photo, opts) => readPage('manifest', photo, opts);
 
 module.exports = {
   NO_READING, SIV_SCHEMA, SIV_INSTRUCTION, MANIFEST_SCHEMA, MANIFEST_INSTRUCTION, currentAdapter,
-  readPage, readSivPage, readManifestPage, toSivReading, toManifestReading, manifestDate, money, count, digits, __setAdapter,
+  readPage, readSivPage, readManifestPage, toSivReading, toManifestReading, manifestDate, money, count, digits,
+  articleNo, deliveryNo, sivInstruction, manifestInstruction, __setAdapter,
 };

@@ -24,6 +24,19 @@
 // read: the server's reader refuses one outright. Beside a whole figure the other reader
 // read, it gives way to it (and only checks it); with nothing beside it, it is kept as
 // the check it is, and never asked about.
+//
+// Some values cannot be what the paper prints, whatever the sums say: an article number
+// is 6 digits starting with 1, and a Delivery No is 9 digits. When the two readers differ
+// and exactly one of them read such a value, the other is taken without asking (counted
+// in `settled`, and kept in `impossible` so the screen can say why). When both could be
+// real and exactly one is an article the store already knows (`isKnownArticle`), that one
+// fills the box, and the choice is still asked.
+//
+// The second reader may settle a cut-off or unclear value from the rest of the page and
+// say so (its reading's `concluded`, server/src/lib/secondReader/index.js). Such a value
+// is not a disagreement when the tablet read nothing there: it fills the box, and its
+// reason rides out in `concluded` for the screen to show. When the tablet read a
+// different value in full, the two are weighed like any others.
 
 import { computeSivTotals, paperNumberKey, toCentavos } from '../../../utils/sivTotals.js';
 import { cutOffAgrees, isCutOff } from '../../../utils/paperFigures.js';
@@ -39,6 +52,17 @@ const MONEY = new Set(['printed_total', 'containers_amount', 'unit_price', 'disc
 const NUMBER = new Set(['delivery_no', 'load_no', 'article_no']);
 const COUNT = new Set(['payment_terms_days', 'cases']);
 const MAX_COMBINATIONS = 1024;
+
+/** An article number the paper can print: 6 digits starting with 1. */
+export const ARTICLE_SHAPE = /^1\d{5}$/;
+/** A Delivery No the paper can print: 9 digits. */
+export const DELIVERY_NO_DIGITS = /^\d{9}$/;
+const POSSIBLE = {
+  article_no: (v) => ARTICLE_SHAPE.test(String(v ?? '').replace(/\s/g, '')),
+  delivery_no: (v) => DELIVERY_NO_DIGITS.test(String(v ?? '').replace(/\s/g, '')),
+};
+/** Can this value be what the paper printed? Only the two numbers above are judged. */
+export const possibleValue = (field, v) => (POSSIBLE[field] ? POSSIBLE[field](v) : true);
 
 /** The comparison form of a value: two values are the same when these are equal. */
 export function sameKey(field, v) {
@@ -125,19 +149,37 @@ const firstWhole = (a, b) => (isCutOff(a) && !blank(b) ? b : firstOf(a, b));
  * of the same pages) → one, with what is still in doubt.
  *
  * @param {object} j1   the tablet's joined SIV { siv, printed, expected, found }
- * @param {object} j2   the second reader's
+ * @param {object} j2   the second reader's (its `concluded`: what it settled, with why)
  * @param {object} [opts]
  * @param {boolean} [opts.allPages=true]  every page of the SIV is here (else the sums cannot decide)
- * @returns {{ siv, printed, expected, found, differ: Array<{scope, field, index?, choices}>, settled: number }}
+ * @param {(articleNo:string)=>boolean} [opts.isKnownArticle]  an article the store already knows
+ * @returns {{ siv, printed, expected, found, differ: Array<{scope, field, index?, choices}>, settled: number,
+ *             impossible: Array<{scope, field, index?, value, other}>,
+ *             concluded: Array<{scope, field, index?, value, reason}> }}
  */
-export function mergeJoined(j1, j2, { allPages = true } = {}) {
+export function mergeJoined(j1, j2, { allPages = true, isKnownArticle = null } = {}) {
   const pairs = alignLines(j1.siv.lines, j2.siv.lines);
+  // The second reader's conclusions, by where they land in the merged SIV.
+  const lineOf = new Map(pairs.map(([, j], index) => [j, index]).filter(([j]) => j !== null));
+  const concludedBy = new Map();
+  for (const c of j2.concluded || []) {
+    if (c.scope === 'line') {
+      if (lineOf.has(c.index)) concludedBy.set(`line:${lineOf.get(c.index)}:${c.field}`, c);
+    } else {
+      concludedBy.set(`${c.scope}:${c.scope === 'empties' ? `${c.index}:` : ''}${c.field}`, c);
+    }
+  }
+  // A value the second reader concluded, where the tablet read nothing, is not in doubt.
+  const settledBySecond = (key, tablet, c) => !c.agreed && c.values.length === 1 && blank(tablet)
+    && concludedBy.has(key);
   const disputes = []; // { scope, field, index?, values, sum }
   const header = {};
   for (const f of HEADER_FIELDS) {
     const c = candidates(f, j1.siv[f], j2.siv[f]);
     header[f] = c.values[0] ?? null;
-    if (!c.agreed) disputes.push({ scope: 'header', field: f, values: c.values, sum: SUM_HEADER.has(f) });
+    if (!c.agreed && !settledBySecond(`header:${f}`, j1.siv[f], c)) {
+      disputes.push({ scope: 'header', field: f, values: c.values, sum: SUM_HEADER.has(f) });
+    }
   }
   const lines = pairs.map(([i, j], index) => {
     const a = i === null ? {} : j1.siv.lines[i];
@@ -148,7 +190,9 @@ export function mergeJoined(j1, j2, { allPages = true } = {}) {
     for (const f of LINE_FIELDS) {
       const c = candidates(f, a[f], b[f]);
       line[f] = c.values[0] ?? null;
-      if (!c.agreed) disputes.push({ scope: 'line', field: f, index, values: c.values, sum: SUM_LINE.has(f) });
+      if (!c.agreed && !settledBySecond(`line:${index}:${f}`, a[f], c)) {
+        disputes.push({ scope: 'line', field: f, index, values: c.values, sum: SUM_LINE.has(f) });
+      }
     }
     // The printed amounts check the sums when the two agree, or only one read them.
     const am = candidates('unit_price', pa.amount, pb.amount);
@@ -159,9 +203,27 @@ export function mergeJoined(j1, j2, { allPages = true } = {}) {
     };
   });
 
+  // A value the paper cannot print gives way to the other reader's, without asking. Of
+  // two real-looking article numbers, a known one fills the box (still asked about).
+  const settledValue = new Map();
+  const impossible = [];
+  for (const d of disputes) {
+    if (d.values.length !== 2 || !POSSIBLE[d.field]) continue;
+    const real = d.values.filter((v) => possibleValue(d.field, v));
+    if (real.length === 1) {
+      settledValue.set(d, real[0]);
+      impossible.push({
+        scope: d.scope, field: d.field, ...(d.scope === 'line' ? { index: d.index } : {}),
+        value: String(real[0]), other: String(d.values.find((v) => v !== real[0])),
+      });
+    } else if (real.length === 2 && d.field === 'article_no' && isKnownArticle) {
+      const known = d.values.filter((v) => isKnownArticle(v));
+      if (known.length === 1) d.values = [known[0], ...d.values.filter((v) => v !== known[0])];
+    }
+  }
+
   // Which values the sums settle: try every combination of the disputed ones.
   const sumDisputes = disputes.filter((d) => d.sum);
-  const settledValue = new Map();
   const combos = sumDisputes.reduce((n, d) => n * d.values.length, 1);
   if (allPages && sumDisputes.length && combos <= MAX_COMBINATIONS) {
     const passing = [];
@@ -254,7 +316,28 @@ export function mergeJoined(j1, j2, { allPages = true } = {}) {
     empties_totals: j1.expected.empties_totals || j2.expected.empties_totals,
     summary: j1.expected.summary || j2.expected.summary,
   };
-  return { siv, printed, expected, found, differ, settled: settledValue.size };
+  // What the second reader concluded, where its value is the one the SIV now holds.
+  const concluded = [];
+  for (const [key, c] of concludedBy) {
+    const [scope, a, b] = key.split(':');
+    let now;
+    let field;
+    let index;
+    if (scope === 'header') { field = a; now = siv[field]; }
+    else if (scope === 'printed') { field = a; now = printed[field]; }
+    else if (scope === 'line') {
+      index = Number(a); field = b;
+      now = field === 'amount' || field === 'disc_amount' ? printedLines[index]?.[field] : siv.lines[index]?.[field];
+    } else if (scope === 'empties') {
+      if (siv.empties !== s2.empties) continue;
+      index = Number(a); field = b; now = siv.empties[index]?.[field];
+    } else continue;
+    const keyField = MONEY.has(field) || ['amount', 'disc_amount', 'products', 'discount', 'empties_amount', 'deposit_per_case'].includes(field)
+      ? 'unit_price' : field;
+    if (blank(now) || sameKey(keyField, now) !== sameKey(keyField, c.value)) continue;
+    concluded.push({ scope, field, ...(index !== undefined ? { index } : {}), value: c.value, reason: c.reason });
+  }
+  return { siv, printed, expected, found, differ, settled: settledValue.size, impossible, concluded };
 }
 
 /**

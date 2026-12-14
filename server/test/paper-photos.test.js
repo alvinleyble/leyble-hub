@@ -27,6 +27,7 @@ const secondReader = require('../src/lib/secondReader');
 const { ReaderError } = require('../src/lib/secondReader/errors');
 const claude = require('../src/lib/secondReader/claude');
 const spending = require('../src/lib/secondReader/spending');
+const { knownArticles, MAX_ARTICLES } = require('../src/lib/secondReader/knownArticles');
 const photos = require('../src/lib/paperPhotos');
 const store = require('../src/lib/paperPhotoStore');
 
@@ -95,7 +96,77 @@ describe('the seam: a reader\'s answer becomes our reading', () => {
     walk(secondReader.SIV_SCHEMA);
     walk(secondReader.MANIFEST_SCHEMA);
     assert.match(secondReader.SIV_INSTRUCTION, /exactly as it is printed/);
-    assert.match(secondReader.SIV_INSTRUCTION, /never guess/);
+    assert.match(secondReader.SIV_INSTRUCTION, /Never guess/);
+  });
+
+  it('teaches the paper: the known articles, the shapes it prints, how its sums fit, and when Containers is 0', () => {
+    const known = [{ article_no: '100501', description: 'TEST COLA 1L X12' }, { article_no: '100502', description: null },
+      { article_no: '900001', description: 'NOT AN ARTICLE SHAPE' }];
+    const siv = secondReader.sivInstruction(known);
+    assert.match(siv, /100501 — TEST COLA 1L X12\n100502$/m, 'each known article on its own line, with its description');
+    assert.doesNotMatch(siv, /900001/, 'a number the paper never prints is not taught');
+    assert.match(siv, /An article number is 6 digits and starts with 1/);
+    assert.match(siv, /The Delivery No is 9 digits/);
+    assert.match(siv, /two decimals after a dot, and commas group the thousands in threes/);
+    assert.match(siv, /AMOUNT = QUANTITY \(whole cases\) × UNIT PRICE/);
+    assert.match(siv, /NET = DEL − RET, and AMOUNT = NET × DEPOSIT/);
+    assert.match(siv, /Total = Products − Discount \+ Containers/);
+    assert.match(siv, /"Page 1 of 1"[^.]*no EMPTIES block anywhere, nothing was charged for containers, so Containers is 0\.00/);
+    assert.match(siv, /add one entry to "concluded"/);
+    assert.match(siv, /If two values are still possible, the value is not settled: give ""/);
+    assert.match(secondReader.sivInstruction([]), /The store has no articles on record yet/);
+    assert.equal(secondReader.SIV_INSTRUCTION, secondReader.sivInstruction([]));
+    const manifest = secondReader.manifestInstruction(known);
+    assert.match(manifest, /100501 — TEST COLA 1L X12/);
+    assert.match(manifest, /An article number is 6 digits and starts with 1/);
+    assert.match(manifest, /Never guess/);
+  });
+
+  it('an article number that is not 6 digits, and a Delivery No that is not 9, are nothing read', () => {
+    const r = secondReader.toSivReading({
+      ...ANSWER, delivery_no: '80900001',
+      items: [{ ...ANSWER.items[0], article_no: '90001' }, { ...ANSWER.items[0], article_no: '9000011' },
+        { ...ANSWER.items[0], article_no: '100 501' }],
+    });
+    assert.equal(r.header.delivery_no, null, '8 digits');
+    assert.deepEqual(r.items.map((it) => it.article_no), [null, null, '100501']);
+    assert.equal(secondReader.toSivReading({ ...ANSWER, delivery_no: '8090000011' }).header.delivery_no, null, '10 digits');
+    assert.equal(secondReader.deliveryNo('809000001'), '809000001');
+    const m = secondReader.toManifestReading({
+      shipment_no: '51001', delivery_date: '', page_number: '1', page_count: '1', total_delivered: '20',
+      rows: [{ kind: 'article', article_no: '9000011', description: '', cases: '10' },
+        { kind: 'article', article_no: '100501', description: '', cases: '10' }],
+    });
+    assert.deepEqual(m.products.map((p) => p.article_no), [null, '100501']);
+  });
+
+  it('keeps what the reader says it concluded, with why, and only where it gave a value', () => {
+    const r = secondReader.toSivReading({
+      ...ANSWER, containers: '0.00', empties: [], empties_total_count: '', empties_total_amount: '',
+      items: [{ ...ANSWER.items[0], article_no: '100501' }, { ...ANSWER.items[1], article_no: '' }],
+      concluded: [
+        { field: 'containers', row: '', reason: '  Page 1 of 1 with no EMPTIES block, so Containers is 0.00 ' },
+        { field: 'items.article_no', row: '1', reason: 'the 4th digit is smudged; the known article for this description' },
+        { field: 'items.article_no', row: '2', reason: 'a conclusion that gave nothing' },
+        { field: 'items.cases', row: '9', reason: 'no such row' },
+        { field: 'products', row: '', reason: '' },
+        { field: 'not_a_field', row: '', reason: 'x' },
+        { field: 'containers', row: '', reason: 'twice' },
+        'nonsense',
+      ],
+    });
+    assert.deepEqual(r.concluded, [
+      { field: 'containers', path: 'summary.containers', index: null, reason: 'Page 1 of 1 with no EMPTIES block, so Containers is 0.00' },
+      { field: 'items.article_no', path: 'items.article_no', index: 0, reason: 'the 4th digit is smudged; the known article for this description' },
+    ]);
+    assert.equal(r.summary.containers, 0);
+    assert.deepEqual(secondReader.toSivReading(ANSWER).concluded, [], 'nothing concluded: an empty list');
+    const m = secondReader.toManifestReading({
+      shipment_no: '51001', delivery_date: '', page_number: '1', page_count: '1', total_delivered: '10',
+      rows: [{ kind: 'article', article_no: '100501', description: '', cases: '10' }],
+      concluded: [{ field: 'rows.article_no', row: '1', reason: 'the description beside it' }],
+    });
+    assert.deepEqual(m.concluded, [{ field: 'rows.article_no', path: 'rows.article_no', index: 0, reason: 'the description beside it' }]);
   });
 
   it('keeps both schemas inside the API\'s structured-output limits', () => {
@@ -188,7 +259,7 @@ describe('the Claude adapter, through a fake SDK client', () => {
     assert.deepEqual(image.source, { type: 'base64', media_type: 'image/jpeg', data: bytes.toString('base64') });
     assert.equal(text.text, secondReader.SIV_INSTRUCTION);
     assert.equal(body.thinking, undefined, 'thinking is not turned off (this model refuses that)');
-    assert.deepEqual(body.output_config, { effort: 'medium', format: { type: 'json_schema', schema: secondReader.SIV_SCHEMA } });
+    assert.deepEqual(body.output_config, { effort: 'high', format: { type: 'json_schema', schema: secondReader.SIV_SCHEMA } });
     assert.equal(body.max_tokens, 16000);
     assert.deepEqual(Object.keys(body).sort(), ['max_tokens', 'messages', 'model', 'output_config'],
       'nothing else: no tool_choice, no prefill, no sampling settings');
@@ -462,6 +533,45 @@ describe('photos kept on the server, and their second reading (routes)', () => {
     assert.equal(adapterCalls.length, 1, 'the reader was asked once');
     const { rows } = await db.query('SELECT outcome, input_tokens, output_tokens, cost_usd::float8 AS cost, error_detail FROM second_reader_calls WHERE photo_id = $1', [id]);
     assert.deepEqual(rows, [{ outcome: 'read', input_tokens: 1000, output_tokens: 500, cost: 0.014, error_detail: null }]);
+  });
+
+  it('sends the articles the store knows with the instruction, and keeps and returns what the reader concluded', async () => {
+    const article = `1${String(stamp % 100000).padStart(5, '0')}`;
+    await db.query(
+      `INSERT INTO supplier_article_matches (article_key, article_no, description, product_id, created_by, updated_by)
+       VALUES ($1, $1, 'TEST KNOWN COLA 1L X12', $2, $3, $3)`, [article, productIds[0], userId]);
+    adapterReply = async () => ({
+      answer: {
+        ...ANSWER, empties: [], empties_total_count: '', empties_total_amount: '', containers: '0.00',
+        items: [{ ...ANSWER.items[0], article_no: article }],
+        concluded: [
+          { field: 'containers', row: '', reason: 'no EMPTIES block, so 0' },
+          { field: 'items.article_no', row: '1', reason: 'the 3rd digit is smudged; the known article for this description' },
+        ],
+      },
+      usage: { input_tokens: 1000, output_tokens: 500 }, model: 'stand-in',
+    });
+    const { body: { id } } = await upload(fakePhoto());
+    const read = await call(`/incoming/photos/${id}/reading`, { method: 'POST', body: {} });
+    assert.equal(read.status, 200);
+    assert.ok(adapterCalls[0].instruction.includes(`${article} — TEST KNOWN COLA 1L X12`), 'the known article is in the instruction');
+    // An article entered on an SIV line counts too, from then on.
+    const lineArticle = `1${String((stamp + 1) % 100000).padStart(5, '0')}`;
+    const entered = await postSiv(siv({ items: [{ product_id: productIds[0], article_no: lineArticle, description: 'TEST LINE ORANGE 8OZ', cases: 10, unit_price: '100.00' }] }));
+    assert.equal(entered.status, 201, JSON.stringify(entered.body));
+    const known = await knownArticles(db);
+    assert.ok(known.some((a) => a.article_no === lineArticle && a.description === 'TEST LINE ORANGE 8OZ'));
+    assert.ok(known.every((a) => /^1\d{5}$/.test(a.article_no)) && known.length <= MAX_ARTICLES);
+    const concluded = [
+      { field: 'containers', path: 'summary.containers', index: null, reason: 'no EMPTIES block, so 0' },
+      { field: 'items.article_no', path: 'items.article_no', index: 0, reason: 'the 3rd digit is smudged; the known article for this description' },
+    ];
+    assert.deepEqual(read.body.reading.concluded, concluded, 'returned to the device');
+    assert.equal(read.body.reading.summary.containers, 0);
+    const { rows: [kept] } = await db.query("SELECT reading FROM second_reader_calls WHERE photo_id = $1 AND outcome = 'read'", [id]);
+    assert.deepEqual(kept.reading.concluded, concluded, 'kept with the reading');
+    const again = await call(`/incoming/photos/${id}/reading`, { method: 'POST', body: {} });
+    assert.deepEqual(again.body.reading.concluded, concluded, 'and answered from what was kept');
   });
 
   it('a load manifest page is read too, asked for as a manifest (migration 063)', async () => {

@@ -168,10 +168,13 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     return () => { alive = false; off(); };
   }, []);
   const loaded = Boolean(session);
+  // The remembered article matches ride with the second readings: of two real-looking
+  // article numbers the readers differ on, a known one fills the box (secondRead.js).
+  const secondsKnown = useMemo(() => (seconds ? { ...seconds, known: matches } : null), [seconds, matches]);
   useEffect(() => {
-    secondsRef.current = seconds;
-    if (seconds && loaded && ref.current && !ref.current._done) update((s) => rebuild(s, seconds));
-  }, [seconds, loaded, update]);
+    secondsRef.current = secondsKnown;
+    if (secondsKnown && loaded && ref.current && !ref.current._done) update((s) => rebuild(s, secondsKnown));
+  }, [secondsKnown, loaded, update]);
   const readPages = (session?.pages || []).filter((p) => p.state === 'read').map((p) => p.id).join(',');
   useEffect(() => { if (readPages) runSecondReadings().catch(() => {}); }, [readPages]);
   // Opening the screen asks again for the pages whose second reading stopped, once.

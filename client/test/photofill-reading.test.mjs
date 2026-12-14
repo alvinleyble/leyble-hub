@@ -321,7 +321,12 @@ test('values nothing uses raise no “Could not be read” mark', () => {
   p.form.load_no = '';
   p.form.containers_amount = '';
   const ids = sivMarks(p, {}).filter((m) => m.id.startsWith('unread:')).map((m) => m.id).sort();
-  assert.deepEqual(ids, ['unread:containers_amount', 'unread:load_no']);
+  // Page 1 of 1 with no EMPTIES block: Containers is worked out as 0, never asked for.
+  assert.equal(p.form.no_empties_block, true);
+  assert.deepEqual(ids, ['unread:load_no']);
+  delete p.form.no_empties_block;
+  const asked = sivMarks(p, {}).filter((m) => m.id.startsWith('unread:')).map((m) => m.id).sort();
+  assert.deepEqual(asked, ['unread:containers_amount', 'unread:load_no']);
 });
 
 test('a Delivery No not shaped like the others is a soft warning that never blocks', () => {

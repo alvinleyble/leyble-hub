@@ -11,6 +11,7 @@
 //     invoice_date:  'YYYY-MM-DD'  (the date printed),
 //     received_at:   'YYYY-MM-DD'  (the day the truck came; default today),
 //     payment_terms_days, printed_total, containers_amount, notes,
+//     no_empties_block?: true  (read from photos of every page, none with an EMPTIES block),
 //     lines:   [{ article_no, description, cases, unit_price, discount_per_case,
 //                 bo_cases, cancelled_cases, cancel_reason, product_id?,
 //                 return_deposit_per_case? }],
@@ -38,7 +39,9 @@
 //   each EMPTIES row's NET and Amount      DEL − RET, NET × its deposit per case
 //                                          (emptiesWorkedOut); Total Empties their sum
 //   Containers                             Total Empties, whenever the EMPTIES block
-//                                          holds a row (containersOf); with no row, the
+//                                          holds a row (containersOf); 0 when photos of
+//                                          every page show no EMPTIES block
+//                                          (`no_empties_block`); else the
 //                                          Containers typed or read, as before
 //   Products, Discount, Total              computeSivTotals (utils/sivTotals.js)
 // An EMPTIES row's `net` and `amount`, and `containers_amount` beside an EMPTIES block,
@@ -277,6 +280,9 @@ export function sivToFormState(siv = {}) {
     payment_terms_days: text(siv.payment_terms_days),
     printed_total:      moneyText(siv.printed_total),
     containers_amount:  moneyText(siv.containers_amount),
+    // Read whole from photos with no EMPTIES block on any page: Containers is 0
+    // (containersOf). Never set by typing or by a saved SIV.
+    ...(siv.no_empties_block ? { no_empties_block: true } : {}),
     notes:              text(siv.notes),
     lines:              finalLines,
     full_rows:          fullRowsFromLines(finalLines),
@@ -434,12 +440,19 @@ export function emptiesTotals(form) {
 
 /**
  * Containers for the yardstick (centavos): Total Empties whenever the EMPTIES block holds
- * a row (`workedOut`; null while a row's amount cannot be worked out), else the
- * Containers typed or read (`containers_amount`), as before there was a block.
+ * a row (`workedOut`; null while a row's amount cannot be worked out); 0 when the paper
+ * was read whole and has no EMPTIES block (`noEmptiesBlock`, also `workedOut`: the
+ * printed Containers is then only a check); else the Containers typed or read
+ * (`containers_amount`), as before there was a block.
+ *
+ * `form.no_empties_block` is set only from photos (truckloadRead.js sivReviewPaper):
+ * every page of the SIV is here by its "Page n of n", and none of them has an EMPTIES
+ * block. With a page missing it is never set — an EMPTIES block may be on that page.
  */
 export function containersOf(form) {
   const t = emptiesTotals(form);
   if (t.rows > 0) return { workedOut: true, cents: t.amount };
+  if (form.no_empties_block) return { workedOut: true, cents: 0, noEmptiesBlock: true };
   const c = centsOrUndef(form.containers_amount);
   return { workedOut: false, cents: isKnown(c) ? c : null };
 }
@@ -467,7 +480,7 @@ export function formTotals(form) {
   }));
   const containers = containersOf(form);
   const containersAmount = centavosToText(containers.cents);
-  const extra = { containersWorkedOut: containers.workedOut, printedCut: null };
+  const extra = { containersWorkedOut: containers.workedOut, containersNoEmpties: Boolean(containers.noEmptiesBlock), printedCut: null };
   if (isCutOff(form.printed_total)) {
     const base = computeSivTotals({ lines, containers_amount: containersAmount });
     const hit = agreeingFigure(form.printed_total, [base.plain, base.withDeduction]);
