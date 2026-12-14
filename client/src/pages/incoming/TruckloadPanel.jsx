@@ -12,6 +12,7 @@ import { heldTruckloadDetail, papersFor, rememberTruckloadDetail } from '../../o
 import { formatPeso } from '../../utils/money';
 import { paperNumberKey } from '../../utils/sivTotals.js';
 import { SivDetail, fmtWhen, savedAmount } from './SivDetail.jsx';
+import { PaymentPill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
 import { NOT_ON_THIS_DEVICE, PaperPhotoStrip, ServerPaperPhoto, usePaperPhotos } from './photo/PaperPhotos.jsx';
 import DeliveryFormModal from './DeliveryFormModal';
 import { DeleteForGoodDialog, TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
@@ -69,10 +70,14 @@ const sivCases = (d) => (d.items
  * @param {Function} findDuplicate (exceptId) → (deliveryNoKey) → SIV already holding it
  * @param {Function} onChanged     something was saved; reload the list
  * @param {Function} [onPhotos]    (truckload) add papers to it by photo
+ * @param {Function} [paymentFor]  (siv id) → its payment state on the AR ('to_pay',
+ *                                'on_way', 'paid'), or null when not known
  * @param {number}   [reloadKey]   changes when papers were added from outside (by photo):
  *                                 read the truckload again
  */
-export default function TruckloadPanel({ target, truckloads, queued, findDuplicate, onClose, onChanged, onPhotos, reloadKey = 0 }) {
+export default function TruckloadPanel({
+  target, truckloads, queued, findDuplicate, onClose, onChanged, onPhotos, reloadKey = 0, paymentFor = () => null,
+}) {
   const { addToast } = useToast();
 
   // A truckload started here has no server id until its first paper syncs; then the
@@ -356,6 +361,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                     const total = sivTotal(d);
                     const check_ = d.delivery_no && d.printed_total != null
                       ? (d.total_rule ? 'match' : 'differs') : null;
+                    const paying = d.delivery_no && !d._unsynced ? paymentFor(d.id) : null;
                     return (
                       <li key={d.id} className="rounded-lg border border-slate-300 overflow-hidden" data-testid="truckload-siv">
                         <button
@@ -388,8 +394,9 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                                 </p>
                               );
                             })()}
-                            {(check_ || d._unsynced) && (
+                            {(check_ || d._unsynced || paying) && (
                               <div className="mt-2 flex flex-wrap gap-1.5">
+                                {paying && <PaymentPill state={paying} data-testid="truckload-siv-payment" />}
                                 {check_ === 'match' && <Pill tone="bg-emerald-50 text-emerald-800 border-emerald-300">Total matches</Pill>}
                                 {check_ === 'differs' && <Pill tone={MARKS.totalDiffers.tone}>{MARKS.totalDiffers.label}</Pill>}
                                 {d._unsynced && <TagBadge kind="unsynced" />}
@@ -411,6 +418,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                             )}
                             <SivDetail
                               delivery={d}
+                              payment={paying}
                               blocked={blocked || voided}
                               onCorrect={(siv) => setDialog({ kind: 'siv', delivery: siv })}
                               onVoided={changed}

@@ -49,7 +49,7 @@ test('a normal statement: the as-of date, every document line, and the other row
   assert.deepEqual(docs[1], {
     kind: 'document', doc_date: '11/07/26', document_no: '5190000102', reference_no: '9190000102',
     assignment_no: '0819000102', due_date: '12/07/26', invoice_amount: '31,780.50', amount_paid: '10,000.00',
-    offsetting_amount: '.00', open_amount: '21,780.50',
+    offsetting_amount: '.00', open_amount: '21,780.50', locked: true,
   });
   const others = s.rows.filter((r) => r.kind === 'other');
   assert.equal(others.length, 1, 'the net row; the totals are in a table of their own and never read');
@@ -176,6 +176,66 @@ test('never read: the Payment Amount column, and whether a row is ticked', () =>
   assert.doesNotMatch(json, /"checked"/);
 });
 
+// ── Whether a row's checkbox is locked ──────────────────────────────────────────
+// SAMPLE_ROWS' rows, by index: 0 and 1 bills, 2 the net row (no checkbox), 3 and 4 its
+// members, 5 a penalty, 6 an incentive, 7 a payment, 8 a remainder.
+
+test('a locked checkbox reads as locked, one still available as not locked, a row with none as unknown', () => {
+  const page = statement({ unlocked: [0, 5, 8] });
+  const raw = page.tables.statement.rows;
+  assert.deepEqual(raw.map((r) => r.locked), [false, true, null, true, true, false, true, true, false]);
+  const s = parseStatement(page);
+  assert.equal(s.ok, true, s.reason);
+  assert.deepEqual(s.rows.map((r) => [r.document_no, r.kind, r.locked]), [
+    ['5190000101', 'document', false], ['5190000102', 'document', true], ['5190000103', 'other', null],
+    ['5190000103', 'document', true], ['6190000103', 'document', true], ['1890000201', 'document', false],
+    ['1890000202', 'document', true], ['1490000301', 'document', true], ['0590000099', 'document', false],
+  ]);
+});
+
+test('each way a page can lock a checkbox reads as locked', () => {
+  const dom = load(paymentPage({ asOf: '12/01/26', rows: SAMPLE_ROWS, totals: SAMPLE_TOTALS, unlocked: [0, 1, 5, 6, 8] }));
+  const { document } = dom.window;
+  // The checkboxes in page order: rows 0, 1, 3, 4, 5, 6, 7, 8 (row 2 has none).
+  const box = (i) => document.querySelectorAll('input[type="checkbox"]')[i];
+  // Made-up markup, set up before reading: the reader itself never changes the page.
+  box(1).setAttribute('aria-disabled', 'true'); // row 1: aria-disabled on the box itself
+  const wrap = document.createElement('span'); // row 5: a wrapper in the row marked aria-disabled
+  wrap.setAttribute('aria-disabled', 'true');
+  box(4).parentNode.insertBefore(wrap, box(4));
+  wrap.appendChild(box(4));
+  box(5).disabled = true; // row 6: the box's disabled property
+  const rowsTable = document.querySelector('.tbl_dtl_rpt_paym');
+  const fieldset = document.createElement('fieldset'); // every row: a fieldset around them
+  rowsTable.parentNode.insertBefore(fieldset, rowsTable);
+  fieldset.appendChild(rowsTable);
+  const before = readIn(dom).tables.statement.rows.map((r) => r.locked);
+  assert.deepEqual(before, [false, true, null, true, true, true, true, true, false]);
+  fieldset.disabled = true; // the fieldset disabled: every box in it is locked
+  const after = readIn(dom).tables.statement.rows.map((r) => r.locked);
+  assert.deepEqual(after, [true, true, null, true, true, true, true, true, true]);
+});
+
+test('ticking never changes what is read about a checkbox: only locked is read', () => {
+  const ticked = parseStatement(statement({ unlocked: [0, 1], checked: [0, 3] }));
+  const unticked = parseStatement(statement({ unlocked: [0, 1] }));
+  assert.deepEqual(ticked.rows, unticked.rows);
+});
+
+test('a reading with no locked state (an older phone) parses with locked unknown, never a guess', () => {
+  const page = statement();
+  for (const r of page.tables.statement.rows) delete r.locked;
+  const s = parseStatement(page);
+  assert.equal(s.ok, true, s.reason);
+  assert.ok(s.rows.every((r) => r.locked === null));
+});
+
+test('a checkbox locked or unlocked since the last reading in a visit is a change worth saving', () => {
+  const a = parseStatement(statement({ unlocked: [0] }));
+  const b = parseStatement(statement());
+  assert.notEqual(statementSignature(a.rows), statementSignature(b.rows));
+});
+
 test('a changed header refuses the reading: no rows, and a reason', () => {
   const headers = ['Doc. Date', 'Document No.', 'Reference No.', 'Assignment No.', 'Due Date',
     'Invoice Amount', 'Amount Paid', 'Offsetting Amount', 'Balance', 'Payment Amount'];
@@ -282,7 +342,7 @@ test('an empty Offsetting Summary, and one that is not there', () => {
 });
 
 test('the reader only reads: the page, its boxes and its events are untouched', () => {
-  const dom = load(paymentPage({ asOf: '12/01/26', rows: SAMPLE_ROWS, totals: SAMPLE_TOTALS, checked: [1] }));
+  const dom = load(paymentPage({ asOf: '12/01/26', rows: SAMPLE_ROWS, totals: SAMPLE_TOTALS, checked: [1], unlocked: [0, 1, 5] }));
   const { document } = dom.window;
   const before = document.documentElement.outerHTML;
   const values = [...document.querySelectorAll('input')].map((i) => [i.value, i.checked]);
@@ -294,8 +354,10 @@ test('the reader only reads: the page, its boxes and its events are untouched', 
   const observer = new dom.window.MutationObserver((m) => mutations.push(...m));
   observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
 
-  readIn(dom);
+  const read = readIn(dom);
   readPartnerKonnectPage(document, READER_SPECS);
+  assert.deepEqual(read.tables.statement.rows.slice(0, 2).map((r) => r.locked), [false, false],
+    'checkboxes were read, locked or not');
 
   assert.deepEqual(observer.takeRecords().concat(mutations), []);
   observer.disconnect();

@@ -1347,7 +1347,7 @@ describe('GET /partnerkonnect/check and each SIV\'s outcome on GET /incoming/siv
   const line = (n, assignment, amount, o = {}) => ({
     kind: 'document', doc_date: o.date || '12/03/26', document_no: docNo(n), reference_no: o.ref ?? assignment,
     assignment_no: assignment, due_date: o.due || '12/10/26', invoice_amount: amount,
-    amount_paid: '.00', offsetting_amount: '.00', open_amount: amount,
+    amount_paid: '.00', offsetting_amount: o.offset ?? '.00', open_amount: o.open ?? amount, locked: o.locked,
   });
   const saveReading = async (rows, readAt, offsetting) => {
     const { status, body } = await send('POST', '/partnerkonnect/readings', {
@@ -1425,6 +1425,33 @@ describe('GET /partnerkonnect/check and each SIV\'s outcome on GET /incoming/siv
     assert.equal(judged.gap, 450000 - 2181616);
     row = (await (await call('/incoming/sivs')).json()).find((s) => s.id === less.id);
     assert.equal(row.pk_check.outcome, 'differs');
+  });
+
+  it('each bill\'s payment state, from the locked checkboxes the reading kept, and the summary', async () => {
+    const toPay = await enterSiv(dn(6));
+    const onWay = await enterSiv(dn(7));
+    await saveReading([
+      line(6, `0${dn(6)}`, '21,816.16', { locked: false }),
+      line(7, `0${dn(7)}`, '22,253.57', { locked: true, open: '.00' }),
+      line(8, `0${dn(8)}`, '5,000.00', { locked: true, open: '.00', offset: '5,000.00' }),
+      line(9, '7000999', '-27,253.57', { ref: `PAY${stamp}`, locked: false }),
+    ], '2098-01-04T06:41:00.000Z', { outcome: 'all', total_records: 0, records: [] });
+
+    const check = await (await call('/partnerkonnect/check')).json();
+    assert.equal(check.statement.statement_as_of, '2098-01-01');
+    assert.deepEqual(check.payments, {
+      known: true,
+      to_pay: { count: 1, total: 2181616 },
+      on_way: { count: 1, total: 2225357 },
+      paid: 1,
+      payment_documents: [{ document_no: docNo(9), doc_date: '2026-12-03', amount: 2725357, state: 'on_way' }],
+    });
+    assert.deepEqual(check.bills.not_entered.find((b) => b.delivery_no === dn(8)).payment, { state: 'paid', amount: null });
+
+    const sivs = await (await call('/incoming/sivs')).json();
+    assert.deepEqual(sivs.find((s) => s.id === toPay.id).pk_check.payment, { state: 'to_pay', amount: 2181616 });
+    assert.deepEqual(sivs.find((s) => s.id === onWay.id).pk_check.payment, { state: 'on_way', amount: 2225357 });
+    assert.equal(sivs.find((s) => s.id === onWay.id).pk_check.outcome, 'differs', 'the check\'s own outcome is unchanged');
   });
 
   it('a few queries whatever the number of SIVs', async () => {

@@ -38,6 +38,11 @@ export function doc(no, o) {
     delivery_no: o.dn ?? null,
     due_date: o.due ?? '2026-12-08',
     invoice_amount: o.amt,
+    // Paying (migration 067): given only where a test asks for it.
+    ...(o.open !== undefined ? { open_amount: o.open } : {}),
+    ...(o.paid !== undefined ? { amount_paid: o.paid } : {}),
+    ...(o.offset !== undefined ? { offsetting_amount: o.offset } : {}),
+    ...(o.locked !== undefined ? { checkbox_locked: o.locked } : {}),
     first_seen_at: READ_AT,
     last_seen_reading_id: 1,
     last_seen_at: READ_AT,

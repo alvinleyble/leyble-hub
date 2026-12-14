@@ -7,9 +7,17 @@
 // content changes: nothing here assigns to the page, calls a method that changes it, or
 // keeps a reference to it after returning. Each table is found by its header texts,
 // never by element ids or position; a cell gives its visible text, and the value of the
-// box inside it when it holds a box the page shows (a hidden one is skipped). A checkbox
-// is only noted as being there (it tells document rows from other rows) — whether it is
-// ticked or locked is never read.
+// box inside it when it holds a box the page shows (a hidden one is skipped).
+//
+// A row's checkbox gives two things, both only looked at: that it is there (it tells
+// document rows from other rows), and whether it is LOCKED — greyed out, so the row can
+// no longer be ticked for a payment: the AR locks a bill that is paid, or that was ticked
+// for a payment still on its way. Locked is the box's own `disabled` (property or
+// attribute) or `aria-disabled="true"`, a wrapper in the row carrying either (ASP.NET
+// draws a locked box as <span disabled="disabled"><input … disabled="disabled"></span>),
+// or a disabled fieldset around it. A row with no checkbox gives `locked: null`, never a
+// guess. Whether a box is TICKED is never read: that is the owner's choice in progress on
+// the page, not something the AR states.
 //
 // PartnerKonnect draws each list as a header-only table followed by a separate table of
 // rows with the same columns (the statement's rows sit in a scrolling box, its totals in a
@@ -79,6 +87,25 @@ export function readPartnerKonnectPage(doc, specs) {
     for (var i = 0; i < row.cells.length; i++) w += Math.max(1, Math.min(20, Number(row.cells[i].colSpan) || 1));
     return w;
   };
+  var marksLocked = function (el) {
+    if (el.getAttribute('disabled') !== null) return true;
+    return String(el.getAttribute('aria-disabled') || '').toLowerCase() === 'true';
+  };
+  // Whether a row's checkbox is locked (see the top of this file). Only attributes and
+  // properties are looked at; nothing is set, focused or pressed.
+  var isLocked = function (box, row) {
+    if (box.disabled === true || marksLocked(box)) return true;
+    try {
+      if (typeof box.matches === 'function' && box.matches(':disabled')) return true;
+    } catch (e) { /* a page without :disabled: the checks around it still answer */ }
+    var inRow = true;
+    for (var el = box.parentElement; el; el = el.parentElement) {
+      if (inRow && marksLocked(el)) return true;
+      if (String(el.tagName || '').toUpperCase() === 'FIELDSET' && el.getAttribute('disabled') !== null) return true;
+      if (el === row) inRow = false;
+    }
+    return false;
+  };
   var readRow = function (row, at) {
     // Only the wanted columns leave the page, in the order asked for. Anything else in
     // the row (the Payment Amount) is never read.
@@ -87,9 +114,11 @@ export function readPartnerKonnectPage(doc, specs) {
     var links = row.querySelectorAll('a');
     var linkTexts = [];
     for (var l = 0; l < links.length && l < 50; l++) linkTexts.push(norm(links[l].textContent).slice(0, 20));
+    var box = row.querySelector('input[type="checkbox"], input[type="CHECKBOX"]');
     return {
       cells: picked,
-      checkbox: row.querySelector('input[type="checkbox"], input[type="CHECKBOX"]') !== null,
+      checkbox: box !== null,
+      locked: box === null ? null : isLocked(box, row),
       links: linkTexts,
     };
   };

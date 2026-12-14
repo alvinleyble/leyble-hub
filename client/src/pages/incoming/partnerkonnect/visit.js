@@ -4,9 +4,10 @@
 // The statement is read every time it shows; there is no Check button. A reading is
 // saved the first time the statement shows in a visit, and again in that visit only if a
 // document was added or removed, or changed in one of the nine columns PartnerKonnect
-// bills by (statementSignature). The Offsetting Summary is read once, after the first
-// reading of the visit. A statement that cannot be read is saved once per reason, so the
-// trial keeps why, without a row for every time the page redraws.
+// bills by, or its checkbox was locked or unlocked (statementSignature). The Offsetting
+// Summary is read once, after the first reading of the visit. A statement that cannot be
+// read is saved once per reason, so the trial keeps why, without a row for every time
+// the page redraws.
 
 import { statementSignature } from '../../../utils/partnerKonnect.js';
 
