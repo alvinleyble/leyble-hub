@@ -1,28 +1,40 @@
-// The smaller copy of an archived SIV's photos (migration 062).
+// The daily photo job (migrations 062, 068; ADR 0023): a paper photo kept on the server
+// is shrunk 7 days after the day it was added and removed 14 days after it
+// (lib/photoDays.js holds the rule). The real papers are kept on site.
 //
-// Once an SIV is archived — sixty days after the truck came, lib/sivArchive.js — each of
-// its photos kept on the server that is full size (its longer side more than 1,600 px)
-// is replaced by a JPEG whose longer side is 1,600 px, sharp enough that the small
-// printed text (article numbers, quantities) stays readable. A photo of 1,600 px or less
-// is never touched. A load manifest's photos follow their truckload's day the same way.
-//
-// The photo keeps its row, id, page and link: only its bytes, mime_type and size_bytes
+// Shrinking: each photo whose longer side is more than 1,600 px is replaced by a JPEG
+// whose longer side is 1,600 px, sharp enough that the small printed text (article
+// numbers, quantities) stays readable. A photo of 1,600 px or less is never touched. The
+// photo keeps its row, id, page and link: only its bytes, mime_type and size_bytes
 // change, and it is marked with the day (shrink_state, shrink_day) so it is never looked
 // at twice. A photo that cannot be decoded is left exactly as it is and marked
-// 'unreadable'. Nothing is deleted, and nothing here reads a paper.
+// 'unreadable'.
+//
+// Removing: the photo's bytes are thrown away for good (paperPhotoStore.removeBytes, the
+// one way bytes are removed) and its row is kept, marked with the moment (removed_at), so
+// the app can say there was a photo of this page and when it went. The SIV, its figures,
+// the truckload, the load manifest's values and the second reader's stored answers and
+// costs all stay, the answers still linked to the photo row.
+//
+// The day that counts is the day the photo was added (paper_photos.created_at), never the
+// truck's day, and it is the same for every photo: an SIV's, a load manifest's, and one
+// whose paper is not entered yet. A photo due both ways is removed, not shrunk first.
+// Nothing here reads a paper.
 //
 // Safe to stop and to run twice at once: each photo is one transaction that locks its row
-// (FOR UPDATE SKIP LOCKED) and writes the new bytes and the row together, so a restart
-// midway leaves every photo whole-original or whole-copy, and a second server instance
+// (FOR UPDATE SKIP LOCKED) and writes the bytes and the row together, so a restart midway
+// leaves every photo whole-original, whole-copy or removed, and a second server instance
 // passes over a photo the first is working on. One photo is in memory at a time (the
 // staging server has 512 MB), and the image library keeps no cache.
 //
 // Runs by itself on the server: a minute after it starts, then once a day
-// (startPhotoShrink, from src/index.js).
+// (startPhotoShrink, from src/index.js). PAPER_PHOTO_SHRINK=off turns the whole daily
+// photo job off — shrinking and removing both.
 
 const sharp = require('sharp');
 const store = require('./paperPhotoStore');
-const { archiveDayOf, isArchived, manilaDay } = require('./sivArchive');
+const { manilaDay } = require('./sivArchive');
+const { isShrinkDue, isRemoveDue } = require('./photoDays');
 
 sharp.cache(false);
 sharp.concurrency(1);
@@ -56,27 +68,22 @@ async function shrinkImage(buffer) {
   return { state: 'shrunk', bytes: data, width: info.width, height: info.height };
 }
 
-// The facts the day that counts is worked out from, for a photo row `p`: an SIV page
-// counts from its SIV's truckload (or the SIV's printed date when it is in none), a load
-// manifest page from its truckload.
-const FACTS = `
-       CASE WHEN p.delivery_id IS NOT NULL THEN dt.received_at ELSE mt.received_at END AS truckload_received_at,
-       CASE WHEN p.delivery_id IS NOT NULL THEN d.invoice_date::text END AS printed_date
-  FROM paper_photos p
-  LEFT JOIN supplier_deliveries d ON d.id = p.delivery_id
-  LEFT JOIN supplier_truckloads dt ON dt.id = d.truckload_id
-  LEFT JOIN supplier_truckloads mt ON mt.id = p.truckload_id`;
-
-const dayOfFacts = (r) => archiveDayOf({ truckloadReceivedAt: r.truckload_received_at, printedDate: r.printed_date });
-
-/** The photos still to look at whose paper is archived at `now`, oldest first: ids only. */
+/** The photos still to look at that are 7 days past the day they were added, oldest first: ids only. */
 async function photosToShrink(runner, { now = new Date() } = {}) {
   const { rows } = await runner.query(
-    `SELECT p.id, ${FACTS}
-      WHERE p.shrink_state IS NULL AND (p.delivery_id IS NOT NULL OR p.truckload_id IS NOT NULL)
-      ORDER BY p.id`
+    `SELECT id, created_at FROM paper_photos
+      WHERE shrink_state IS NULL AND removed_at IS NULL
+      ORDER BY id`
   );
-  return rows.filter((r) => isArchived(dayOfFacts(r), now)).map((r) => r.id);
+  return rows.filter((r) => isShrinkDue(r.created_at, now) && !isRemoveDue(r.created_at, now)).map((r) => r.id);
+}
+
+/** The photos still kept that are 14 days past the day they were added, oldest first: ids only. */
+async function photosToRemove(runner, { now = new Date() } = {}) {
+  const { rows } = await runner.query(
+    'SELECT id, created_at FROM paper_photos WHERE removed_at IS NULL ORDER BY id'
+  );
+  return rows.filter((r) => isRemoveDue(r.created_at, now)).map((r) => r.id);
 }
 
 const note = (err) => String(err?.message || err || 'could not be decoded').replace(/\s+/g, ' ').slice(0, 200);
@@ -92,14 +99,13 @@ async function shrinkPhoto(pool, photoId, { now = new Date(), image = shrinkImag
   try {
     await client.query('BEGIN');
     const { rows: [p] } = await client.query(
-      `SELECT p.id, p.size_bytes, ${FACTS}
-        WHERE p.id = $1 AND p.shrink_state IS NULL
-          FOR UPDATE OF p SKIP LOCKED`,
+      `SELECT id, size_bytes, created_at FROM paper_photos
+        WHERE id = $1 AND shrink_state IS NULL AND removed_at IS NULL
+          FOR UPDATE SKIP LOCKED`,
       [photoId]
     );
-    // Gone, already looked at, being looked at by another instance, or no longer
-    // archived (the AR moved its truck's day since the list was read).
-    if (!p || !isArchived(dayOfFacts(p), now)) {
+    // Gone, already looked at, removed, being looked at by another instance, or not due.
+    if (!p || !isShrinkDue(p.created_at, now) || isRemoveDue(p.created_at, now)) {
       await client.query('ROLLBACK');
       return { id: photoId, outcome: 'skipped' };
     }
@@ -138,51 +144,133 @@ async function shrinkPhoto(pool, photoId, { now = new Date(), image = shrinkImag
   }
 }
 
+/**
+ * Remove one photo: its bytes go for good, its row stays marked with the moment. One
+ * transaction. `hooks.afterBytes` runs between removing the bytes and marking the row
+ * (tests use it to stop midway).
+ * @returns {Promise<{id, outcome:'removed'|'skipped'}>}
+ */
+async function removePhoto(pool, photoId, { now = new Date(), hooks = {} } = {}) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [p] } = await client.query(
+      `SELECT id, created_at FROM paper_photos
+        WHERE id = $1 AND removed_at IS NULL
+          FOR UPDATE SKIP LOCKED`,
+      [photoId]
+    );
+    // Gone, already removed, being worked on by another instance, or not due.
+    if (!p || !isRemoveDue(p.created_at, now)) {
+      await client.query('ROLLBACK');
+      return { id: photoId, outcome: 'skipped' };
+    }
+    await store.removeBytes(client, [photoId]);
+    if (hooks.afterBytes) await hooks.afterBytes(photoId);
+    await client.query('UPDATE paper_photos SET removed_at = $2 WHERE id = $1', [photoId, now]);
+    await client.query('COMMIT');
+    return { id: photoId, outcome: 'removed' };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
+/** Each id through `one`, in batches with a short pause between them; a failure is counted, not thrown. */
+async function eachPhoto(ids, one, { pauseMs, batch, onFail }) {
+  for (let i = 0; i < ids.length; i += batch) {
+    if (i > 0 && pauseMs) await pause(pauseMs);
+    for (const id of ids.slice(i, i + batch)) {
+      try {
+        await one(id);
+      } catch (err) {
+        onFail(id, err);
+      }
+    }
+  }
+}
+
 /**
- * One pass: every photo of an archived paper not looked at yet, one at a time, in
- * batches with a short pause between them. A photo that fails for any reason other than
- * its own decoding stays as it was and is tried again on the next pass.
+ * One shrink pass: every photo 7 days past the day it was added and not looked at yet,
+ * one at a time. A photo that fails for any reason other than its own decoding stays as
+ * it was and is tried again on the next pass.
  * @returns {Promise<{ shrunk, small, unreadable, skipped, failed, savedBytes, ids: object }>}
  */
 async function runShrink(pool, { now = new Date(), image, hooks, pauseMs = BATCH_PAUSE_MS, batch = BATCH } = {}) {
   const tally = { shrunk: 0, small: 0, unreadable: 0, skipped: 0, failed: 0, savedBytes: 0, ids: { shrunk: [] } };
   const ids = await photosToShrink(pool, { now });
-  for (let i = 0; i < ids.length; i += batch) {
-    if (i > 0 && pauseMs) await pause(pauseMs);
-    for (const id of ids.slice(i, i + batch)) {
-      try {
-        const r = await shrinkPhoto(pool, id, { now, image, hooks });
-        tally[r.outcome] += 1;
-        if (r.outcome === 'shrunk') {
-          tally.savedBytes += r.before - r.after;
-          tally.ids.shrunk.push(id);
-        }
-      } catch (err) {
-        tally.failed += 1;
-        console.error(`Paper photos: photo ${id} was not shrunk this time (${err?.code || err?.name || 'error'})`);
-      }
+  await eachPhoto(ids, async (id) => {
+    const r = await shrinkPhoto(pool, id, { now, image, hooks });
+    tally[r.outcome] += 1;
+    if (r.outcome === 'shrunk') {
+      tally.savedBytes += r.before - r.after;
+      tally.ids.shrunk.push(id);
     }
-  }
+  }, {
+    pauseMs, batch,
+    onFail: (id, err) => {
+      tally.failed += 1;
+      console.error(`Paper photos: photo ${id} was not shrunk this time (${err?.code || err?.name || 'error'})`);
+    },
+  });
   return tally;
 }
 
-/** Shrink on start (after `firstDelayMs`) and then once a day. Returns a stop function. */
-function startPhotoShrink(pool, { everyMs = DAY_MS, firstDelayMs = 60_000, env = process.env } = {}) {
+/**
+ * One removal pass: every photo still kept 14 days past the day it was added, one at a
+ * time. A photo that fails stays as it was and is tried again on the next pass.
+ * @returns {Promise<{ removed, skipped, failed, ids: { removed: number[] } }>}
+ */
+async function runRemoval(pool, { now = new Date(), hooks, pauseMs = BATCH_PAUSE_MS, batch = BATCH } = {}) {
+  const tally = { removed: 0, skipped: 0, failed: 0, ids: { removed: [] } };
+  const ids = await photosToRemove(pool, { now });
+  await eachPhoto(ids, async (id) => {
+    const r = await removePhoto(pool, id, { now, hooks });
+    tally[r.outcome] += 1;
+    if (r.outcome === 'removed') tally.ids.removed.push(id);
+  }, {
+    pauseMs, batch,
+    onFail: (id, err) => {
+      tally.failed += 1;
+      console.error(`Paper photos: photo ${id} was not removed this time (${err?.code || err?.name || 'error'})`);
+    },
+  });
+  return tally;
+}
+
+/** The daily job: remove first (a photo due both ways is never shrunk on its way out), then shrink. */
+async function runPhotoDays(pool, opts = {}) {
+  const removal = await runRemoval(pool, opts);
+  const shrinking = await runShrink(pool, opts);
+  return { removal, shrink: shrinking };
+}
+
+/**
+ * Run the daily job on start (after `firstDelayMs`) and then once a day. Returns a stop
+ * function. PAPER_PHOTO_SHRINK=off turns it off whole: nothing is shrunk or removed.
+ */
+function startPhotoShrink(pool, { everyMs = DAY_MS, firstDelayMs = 60_000, env = process.env, job = runPhotoDays } = {}) {
   if (String(env.PAPER_PHOTO_SHRINK || '').toLowerCase() === 'off') return () => {};
   let busy = false;
   const run = async () => {
     if (busy) return;
     busy = true;
     try {
-      const t = await runShrink(pool);
+      const { removal: r, shrink: t } = await job(pool);
+      // One line a run, and only when something happened: no log line per photo.
+      if (r.removed || r.failed) {
+        console.log(`Paper photos: ${r.removed} removed 14 days after they were added, ${r.failed} to try again`);
+      }
       if (t.shrunk || t.unreadable || t.failed) {
         console.log(`Paper photos: ${t.shrunk} shrunk (${Math.round(t.savedBytes / 1024)} KB saved), `
           + `${t.small} already small, ${t.unreadable} could not be decoded, ${t.failed} to try again`);
       }
     } catch (err) {
-      console.error(`Paper photos: the daily shrink did not run (${err?.code || err?.name || 'error'})`);
+      console.error(`Paper photos: the daily photo job did not run (${err?.code || err?.name || 'error'})`);
     } finally {
       busy = false;
     }
@@ -194,4 +282,7 @@ function startPhotoShrink(pool, { everyMs = DAY_MS, firstDelayMs = 60_000, env =
   return () => { clearTimeout(first); clearInterval(timer); };
 }
 
-module.exports = { LONG_SIDE, JPEG_QUALITY, shrinkImage, photosToShrink, shrinkPhoto, runShrink, startPhotoShrink };
+module.exports = {
+  LONG_SIDE, JPEG_QUALITY, shrinkImage, photosToShrink, photosToRemove, shrinkPhoto, removePhoto,
+  runShrink, runRemoval, runPhotoDays, startPhotoShrink,
+};

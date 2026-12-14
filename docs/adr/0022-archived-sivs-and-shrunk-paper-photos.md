@@ -1,6 +1,6 @@
 # Archived SIVs: Off the First Screen After 60 Days, Their Full-Size Photos Shrunk
 
-**Status:** Settled (2026-12-13)  
+**Status:** Settled (2026-12-13). Its photo part is superseded by [ADR 0023](0023-paper-photos-kept-14-days.md) (2026-12-14): a photo is shrunk 7 days and removed 14 days after the day it was added, whatever its SIV's day. The 60-day archive stands.  
 **Origin:** Owner's answer B to "What do 'archive' and 'compression after 60 days' do?", 2026-12-13  
 **Code:** the rule in [`server/src/lib/sivArchive.js`](../../server/src/lib/sivArchive.js) ⇄ [`client/src/utils/sivArchive.js`](../../client/src/utils/sivArchive.js) (kept in step, [`server/test/siv-archive.test.js`](../../server/test/siv-archive.test.js) runs both), the shrink in [`server/src/lib/paperPhotoShrink.js`](../../server/src/lib/paperPhotoShrink.js), migration [`062_paper_photo_shrink.sql`](../../server/db/migrations/062_paper_photo_shrink.sql), the filter in [`IncomingPage.jsx`](../../client/src/pages/incoming/IncomingPage.jsx)  
 **See also:** [CONTEXT.md, "Archived"](../../CONTEXT.md)

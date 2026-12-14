@@ -1,5 +1,6 @@
 // Where the bytes of a paper photo live (migration 059). One job: keep, give back,
-// replace (with its smaller copy, migration 062) and throw away a photo's bytes, by the
+// replace (with its smaller copy, migration 062) and throw away a photo's bytes (a voided
+// record deleted for good, migration 065; a photo 14 days old, migration 068), by the
 // photo's id. Today that is the paper_photo_bytes
 // table; moving the bytes to file storage later changes this file and nothing else.
 //

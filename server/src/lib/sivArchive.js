@@ -1,9 +1,13 @@
 // When an SIV is archived: sixty days after the truck came.
 //
-// Client mirror: client/src/utils/sivArchive.js. KEEP THE TWO IN STEP — the server
-// shrinks an archived SIV's photos (lib/paperPhotoShrink.js) and the device takes it off
-// Incoming Supplies' first screen, both by this rule and from the same facts.
+// Client mirror: client/src/utils/sivArchive.js. KEEP THE TWO IN STEP — the server sends
+// each SIV's day that counts (`archive_day`, lib/sivList.js) and the device takes an
+// archived SIV off Incoming Supplies' first screen by this rule.
 // server/test/siv-archive.test.js runs both on the same cases and fails if they differ.
+//
+// Archiving decides nothing about photos: a paper photo is shrunk 7 days and removed 14
+// days after the day it was added, whatever its SIV's day (lib/photoDays.js, ADR 0023).
+// `manilaDay` here is the one both rules count Manila days with.
 //
 // The day that counts is the day of the truckload the SIV belongs to, whatever set it
 // (a first guess, the AR, a person) — so when the AR moves a truck's day the SIV follows

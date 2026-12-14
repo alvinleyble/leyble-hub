@@ -235,6 +235,30 @@ Retry keys for order **mutations** and for product **creates**. Migration 039's 
 
 Index `request_keys_entity_idx (entity_type, entity_id, created_at DESC)`; RLS enabled with zero policies, per [ADR 0018](../adr/0018-supabase-rls-lockdown.md). The row commits and rolls back with the write it guards, so a refused or stale write releases its key. Nothing prunes the table yet — a retention sweep is a later migration's job.
 
+### 19. `paper_photos` + `paper_photo_bytes` (059, altered by 062, 063, 068)
+Photos of the supplier's papers (SIV and load manifest pages), one row per distinct photo
+(`sha256` unique). `kind` ∈ `('siv','manifest')`, `page_n`/`page_of`, `delivery_id` (the SIV)
+or `truckload_id` (a load manifest page), both NULL until Confirm links them, `created_at` (the
+day the photo was added). The bytes live in `paper_photo_bytes (photo_id PK, bytes BYTEA)`,
+read and written only through [`server/src/lib/paperPhotoStore.js`](../../server/src/lib/paperPhotoStore.js).
+Never in a list or in what a device downloads to work offline.
+
+Kept 14 days ([ADR 0023](../adr/0023-paper-photos-kept-14-days.md), the daily job in
+[`server/src/lib/paperPhotoShrink.js`](../../server/src/lib/paperPhotoShrink.js), counted from
+`created_at` in Manila time, the same for every photo whether its paper is entered or not):
+- **Shrunk after 7 days** (062): `shrink_state` ∈ `('shrunk','small','unreadable')`, `shrink_day`,
+  `size_bytes_original`, `shrink_note`. A photo over 1,600 px on its longer side becomes a
+  1,600 px JPEG; `sha256` stays the hash of the photo as it was sent.
+- **Removed after 14 days** (068): `removed_at`. The bytes row is deleted for good; the photo row
+  stays, so there is a record that this page had a photo, when it was added and when it went.
+  The SIV, the truckload, the manifest and the second reader's answers stay.
+  `PAPER_PHOTO_SHRINK=off` turns the whole job off.
+
+`device_reading` (063) is the device's own reading of a load manifest page. Related:
+`second_reader_calls` (059) — one row per call to the second reader, its cost and, when it
+read the page, the reading; `photo_id` → `paper_photos` `ON DELETE SET NULL`, and a removed
+photo keeps its row, so its answers stay linked.
+
 ---
 
 ## Row Level Security (RLS) Posture

@@ -3,7 +3,9 @@
 //
 //   POST   /                 the photo's bytes as the body (Content-Type image/…),
 //                            ?kind=siv|manifest&page_n=&page_of= → { id }. Kept once
-//                            however often it is sent; over 10 MB is refused (413).
+//                            however often it is sent; over 10 MB is refused (413). The
+//                            same photo sent again after it was removed is not kept
+//                            again (410, code photo_removed).
 //   POST   /:id/reading      the second reading of a kept SIV or load manifest page →
 //                            { photo_id, reading } or { photo_id, reading: null,
 //                            no_reading, error }. A photo already read is answered from
@@ -13,9 +15,14 @@
 //                            (lib/secondReader/index.js). A manifest page may carry
 //                            { device_reading }, the device's own reading, kept with
 //                            the photo for the papers check (migration 063). Both kinds
-//                            count against the same monthly limit.
-//   GET    /?delivery_id=    the photos kept with one SIV: ids and page numbers only
-//   GET    /:id              one photo's bytes
+//                            count against the same monthly limit. A photo removed 14
+//                            days after it was added (migration 068, ADR 0023) is never
+//                            sent to the reader: it answers with the reading already
+//                            kept, or no_reading 'removed'.
+//   GET    /?delivery_id=    the photos kept with one SIV: ids, page numbers, added_at,
+//                            and removed_at for a photo removed (no bytes behind it)
+//   GET    /:id              one photo's bytes; 410 (code photo_removed, removed_at) for
+//                            a removed one
 //   DELETE /:id              throw away a photo that belongs to no SIV (a set thrown
 //                            away on the tablet) → { discarded }
 //
@@ -42,7 +49,11 @@ const NO_READING_WORDS = {
   key_refused: 'The second reader refused the key.',
   unreachable: 'The second reader could not be reached, or took too long.',
   unusable: 'The second reader\'s answer could not be used.',
+  removed: 'This photo was removed 14 days after it was added, so it cannot be read.',
 };
+
+const PHOTO_REMOVED = 'This photo was removed 14 days after it was added. The paper itself is kept on site.';
+const removedAnswer = (res, removedAt) => res.status(410).json({ code: 'photo_removed', error: PHOTO_REMOVED, removed_at: removedAt });
 
 const idParam = (v) => (/^\d{1,9}$/.test(String(v)) ? Number(v) : null);
 
@@ -72,6 +83,7 @@ router.post('/', (req, res, next) => rawPhoto(req, res, (err) => {
     const out = await photos.keepPhoto(db, {
       buffer, mimeType, kind, pageN: req.query.page_n, pageOf: req.query.page_of, userId: req.user.id,
     });
+    if (out.removed) return res.status(410).json({ code: 'photo_removed', error: PHOTO_REMOVED, id: out.id });
     return res.status(out.created ? 201 : 200).json({ id: out.id });
   } catch {
     return fail(res);
@@ -83,7 +95,7 @@ router.post('/:id/reading', async (req, res) => {
   if (!id) return res.status(404).json({ error: 'Photo not found' });
   const noReading = (kind) => res.json({ photo_id: id, reading: null, no_reading: kind, error: NO_READING_WORDS[kind] });
   try {
-    const { rows: [photo] } = await db.query('SELECT id, kind, mime_type FROM paper_photos WHERE id = $1', [id]);
+    const { rows: [photo] } = await db.query('SELECT id, kind, mime_type, removed_at FROM paper_photos WHERE id = $1', [id]);
     if (!photo) return res.status(404).json({ error: 'Photo not found' });
     if (!photos.KINDS.has(photo.kind)) return res.status(400).json({ error: 'Only an SIV or a load manifest page is read.' });
 
@@ -97,13 +109,22 @@ router.post('/:id/reading', async (req, res) => {
       }
     }
 
+    const keptReading = async () => (await db.query(
+      `SELECT reading FROM second_reader_calls WHERE photo_id = $1 AND outcome = 'read'
+        ORDER BY id DESC LIMIT 1`, [id])).rows[0]?.reading || null;
+
+    // A removed photo has nothing left to read: the reading kept from before it went, or
+    // none. The reader is never asked.
+    if (photo.removed_at) {
+      const reading = await keptReading();
+      return reading ? res.json({ photo_id: id, reading }) : noReading('removed');
+    }
+
     const adapter = secondReader.currentAdapter();
     if (!adapter) return noReading('off');
 
-    const kept = await db.query(
-      `SELECT reading FROM second_reader_calls WHERE photo_id = $1 AND outcome = 'read'
-        ORDER BY id DESC LIMIT 1`, [id]);
-    if (kept.rows[0]?.reading) return res.json({ photo_id: id, reading: kept.rows[0].reading });
+    const kept = await keptReading();
+    if (kept) return res.json({ photo_id: id, reading: kept });
 
     if (await spending.limitReached(db)) return noReading('limit');
 
@@ -144,7 +165,8 @@ router.get('/:id', async (req, res) => {
   const id = idParam(req.params.id);
   if (!id) return res.status(404).json({ error: 'Photo not found' });
   try {
-    const { rows: [photo] } = await db.query('SELECT mime_type FROM paper_photos WHERE id = $1', [id]);
+    const { rows: [photo] } = await db.query('SELECT mime_type, removed_at FROM paper_photos WHERE id = $1', [id]);
+    if (photo?.removed_at) return removedAnswer(res, photo.removed_at);
     const bytes = photo ? await store.getBytes(db, id) : null;
     if (!bytes) return res.status(404).json({ error: 'Photo not found' });
     res.set('Content-Type', photo.mime_type);
@@ -167,3 +189,4 @@ router.delete('/:id', async (req, res) => {
 
 module.exports = router;
 module.exports.NO_READING_WORDS = NO_READING_WORDS;
+module.exports.PHOTO_REMOVED = PHOTO_REMOVED;
