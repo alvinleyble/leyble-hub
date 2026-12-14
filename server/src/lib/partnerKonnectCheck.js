@@ -112,9 +112,17 @@
 // bill may carry some other reference, but a bill adds money. So a line that takes money
 // off, with an all-digit Assignment No. and a different Reference No., is a payment —
 // told only for numbers no live SIV has, so an SIV's own lines are never dropped by it.
+//
+// ── Paying ─────────────────────────────────────────────────────────────────────
+// Each SIV and each not-entered bill also carries `payment`: still to pay, a payment on
+// its way, or paid, as the AR's locked checkboxes show it (lib/partnerKonnectPayment.js),
+// or null when that is not known. `payments` sums it over the statement as last read and
+// lists the store's own payment documents still open there. None of it changes an
+// outcome above.
 
 const { toCentavos, paperNumberKey } = require('./sivTotals');
 const { deliveryNoFrom } = require('./partnerKonnect');
+const { billPayment, paymentSummary } = require('./partnerKonnectPayment');
 
 const BUSINESS_DAYS_TO_REACH = 3;
 const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000; // Asia/Manila: UTC+8, no daylight saving
@@ -192,6 +200,10 @@ function lineFrom(doc, remainders) {
     assignment_no: doc.assignment_no || null,
     amount: cents(doc.invoice_amount),
     open_amount: cents(doc.open_amount), // as last seen; null when the reading kept none
+    amount_paid: cents(doc.amount_paid),
+    offsetting_amount: cents(doc.offsetting_amount),
+    // Whether its checkbox was locked as last seen (migration 067); null when not known.
+    locked: doc.checkbox_locked === true || doc.checkbox_locked === false ? doc.checkbox_locked : null,
     remainder: remainders.has(key),
     stands_in: null, // the Document Nos a stand-in line took the place of (markStandIns)
     replaced_by: null, // the stand-in, added in, that a still-open line was replaced by
@@ -316,14 +328,20 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
   const remainders = remainderDocumentKeys(offsetting, docKeys);
   const linesByKey = new Map();
   const others = [];
+  const ownPayments = []; // the store's own payment documents on the statement as last read
+  const onLatest = (line) => Boolean(latest) && line.last_seen_reading_id === latest.id;
+  let lockedKnown = false; // some line on the statement as last read had its checkbox read
   for (const doc of documents || []) {
     if (!doc?.document_no) continue;
     const line = lineFrom(doc, remainders);
+    if (onLatest(line) && line.locked !== null) lockedKnown = true;
     const key = paperNumberKey(doc.delivery_no || deliveryNoFrom(doc.assignment_no));
     if (key) {
       if (!linesByKey.has(key)) linesByKey.set(key, []);
       linesByKey.get(key).push(line);
-    } else if (latest && line.last_seen_reading_id === latest.id && !isOwnPayment(line)) {
+    } else if (onLatest(line) && isOwnPayment(line)) {
+      ownPayments.push(line);
+    } else if (onLatest(line)) {
       others.push({
         document_no: line.document_no,
         label: line.assignment_no || line.reference_no || line.document_no,
@@ -365,6 +383,7 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
       working,
       lines,
       on_statement: onStatement(lines),
+      payment: billPayment(lines, latest ? latest.id : null),
       maybe: [],
     };
 
@@ -425,6 +444,7 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
     if (!onStatement(all)) continue;
     if (sivKeys.has(key)) { billsOnStatement += 1; continue; }
     const lines = all.filter((l) => !isOwnPayment(l)).sort(byDocDate);
+    for (const l of all) if (isOwnPayment(l) && onLatest(l)) ownPayments.push(l);
     if (!lines.length) continue; // the store's own payment
     billsOnStatement += 1;
     const counted = lines.filter(isCounted);
@@ -439,6 +459,7 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
       maybe_remainder: bills.length > 1 && bills.some(offsetUnknown),
       lines,
       reading_at: latestTime(lines.map((l) => l.last_seen_at)),
+      payment: billPayment(lines, latest.id),
       maybe: [],
     });
   }
@@ -488,6 +509,13 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
     pesos: checkedRows.length
       ? { pk_asks: pkAsks, should_ask: shouldAskTotal, gap: pkAsks - shouldAskTotal }
       : null,
+    // Still to pay / a payment on its way, over every bill on the statement as last read
+    // (lib/partnerKonnectPayment.js). Null before the first reading.
+    payments: latest ? paymentSummary({
+      bills: [...onIt, ...notEntered],
+      payments: ownPayments.sort(byDocDate),
+      known: lockedKnown,
+    }) : null,
     bills: {
       differs: of(onIt, 'differs').sort(newestFirst),
       not_seen: notSeenNotYetDue.sort(newestFirst),
@@ -532,7 +560,8 @@ function ownBillDocDates({ documents = [], offsetting = [] } = {}) {
 }
 
 const COMPACT_FIELDS = ['outcome', 'why', 'reading_at', 'pk_total', 'pk_due_date', 'should_ask', 'gap',
-  'amount_differs', 'due_compared', 'due_gap_days', 'due_differs', 'reason', 'missing', 'maybe', 'on_statement'];
+  'amount_differs', 'due_compared', 'due_gap_days', 'due_differs', 'reason', 'missing', 'maybe', 'on_statement',
+  'payment'];
 
 /** One SIV's outcome without its lines and working: what List by SIV shows. */
 function compactCheck(result) {

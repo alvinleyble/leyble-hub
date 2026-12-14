@@ -9,6 +9,7 @@ import AmountToPay from './AmountToPay';
 import { computeAmountToPay, dueDate } from '../../utils/sivReturns.js';
 import { cancelReasonLabel, hasHalfCases, unitLabel } from './sivForm.js';
 import { SIV_HISTORY_ACTION, plural } from './truckloadStatus.js';
+import { PaymentPill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
 
 // One SIV's detail: the paper, its items, the Total check, what went back and its
 // history, with Correct / Void. Supplier, Ord.No, the date on the paper and the printed
@@ -77,11 +78,13 @@ export function savedAmount(d) {
 
 /**
  * @param {object}   delivery      the SIV (GET /incoming/:id shape, or a waiting one)
+ * @param {string}  [payment]      its payment state on the AR (to_pay, on_way, paid), or
+ *                                 null when it is not on the AR or not known: no label
  * @param {boolean} [blocked]      no connection: correcting and voiding need one
  * @param {Function}[onCorrect]    (delivery) → open piece 1's correction form
  * @param {Function}[onVoided]     after a successful void
  */
-export function SivDetail({ delivery, blocked = false, onCorrect, onVoided }) {
+export function SivDetail({ delivery, payment = null, blocked = false, onCorrect, onVoided }) {
   const { addToast } = useToast();
   const [confirming, setConfirming] = useState(false);
   const [voiding, setVoiding] = useState(false);
@@ -121,6 +124,7 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onVoided }) {
             <div>
               <p className={LABEL}>Delivery No</p>
               <p className="text-base text-slate-900 tabular-nums break-all">{delivery.delivery_no}</p>
+              {payment && <PaymentPill state={payment} className="mt-1" data-testid="siv-detail-payment" />}
             </div>
           )}
           {delivery.load_no && (

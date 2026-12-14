@@ -3,8 +3,8 @@ import NavIcon from '../../../components/layout/NavIcon';
 import OfflineBanner from '../../../components/ui/OfflineBanner';
 import { fmtDay } from '../TruckloadDialogs.jsx';
 import {
-  NOT_ENTERED_MAYBE_REMAINDER, NOT_ENTERED_ONLY_REMAINDER, checkedWords, gapWords, outcomeDetails, outcomeLabel,
-  outcomeTone, peso, plural, readWhen, reasonWords,
+  NOT_ENTERED_MAYBE_REMAINDER, NOT_ENTERED_ONLY_REMAINDER, billsAndTotal, checkedWords, gapWords, outcomeDetails,
+  outcomeLabel, outcomeTone, paymentLabel, paymentTone, peso, plural, readWhen, reasonWords,
 } from './checkWords.js';
 
 // The full list behind the bar on the AR screen: every bill on the statement
@@ -18,6 +18,50 @@ const PILL = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-sm font-s
 
 export function OutcomePill({ outcome, className = '', ...props }) {
   return <span className={`${PILL} ${outcomeTone(outcome)} ${className}`} {...props}>{outcomeLabel(outcome)}</span>;
+}
+
+/** Still to pay, Payment on its way or Paid; nothing for a state not known. */
+export function PaymentPill({ state, className = '', ...props }) {
+  if (!paymentLabel(state)) return null;
+  return <span className={`${PILL} ${paymentTone(state)} ${className}`} {...props}>{paymentLabel(state)}</span>;
+}
+
+/**
+ * How many bills are still to pay and their total, how many have a payment on its way and
+ * theirs, as of the statement the reading saw, and the store's own payment documents still
+ * open on it. Words for what the AR shows; nothing here is a reminder.
+ */
+export function PaymentSummary({ payments, asOf, compact = false }) {
+  if (!payments) return null;
+  if (!payments.known) {
+    if (compact) return null;
+    return (
+      <p className="text-base text-slate-700" data-testid="pk-payments-unknown">
+        Which bills are still to pay shows from the next reading of the AR.
+      </p>
+    );
+  }
+  const docs = payments.payment_documents || [];
+  return (
+    // A span, not a div: the bar that shows it is a button.
+    <span className="flex flex-col gap-1" data-testid="pk-payments">
+      {asOf && <span className="text-sm text-slate-700" data-testid="pk-payments-as-of">On the statement as of {fmtDay(asOf)}</span>}
+      <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-base text-slate-900" data-testid="pk-payments-to-pay">
+        <PaymentPill state="to_pay" />
+        <b className="tabular-nums whitespace-nowrap">{billsAndTotal(payments.to_pay)}</b>
+      </span>
+      <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-base text-slate-900" data-testid="pk-payments-on-way">
+        <PaymentPill state="on_way" />
+        <b className="tabular-nums whitespace-nowrap">{billsAndTotal(payments.on_way)}</b>
+      </span>
+      {!compact && docs.map((d) => (
+        <span key={d.document_no} className="text-base text-slate-800" data-testid="pk-payments-document">
+          Payment {d.document_no} of {peso(d.amount)}{d.doc_date ? `, dated ${fmtDay(d.doc_date)}` : ''}:{' '}
+          <PaymentPill state={d.state} />
+        </span>
+      ))}
+    </span>
+  );
 }
 
 const money = (cents) => (cents === null || cents === undefined ? '—' : peso(cents));
@@ -95,7 +139,10 @@ function BillRow({ bill, onOpenSiv }) {
           <p className="text-sm font-semibold text-slate-600 uppercase tracking-widest">Delivery No.</p>
           <p className="text-lg font-bold text-slate-900 tabular-nums">{bill.delivery_no}</p>
         </div>
-        <OutcomePill outcome={bill.outcome} data-testid="pk-check-outcome" />
+        <span className="flex flex-wrap justify-end gap-1.5">
+          <OutcomePill outcome={bill.outcome} data-testid="pk-check-outcome" />
+          <PaymentPill state={bill.payment?.state} data-testid="pk-check-payment" />
+        </span>
       </div>
       <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-base">
         <dt className="text-slate-700">Truck came</dt>
@@ -144,6 +191,9 @@ function NotEnteredRow({ bill }) {
         <span className="text-lg font-bold text-slate-900 tabular-nums">{bill.delivery_no}</span>
         <span className="text-base font-bold text-slate-900 tabular-nums whitespace-nowrap">{money(bill.total)}</span>
       </div>
+      {bill.payment?.state && (
+        <div className="mt-1"><PaymentPill state={bill.payment.state} data-testid="pk-check-payment" /></div>
+      )}
       <p className="text-base text-slate-700">
         Doc. Date {fmtDay(bill.doc_date)} · Due {fmtDay(bill.due_date)}
         {bill.lines?.length > 1 ? ` · ${plural(bill.lines.length, 'line')}` : ''}
@@ -263,6 +313,9 @@ export default function PartnerKonnectCheckList({
                 <b className={`whitespace-nowrap ${check.pesos.gap ? 'text-amber-900' : 'text-green-800'}`}>{gapWords(check.pesos.gap)}</b>
               </p>
             )}
+            <div className="mt-2">
+              <PaymentSummary payments={check?.payments} asOf={st?.statement_as_of} />
+            </div>
             {check?.guesses?.answered > 0 && (
               <p className="text-base text-slate-700" data-testid="pk-check-guesses">
                 Day the truck came, first guess right: {check.guesses.right} of {check.guesses.answered}

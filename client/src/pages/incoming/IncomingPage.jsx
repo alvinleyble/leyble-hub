@@ -19,7 +19,10 @@ import TruckloadPanel from './TruckloadPanel.jsx';
 import DeliveryFormModal from './DeliveryFormModal.jsx';
 import PhotoFillScreen from './photo/PhotoFillScreen.jsx';
 import PartnerKonnectScreen from './partnerkonnect/PartnerKonnectScreen.jsx';
-import SivSheet, { dayOf, filterLines, isArchivedLine, isVoidedLine, sheetLines } from './SivSheet.jsx';
+import SivSheet, {
+  SheetPager, dayOf, filterLines, isArchivedLine, isVoidedLine, paginateSheet, sheetLines,
+} from './SivSheet.jsx';
+import { PAYMENT_STATES, paymentLabel } from './partnerkonnect/checkWords.js';
 import { listSessions, subscribePhotoSessions } from '../../offline/paperPhotos.js';
 import { loadPartnerKonnectCheck } from '../../offline/partnerKonnectCheck.js';
 import { fmtDay } from './TruckloadDialogs.jsx';
@@ -56,6 +59,10 @@ export default function IncomingPage({ now: nowProp } = {}) {
   const [archived, setArchived] = useState(false);
   // A voided truckload's line, only with "Show voided".
   const [showVoided, setShowVoided] = useState(false);
+  // Paying, as the AR shows it: '' (every SIV), or still to pay, on its way, paid.
+  const [payment, setPayment] = useState('');
+  // The page of the list: 1 holds everything not paid yet; the paid SIVs follow.
+  const [page, setPage] = useState(1);
 
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt]   = useState(null);
@@ -150,9 +157,15 @@ export default function IncomingPage({ now: nowProp } = {}) {
   const now = useMemo(() => nowProp || new Date(), [nowProp, lines]);
   const archivedCount = useMemo(() => lines.filter((l) => isArchivedLine(l, now)).length, [lines, now]);
   const voidedCount = useMemo(() => lines.filter(isVoidedLine).length, [lines]);
-  const shown = useMemo(() => filterLines(lines, { query, fromDate, toDate, archived, voided: showVoided, now }),
-    [lines, query, fromDate, toDate, archived, showVoided, now]);
-  const hasFilters = Boolean(query.trim() || fromDate || toDate);
+  const shown = useMemo(() => filterLines(lines, { query, fromDate, toDate, archived, voided: showVoided, payment, now }),
+    [lines, query, fromDate, toDate, archived, showVoided, payment, now]);
+  // Back to page 1 whenever the find box or a filter changes.
+  useEffect(() => { setPage(1); }, [query, fromDate, toDate, archived, showVoided, payment]);
+  const paged = useMemo(() => paginateSheet(shown, page), [shown, page]);
+  const hasFilters = Boolean(query.trim() || fromDate || toDate || payment);
+  // The SIVs' payment states by id, for the SIV opened from a line.
+  const paymentById = useMemo(() => new Map(sivRows.filter((r) => r.pk_check?.payment?.state)
+    .map((r) => [String(r.id), r.pk_check.payment.state])), [sivRows]);
 
   const openLine = (l) => {
     if (l.truckload) { setOpened(l.truckload); return; }
@@ -177,6 +190,7 @@ export default function IncomingPage({ now: nowProp } = {}) {
   const activeFilters = [
     archived && { key: 'archived', label: 'Archived', onRemove: () => setArchived(false) },
     showVoided && { key: 'voided', label: 'Showing voided', onRemove: () => setShowVoided(false) },
+    payment && { key: 'payment', label: paymentLabel(payment), onRemove: () => setPayment('') },
     fromDate && { key: 'from', label: `From ${fmtDay(fromDate)}`, onRemove: () => setFromDate('') },
     toDate && { key: 'to', label: `To ${fmtDay(toDate)}`, onRemove: () => setToDate('') },
   ].filter(Boolean);
@@ -244,6 +258,15 @@ export default function IncomingPage({ now: nowProp } = {}) {
                 </select>
               </FilterField>
             </div>
+            <div className="sm:col-span-2">
+              <FilterField label="Paying, as the AR shows it">
+                <select value={payment} onChange={(e) => setPayment(e.target.value)}
+                        className={FILTER_INPUT} data-testid="siv-list-payment-filter">
+                  <option value="">Every SIV</option>
+                  {PAYMENT_STATES.map((st) => <option key={st} value={st}>{paymentLabel(st)}</option>)}
+                </select>
+              </FilterField>
+            </div>
             <label className="sm:col-span-2 flex items-center gap-3 min-h-[48px] cursor-pointer select-none">
               <input type="checkbox" checked={showVoided} onChange={(e) => setShowVoided(e.target.checked)}
                      className="w-6 h-6 accent-blue-700" data-testid="siv-list-voided-filter" />
@@ -270,7 +293,15 @@ export default function IncomingPage({ now: nowProp } = {}) {
               : archivedCount ? 'No SIVs in the last 60 days.' : 'No SIVs entered yet.'}
         </p>
       ) : (
-        <SivSheet lines={shown} onOpen={openLine} />
+        <>
+          {paged.nothingUnpaid && (
+            <p className="mb-3 text-base text-slate-800" data-testid="siv-list-nothing-unpaid">
+              Nothing here is still to pay or has a payment on its way. The paid SIVs are on the next pages.
+            </p>
+          )}
+          {paged.lines.length > 0 && <SivSheet lines={paged.lines} totals={paged.totals} onOpen={openLine} />}
+          <SheetPager page={paged.page} pageCount={paged.pageCount} onPage={setPage} />
+        </>
       )}
 
       {typing && (
@@ -304,6 +335,7 @@ export default function IncomingPage({ now: nowProp } = {}) {
             onChanged={reloadAll}
             onPhotos={partnerKonnect ? undefined : (target) => setPhotoFill({ target })}
             reloadKey={photosClosed}
+            paymentFor={(id) => paymentById.get(String(id)) || null}
           />
         </div>
       )}

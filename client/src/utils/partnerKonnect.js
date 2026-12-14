@@ -5,7 +5,8 @@
 // cell. This module turns those cells into the rows the app keeps, and refuses a page
 // that does not read: a missing table, a changed header, a date or an amount that is not
 // in PartnerKonnect's own shape. A reading is all or nothing — never a partial reading
-// shown as complete.
+// shown as complete. Each row also carries `locked`: whether its checkbox is greyed out
+// (true / false), or null when that was not told (no checkbox).
 //
 // The values mirror server/src/lib/partnerKonnect.js — keep the two in step.
 
@@ -187,6 +188,9 @@ export function parseStatement(page) {
       }
     }
     for (const f of Object.keys(row)) if (row[f].length > 100) row[f] = row[f].slice(0, 100);
+    // Whether the row's checkbox is locked (paid, or ticked for a payment on its way):
+    // true or false only when the reader saw a checkbox and said which; null otherwise.
+    row.locked = row.kind === 'document' && typeof raw.locked === 'boolean' ? raw.locked : null;
     rows.push(row);
   }
   const documentCount = rows.filter((r) => r.kind === 'document').length;
@@ -266,11 +270,12 @@ export function parseOffsetting(page) {
 
 /**
  * The part of a reading that decides whether it is saved again in the same visit: the
- * documents, by their Document No., in the nine columns PartnerKonnect bills by.
+ * documents, by their Document No., in the nine columns PartnerKonnect bills by, and
+ * whether each one's checkbox is locked (a bill ticked and paid in the visit is a change).
  */
 export function statementSignature(rows) {
   return JSON.stringify((rows || [])
     .filter((r) => r.kind === 'document')
-    .map((r) => STATEMENT_COLUMNS.map(([f]) => r[f] ?? ''))
+    .map((r) => [...STATEMENT_COLUMNS.map(([f]) => r[f] ?? ''), r.locked ?? null])
     .sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)));
 }

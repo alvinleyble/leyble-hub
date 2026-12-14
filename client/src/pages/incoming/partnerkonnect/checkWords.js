@@ -37,6 +37,25 @@ export const OUTCOME = {
 export const outcomeLabel = (outcome) => OUTCOME[outcome]?.label || '';
 export const outcomeTone = (outcome) => toneClass(OUTCOME[outcome]?.tone || 'slate');
 
+// Paying, as the AR's locked checkboxes show it (server/src/lib/partnerKonnectPayment.js).
+// What the AR shows, not a reminder: no due dates, no "pay now". The colours follow an
+// order's own: open in blue (Pending), on its way in amber (In Transit), done in green
+// (Delivered). A bill whose state is not known gets no label at all.
+export const PAYMENT = {
+  to_pay: { label: 'Still to pay',       tone: 'blue' },
+  on_way: { label: 'Payment on its way', tone: 'amber' },
+  paid:   { label: 'Paid',               tone: 'green' },
+};
+
+/** The payment states in the filter's order. */
+export const PAYMENT_STATES = ['to_pay', 'on_way', 'paid'];
+
+export const paymentLabel = (state) => PAYMENT[state]?.label || '';
+export const paymentTone = (state) => toneClass(PAYMENT[state]?.tone || 'slate');
+
+/** "3 bills · ₱45,000.00" */
+export const billsAndTotal = ({ count = 0, total = 0 } = {}) => `${plural(count, 'bill')} · ${peso(total)}`;
+
 // What the app's amount still needs (sivSummary's `missing`).
 export const NEEDS = {
   printed_total: 'Needs the printed Total',

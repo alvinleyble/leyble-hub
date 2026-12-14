@@ -67,14 +67,28 @@ describe('PartnerKonnect values as the page shows them', () => {
     assert.equal(deliveryNoFrom('812345678'), null, 'no leading zero');
   });
 
-  it('keeps only the fields it names: a Payment Amount or a checkbox state is dropped', () => {
+  it('keeps only the fields it names: a Payment Amount or whether a box is ticked is dropped', () => {
     const out = validateReading({
       read_at: '2026-12-01T06:41:00Z', outcome: 'read', statement_as_of: '12/01/26',
       rows: [{ kind: 'document', document_no: '5100000001', doc_date: '11/20/26', invoice_amount: '1,000.00',
                payment_amount: '1,000.00', checked: true, locked: false }],
     });
     assert.deepEqual(Object.keys(out.rows[0]).sort(), ['amount_paid', 'assignment_no', 'doc_date', 'document_no',
-      'due_date', 'invoice_amount', 'kind', 'offsetting_amount', 'open_amount', 'reference_no']);
+      'due_date', 'invoice_amount', 'kind', 'locked', 'offsetting_amount', 'open_amount', 'reference_no']);
+    assert.equal(out.rows[0].locked, false);
+  });
+
+  it('keeps whether a document\'s checkbox is locked: true or false as read, null when not told', () => {
+    const row = (over) => ({ kind: 'document', document_no: '5100000001', doc_date: '11/20/26', ...over });
+    const lockedOf = (rows) => validateReading({
+      read_at: '2026-12-01T06:41:00Z', outcome: 'read', statement_as_of: '12/01/26', rows,
+    }).rows.map((r) => r.locked);
+    assert.deepEqual(lockedOf([row({ locked: true }), row({ locked: false }), row({})]), [true, false, null],
+      'an older phone sends no `locked`: unknown, never a guess');
+    assert.deepEqual(lockedOf([row({ locked: 'yes' }), row({ locked: 1 }), row({ locked: null })]), [null, null, null],
+      'anything but true or false is not known — and never a reason to refuse the reading');
+    assert.deepEqual(lockedOf([row({}), { kind: 'other', open_amount: '1.00', locked: true }]), [null, null],
+      'a row that is not a document has no checkbox');
   });
 });
 
@@ -216,6 +230,29 @@ describe('PartnerKonnect readings — routes', () => {
     assert.equal(d.first_seen_at.toISOString(), '2026-12-01T23:00:00.000Z');
     assert.equal(d.last_seen_reading_id, second.id);
     assert.equal(d.open_amount, '10000.00');
+  });
+
+  it('keeps each document\'s locked checkbox as of the reading that last saw it (migration 067)', async () => {
+    const lockedOf = async (n) => (await db.query(
+      'SELECT checkbox_locked FROM partnerkonnect_documents WHERE document_no = $1', [docNo(n)]
+    )).rows[0].checkbox_locked;
+    const first = (await save(reading({ read_at: '2026-12-02T03:00:00Z',
+      rows: [doc(81, { locked: false }), doc(82, { locked: true }), doc(83)] }))).reading;
+    assert.equal(await lockedOf(81), false);
+    assert.equal(await lockedOf(82), true);
+    assert.equal(await lockedOf(83), null, 'not told: unknown');
+    const { rows: [stored] } = await db.query('SELECT rows FROM partnerkonnect_readings WHERE id = $1', [first.id]);
+    assert.deepEqual(stored.rows.map((r) => r.locked), [false, true, null], 'and in the reading\'s own rows');
+
+    // Ticked for a payment since: the newer reading's state replaces it.
+    await save(reading({ read_at: '2026-12-03T03:00:00Z', rows: [doc(81, { locked: true, open_amount: '.00' })] }));
+    assert.equal(await lockedOf(81), true);
+    // An older reading sent late never puts the older state back.
+    await save(reading({ read_at: '2026-12-02T04:00:00Z', rows: [doc(81, { locked: false })] }));
+    assert.equal(await lockedOf(81), true);
+    // A newer reading from a phone that does not read it: unknown again, as of that reading.
+    await save(reading({ read_at: '2026-12-04T03:00:00Z', rows: [doc(82)] }));
+    assert.equal(await lockedOf(82), null);
   });
 
   it('keeps offsetting records once per Adjustment No., with first and last seen', async () => {
