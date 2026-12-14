@@ -6,11 +6,11 @@ import { api } from '../../../api/client';
 import { useToast } from '../../../components/ui/Toast';
 import { checkIsOnline } from '../../../offline/status.js';
 import { getCachedProducts } from '../../../offline/catalogue.js';
-import { loadArticleMatches } from '../../../offline/articleMatches.js';
+import { loadArticleMatches, loadArticleSuggestions } from '../../../offline/articleMatches.js';
 import { logSivIntoTruckload, queuedPapers } from '../../../offline/truckloads.js';
 import { keepPhotos, loadSession, removeSession, saveSession } from '../../../offline/paperPhotos.js';
 import { drainOutbox } from '../../../offline/outbox.js';
-import { paperNumberKey } from '../../../utils/sivTotals.js';
+import { articleKey } from '../../../utils/sivTotals.js';
 import { applyMatches } from '../DeliveryFormModal.jsx';
 import ArticleMatchModal from '../ArticleMatchModal';
 import { loadEmptySizes } from '../../../offline/emptySizes.js';
@@ -84,6 +84,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const readingRun = useRef(false);
   const [products, setProducts] = useState([]);
   const [matches, setMatches] = useState(new Map());
+  // The owner's suggested pairs (migration 069): offered first in the question, never applied.
+  const [suggestions, setSuggestions] = useState(new Map());
   const [question, setQuestion] = useState(null);
   const [askDay, setAskDay] = useState(null); // a truck marked for its day
   // What the last Confirm entered while papers remain: { entered, waiting }.
@@ -150,6 +152,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     api.get('/products').then((p) => p.filter((x) => x.is_active)).catch(() => getCachedProducts())
       .then(setProducts).catch(() => {});
     loadArticleMatches().then(setMatches).catch(() => {});
+    loadArticleSuggestions().then(setSuggestions).catch(() => {});
     loadEmptySizes().then(setSizes).catch(() => {});
     loadEmptiesDeposits().then(setDeposits).catch(() => {});
   }, []);
@@ -329,7 +332,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
         ...s,
         papers: s.papers.map((p) => (p.kind !== 'siv' ? p : {
           ...p,
-          form: { ...p.form, lines: p.form.lines.map((l) => (paperNumberKey(l.article_no) === change
+          form: { ...p.form, lines: p.form.lines.map((l) => (articleKey(l.article_no) === change
             ? { ...l, product_id: String(answers[change]), match_source: 'changed', _matchKey: change } : l)) },
         })),
       }));
@@ -339,7 +342,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     if (mode === 'confirm') doConfirm(next);
   };
   const changeMatch = (line) => {
-    const key = paperNumberKey(line.article_no);
+    const key = articleKey(line.article_no);
     setQuestion({ mode: 'change', change: key, questions: [{ key, article_no: line.article_no, description: line.description, product_id: line.product_id }] });
   };
 
@@ -723,7 +726,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
 
       {question && (
         <ArticleMatchModal
-          questions={question.questions} products={products}
+          questions={question.questions} products={products} suggestions={suggestions}
           title={question.mode === 'change' ? 'Change which product this is' : undefined}
           confirmLabel={question.mode === 'confirm' ? 'Remember and confirm' : (question.mode === 'change' ? 'Use this product' : 'Remember')}
           onAnswer={onAnswer} onClose={() => setQuestion(null)}

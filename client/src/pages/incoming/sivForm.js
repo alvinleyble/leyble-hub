@@ -60,7 +60,7 @@
 // with no product_id is matched to our product from its article number (articleMatches.js),
 // and asked about at confirmation if the article has never been seen.
 
-import { centavosToText, computeSivTotals, paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
+import { articleText, centavosToText, computeSivTotals, paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
 import { agreeingFigure, cutOffAgrees, cutOffText, isCutOff } from '../../utils/paperFigures.js';
 import { computeAmountToPay, dueDate } from '../../utils/sivReturns.js';
 
@@ -699,7 +699,8 @@ export function formToPayload(rawForm) {
     notes:              blank(form.notes),
     items: filledLines(form).map((l) => ({
       product_id:        Number(l.product_id),
-      article_no:        blank(l.article_no),
+      // Sent with no spaces in it, as the server keeps it ("107 001" is 107001).
+      article_no:        blank(articleText(l.article_no)),
       description:       blank(l.description),
       cases:             Number(l.cases),
       unit_price:        blank(l.unit_price),

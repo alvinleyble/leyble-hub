@@ -1,7 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const { logActivity } = require('../lib/activityLog');
-const { paperNumberKey } = require('../lib/sivTotals');
+const { paperNumberKey, articleText, articleKey } = require('../lib/sivTotals');
 
 // Coca-Cola's price history, read from what SIV entry already stores (migrations 053,
 // 054). Nothing here is typed in: every point is an SIV item, and Our price over time is
@@ -119,7 +119,7 @@ const articleName = (articleNo, description) =>
 // went to. Registered here, ahead of incoming.js's own handler for this path, so the
 // change is kept in the change log.
 router.put('/article-matches/:articleNo', async (req, res, next) => {
-  const key = paperNumberKey(req.params.articleNo);
+  const key = articleKey(req.params.articleNo);
   const productId = Number(req.body?.product_id);
   if (!key) return res.status(400).json({ error: 'Article number is required' });
   if (!Number.isInteger(productId) || productId <= 0) {
@@ -140,7 +140,7 @@ router.put('/article-matches/:articleNo', async (req, res, next) => {
     const before = await currentPair(client, key);
     const description = typeof req.body?.description === 'string' && req.body.description.trim()
       ? req.body.description.trim() : null;
-    const articleNo = String(req.params.articleNo).trim();
+    const articleNo = articleText(String(req.params.articleNo));
 
     await client.query(
       `INSERT INTO supplier_article_matches
@@ -152,6 +152,8 @@ router.put('/article-matches/:articleNo', async (req, res, next) => {
          updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
       [key, articleNo, description, productId, req.user.id]
     );
+    // Paired by a person now: no longer a suggestion (migration 069).
+    await client.query('DELETE FROM supplier_article_suggestions WHERE article_key = $1', [key]);
 
     if (!before || Number(before.product_id) !== productId) {
       const name = articleName(before?.article_no || articleNo, description || before?.description);
@@ -182,7 +184,7 @@ router.put('/article-matches/:articleNo', async (req, res, next) => {
 // DELETE /api/v1/incoming/article-matches/:articleNo — remove a pair. The next SIV with
 // this article asks again which of our products it is. Nothing already entered moves.
 router.delete('/article-matches/:articleNo', async (req, res, next) => {
-  const key = paperNumberKey(req.params.articleNo);
+  const key = articleKey(req.params.articleNo);
   if (!key) return res.status(400).json({ error: 'Article number is required' });
   const client = await db.connect();
   try {

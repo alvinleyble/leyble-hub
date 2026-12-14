@@ -7,8 +7,8 @@ import FormField from '../../components/ui/FormField';
 import Spinner from '../../components/ui/Spinner';
 import { getCachedProducts } from '../../offline/catalogue.js';
 import { changeTruckloadDay, logSivIntoTruckload } from '../../offline/truckloads.js';
-import { loadArticleMatches, matchFor } from '../../offline/articleMatches.js';
-import { paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
+import { loadArticleMatches, loadArticleSuggestions, matchFor } from '../../offline/articleMatches.js';
+import { articleKey, paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
 import { formatPeso } from '../../utils/money';
 import { loadEmptySizes } from '../../offline/emptySizes.js';
 import { loadEmptiesDeposits } from '../../offline/emptiesDeposits.js';
@@ -68,7 +68,7 @@ const centsOf = (v) => { try { return toCentavos(v) ?? 0; } catch { return 0; } 
 // photo review screen (photo/PhotoReview.jsx), which holds several SIVs' lines at once.
 export function applyMatches(lines, matches) {
   return lines.map((l) => {
-    const key = paperNumberKey(l.article_no);
+    const key = articleKey(l.article_no);
     if (!key) return l;
     if (l.match_source && l._matchKey === key) return l;
     const m = matchFor(matches, l.article_no);
@@ -102,6 +102,8 @@ export default function DeliveryFormModal({
 
   const [products, setProducts] = useState([]);
   const [matches, setMatches]   = useState(new Map());
+  // The owner's suggested pairs (migration 069): offered first in the question, never applied.
+  const [suggestions, setSuggestions] = useState(new Map());
   const [loading, setLoading]   = useState(true);
   const [saving, setSaving]     = useState(false);
   const truckDay = truckload?.received_at ? dayOf(truckload.received_at) : null;
@@ -126,6 +128,7 @@ export default function DeliveryFormModal({
   // ADR 0015 §8 — the product picker falls back to the catalogue this device already
   // holds, and the matches to the copy it read last, so a truck can be entered blind.
   useEffect(() => {
+    loadArticleSuggestions().then(setSuggestions).catch(() => {});
     Promise.all([
       api.get('/products')
         .then((prods) => prods.filter((p) => p.is_active))
@@ -171,9 +174,9 @@ export default function DeliveryFormModal({
     const next = {
       ...form,
       lines: form.lines.map((l) => {
-        const key = paperNumberKey(l.article_no) || l._key;
+        const key = articleKey(l.article_no) || l._key;
         return answers[key]
-          ? { ...l, product_id: String(answers[key]), match_source: source, _matchKey: paperNumberKey(l.article_no) }
+          ? { ...l, product_id: String(answers[key]), match_source: source, _matchKey: articleKey(l.article_no) }
           : l;
       }),
     };
@@ -182,7 +185,7 @@ export default function DeliveryFormModal({
   };
 
   const askChange = (line) => {
-    const key = paperNumberKey(line.article_no) || line._key;
+    const key = articleKey(line.article_no) || line._key;
     setQuestion({
       mode: 'change',
       questions: [{ key, article_no: line.article_no || '—', description: line.description, product_id: line.product_id }],
@@ -253,7 +256,7 @@ export default function DeliveryFormModal({
     if (unmatched.length) {
       const seen = new Map();
       for (const l of unmatched) {
-        const key = paperNumberKey(l.article_no) || l._key;
+        const key = articleKey(l.article_no) || l._key;
         if (!seen.has(key)) seen.set(key, { key, article_no: l.article_no, description: l.description });
       }
       setQuestion({ mode: 'confirm', questions: [...seen.values()] });
@@ -403,6 +406,7 @@ export default function DeliveryFormModal({
         <ArticleMatchModal
           questions={question.questions}
           products={products}
+          suggestions={suggestions}
           title={question.mode === 'change' ? 'Change which product this is' : undefined}
           confirmLabel={question.mode === 'change' ? 'Use this product' : undefined}
           onAnswer={onAnswer}
