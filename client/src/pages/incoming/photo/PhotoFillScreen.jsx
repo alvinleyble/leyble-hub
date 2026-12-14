@@ -33,6 +33,8 @@ import PhotoViewer from './PhotoViewer.jsx';
 import { RemovedPhotos } from './PaperPhotos.jsx';
 import PhotoCheck from './PhotoCheck.jsx';
 import { chosenCheck } from './photoCheck.js';
+import { arOnDevice, byStanding, enteredMatchingAr, takeMatchingReturns } from './arStanding.js';
+import { AgreedGroup } from './ArStandingLine.jsx';
 import { expireOldPhotos, holdOpenSession } from '../../../offline/photoExpiry.js';
 import { manilaDay } from '../../../utils/sivArchive.js';
 
@@ -234,6 +236,15 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const state = useMemo(() => (session ? reviewState(session, { truckloads, findDuplicate: dupFinder, arCheck }) : null),
     [session, truckloads, dupFinder, arCheck]);
 
+  // Returns read from the paper that make an otherwise clean SIV match what the AR asks
+  // are used by the app, without the tap (arStanding.js) — once per paper: a person's
+  // removal or change of them stands.
+  useEffect(() => {
+    if (!session || !state || session._done || !arOnDevice(arCheck)) return;
+    if (takeMatchingReturns(session, state, { sizes, arCheck }) === session) return;
+    update((s) => takeMatchingReturns(s, reviewState(s, { truckloads, findDuplicate: dupFinder, arCheck }), { sizes, arCheck }));
+  }, [session, state, sizes, arCheck, truckloads, dupFinder, update]);
+
   if (!session || !state) {
     return (
       <div className="fixed inset-0 z-50 bg-white flex items-center justify-center"><Spinner size="lg" /></div>
@@ -362,7 +373,11 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       if (!done) {
         // Papers remain: the screen stays on them, saying what this tap entered.
         await settleSync();
-        setLastTap({ entered: out.entered.length, refused: out.refused.length, waiting: (await papersWaiting()) > 0 });
+        const ids = new Set(out.entered.map((p) => p.id));
+        setLastTap({
+          entered: out.entered.length, refused: out.refused.length, waiting: (await papersWaiting()) > 0,
+          matchedAr: arOnDevice(arCheck) ? enteredMatchingAr(out.session.papers.filter((p) => ids.has(p.id))) : null,
+        });
         await onChanged?.();
         return;
       }
@@ -370,7 +385,11 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       await closeSet(out.session);
       await settleSync();
       // Every SIV of the set, whichever Confirm entered it.
-      setResult({ ...out, ...enteredWhere(out.session), done, waiting: (await papersWaiting()) > 0 });
+      const all = enteredWhere(out.session);
+      setResult({
+        ...out, ...all, done, waiting: (await papersWaiting()) > 0,
+        matchedAr: arOnDevice(arCheck) ? enteredMatchingAr(all.entered) : null,
+      });
       await onChanged?.();
     } catch (err) {
       addToast(err?.message || 'That did not save.', 'error');
@@ -419,9 +438,11 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       }));
       const thrown = pagesToDiscard(s).length;
       await closeSet(s);
+      const all = enteredWhere(s);
       setResult({
-        ...enteredWhere(s), refused: [], done: true, finished: true, leftOut: left, thrown,
+        ...all, refused: [], done: true, finished: true, leftOut: left, thrown,
         waiting: (await papersWaiting()) > 0,
+        matchedAr: arOnDevice(arCheck) ? enteredMatchingAr(all.entered) : null,
       });
       await onChanged?.();
     } catch (err) {
@@ -460,8 +481,12 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     );
   };
 
-  // The papers still to enter first; the ones a Confirm entered under them.
-  const waitingHere = view.filter((v) => !v.leftOut && !v.paper.entered);
+  // The papers still to enter first; the ones a Confirm entered under them. With the AR
+  // on the device: something to check first, then those that differ from the AR, then
+  // those not on it yet; the ones that agree gathered under their own heading.
+  const toEnterHere = view.filter((v) => !v.leftOut && !v.paper.entered);
+  const agreed = toEnterHere.filter((v) => v.ar?.kind === 'agrees');
+  const waitingHere = arOnDevice(arCheck) ? byStanding(toEnterHere.filter((v) => v.ar?.kind !== 'agrees')) : toEnterHere;
   const enteredHere = view.filter((v) => !v.leftOut && v.paper.entered);
   const out = view.filter((v) => v.leftOut);
   const questionsLeft = matchQuestions(state).length;
@@ -576,6 +601,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                        data-testid="photofill-entered-some">
                     <p className="text-base font-semibold text-green-950">
                       {lastTap.entered ? `Entered: ${plural(lastTap.entered, 'SIV')}.` : 'Nothing was entered.'}
+                      {lastTap.entered > 0 && lastTap.matchedAr !== null ? ` ${matchedWords(lastTap.matchedAr, lastTap.entered)}` : ''}
                       {' '}{plural(state.toEnter.length, 'SIV')} still to enter.
                     </p>
                     {lastTap.entered > 0 && lastTap.waiting && (
@@ -598,6 +624,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                   )}
                   {waitingHere.map(card)}
                 </section>
+
+                <AgreedGroup views={agreed} dayOf={dayOfPaper} renderCard={card} />
 
                 {enteredHere.length > 0 && (
                   <section className="px-4 sm:px-6 pb-5 space-y-4" data-testid="photofill-entered">
@@ -761,6 +789,9 @@ function ResultView({ result, onClose, onBack }) {
             ? 'This set is finished.'
             : (sivs ? `Entered: ${plural(sivs, 'SIV')}.` : 'Nothing was entered.')}
         </p>
+        {sivs > 0 && result.matchedAr !== null && result.matchedAr !== undefined && (
+          <p className="text-base text-slate-800" data-testid="photofill-result-matched-ar">{matchedWords(result.matchedAr, sivs)}</p>
+        )}
         {result.finished && (
           <p className="text-base text-slate-800" data-testid="photofill-result-finished">
             {sivs ? `It entered ${plural(sivs, 'SIV')}, which ${sivs === 1 ? 'stays' : 'stay'} entered.` : 'It entered no SIV.'}
@@ -806,6 +837,13 @@ function ResultView({ result, onClose, onBack }) {
       </div>
     </div>
   );
+}
+
+/** How many of the SIVs entered went in matching the AR. */
+function matchedWords(matched, entered) {
+  if (!matched) return entered === 1 ? 'It did not go in matching the AR.' : 'None went in matching the AR.';
+  if (matched === entered) return entered === 1 ? 'It went in matching the AR.' : `All ${entered} went in matching the AR.`;
+  return `${matched} of them went in matching the AR.`;
 }
 
 /** Why a paper was left out, in the words its card uses. */

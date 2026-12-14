@@ -1,0 +1,126 @@
+// Where each SIV of a photo set stands against the AR — pure functions, no React.
+//
+// The AR is the supplier's statement of what the store owes, as this device last read it
+// (the PartnerKonnect check). Each delivery has a bill on it under its Delivery No. Worked
+// out on every review from what the screen already holds — the paper's view and marks
+// (photoSession.js reviewState), its second reading, and "What the AR should ask" as the
+// yardstick works it out (sivForm.js formAmount) — never stored:
+//
+//   check       something is open on it (isClean is false): its marks, as always
+//   differs     the AR holds its bill and the amounts differ, or what the AR should ask
+//               cannot be worked out yet
+//   matchesOnly the amounts are the same, but one of the readers is missing, an article
+//               on it has no product yet, or its Returns were worked out from the AR —
+//               a person looks at it
+//   absent      the AR holds no bill for its Delivery No: "Not on the AR yet", no fault
+//   agrees      clean, read by both readers, every article with its product, and the
+//               AR asks, to the centavo, what it should ask with the paper's Returns as
+//               they stand
+//
+// Returns worked out from the AR never make a paper agree: they were made to come out at
+// what the AR asks, so the check would agree with itself. The AR's bill is found the one
+// way returnsSuggest.js finds it (arBillFor).
+//
+// With no AR on the device at all, every standing is null: the screen is as before.
+
+import { arBillFor, suggestReturns, takeSuggestedReturns } from './returnsSuggest.js';
+import { filledLines, filledReturned, formAmount, withFullRows } from '../sivForm.js';
+
+/** The order the cards go in: something to check, differs, not on the AR yet, agrees. */
+export const STANDING_RANK = { check: 0, differs: 1, matchesOnly: 1, absent: 2, agrees: 3 };
+
+/** The AR is on this device at all. */
+export const arOnDevice = (arCheck) => Boolean(arCheck?.statement);
+
+/** An article on the paper with no product of ours yet. */
+const productWaiting = (form) => filledLines(form).some((l) => String(l.article_no || '').trim() && !l.product_id);
+
+/** A Return still on the paper that was worked out from the AR. */
+const arReturnsOn = (form) => (form.full_rows || []).some((r) => r.suggested === 'ar')
+  || filledReturned(form).some((r) => r.suggested === 'ar');
+
+/**
+ * Where one SIV stands against the AR, or null (no AR on the device; an SIV entered or
+ * left out).
+ *
+ * @param {object} v        a paper's view (reviewState().view), with `clean` set
+ * @param {object} ctx
+ * @param {object} [ctx.arCheck]   the AR as this device last read it
+ * @param {string} [ctx.truckDay]  the day its truck came
+ * @returns {null | { kind, ar?: number, would?: number|null, gap?: number|null, why?: string }}
+ *   centavos; gap = what the AR asks − what this works out
+ */
+export function arStanding(v, { arCheck = null, truckDay = null } = {}) {
+  if (!arOnDevice(arCheck) || !v || v.leftOut || v.paper?.entered) return null;
+  if (!v.clean) return { kind: 'check' };
+  const form = withFullRows(v.paper.form);
+  const bill = arBillFor(arCheck, form.delivery_no);
+  if (!bill) return { kind: 'absent' };
+  const would = formAmount(form, truckDay || form.received_at).amount;
+  if (would === null || would === undefined) return { kind: 'differs', ar: bill.total, would: null, gap: null };
+  if (would !== bill.total) return { kind: 'differs', ar: bill.total, would, gap: bill.total - would };
+  const why = arReturnsOn(form) ? 'ar-returns'
+    : v.paper.second?.state !== 'both' ? 'second'
+      : productWaiting(form) ? 'product' : null;
+  return why ? { kind: 'matchesOnly', why, ar: bill.total, would, gap: 0 } : { kind: 'agrees', ar: bill.total, would, gap: 0 };
+}
+
+/** The view sorted for the screen: something to check, differs, not on the AR yet, agrees. */
+export function byStanding(views) {
+  return views.map((v, i) => [v, i])
+    .sort(([a, i], [b, j]) => ((STANDING_RANK[a.ar?.kind] ?? 0) - (STANDING_RANK[b.ar?.kind] ?? 0)) || i - j)
+    .map(([v]) => v);
+}
+
+/**
+ * The Returns the app uses itself, without the tap: an otherwise clean paper whose
+ * suggested Returns were READ FROM THE PAPER (never worked out from the AR), every row
+ * placed, and with them "What the AR should ask" equal to what the AR asks.
+ * @returns {object|null}  the suggestion to use, or null
+ */
+export function returnsToUse(v, { sizes = new Map(), arCheck = null, truckDay = null } = {}) {
+  if (!arOnDevice(arCheck) || !v?.clean || v.paper.kind !== 'siv') return null;
+  const s = suggestReturns(v.paper, { sizes, arCheck, truckDay });
+  if (!s || s.source !== 'paper' || !s.rows.length || s.rows.some((r) => r.ask)) return null;
+  return s.check?.state === 'matches' ? s : null;
+}
+
+/** A paper with read Returns used by the app: kept as taken by the app, each row saying why. */
+export function takeReturnsByApp(paper, suggestion) {
+  const taken = takeSuggestedReturns(paper, suggestion);
+  if (taken === paper) return paper;
+  const form = withFullRows(taken.form);
+  const before = new Set([...(withFullRows(paper.form).full_rows || []), ...(paper.form.returned_empties || [])].map((r) => r._key));
+  const markNew = (r) => (before.has(r._key) ? r : { ...r, taken_by: 'app' });
+  return {
+    ...taken,
+    form: { ...form, full_rows: form.full_rows.map(markNew), returned_empties: (form.returned_empties || []).map(markNew) },
+    returnsTaken: { ...taken.returnsTaken, by: 'app' },
+  };
+}
+
+/**
+ * The session with read Returns used on every paper they make match the AR (returnsToUse).
+ * Done once per paper: once Returns are taken (by the app or a person) nothing is
+ * suggested on it again, so a person's removal or change stands.
+ *
+ * @param {object} session
+ * @param {object} state  reviewState(session, …)
+ * @returns {object} the same session when nothing was used
+ */
+export function takeMatchingReturns(session, state, { sizes = new Map(), arCheck = null } = {}) {
+  const using = new Map();
+  for (const v of state.toEnter || []) {
+    const truckDay = state.dests?.get(state.destOf?.get(v.paper.id))?.day || null;
+    const s = returnsToUse(v, { sizes, arCheck, truckDay });
+    if (s) using.set(v.paper.id, s);
+  }
+  if (!using.size) return session;
+  return {
+    ...session,
+    papers: session.papers.map((p) => (using.has(p.id) ? takeReturnsByApp(p, using.get(p.id)) : p)),
+  };
+}
+
+/** How many of these papers went in agreeing with the AR (kept on each at Confirm). */
+export const enteredMatchingAr = (papers) => (papers || []).filter((p) => p?.entered?.matched_ar).length;
