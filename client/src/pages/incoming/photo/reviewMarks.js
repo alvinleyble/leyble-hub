@@ -317,6 +317,8 @@ export function sivMarks(rawPaper, ctx = {}) {
       text: `Already entered${dup._entered ? ` on ${dup._entered}` : ''} (SIV ${dup.delivery_no}${dup._where ? `, ${dup._where}` : ''}). Left out, so it is not entered twice. If the Delivery No was read wrong, correct it.`,
       // The same reason, once the set is finished (nothing left to correct).
       done: `already entered${dup._entered ? ` on ${dup._entered}` : ''}${dup._where ? `, ${dup._where}` : ''}. Not entered twice.`,
+      // When, for the summary of what was picked (photoCheck.js).
+      already: { on: dup._entered || null },
       fixed: false,
     });
   } else if (ctx.repeatedInSession?.has(paper.id)) {
