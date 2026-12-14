@@ -23,7 +23,10 @@ import SivSheet, {
   SheetPager, dayOf, filterLines, isArchivedLine, isVoidedLine, paginateSheet, sheetLines,
 } from './SivSheet.jsx';
 import { PAYMENT_STATES, paymentLabel } from './partnerkonnect/checkWords.js';
-import { listSessions, subscribePhotoSessions } from '../../offline/paperPhotos.js';
+import { listSessions, removeSession, subscribePhotoSessions } from '../../offline/paperPhotos.js';
+import { expireOldPhotos } from '../../offline/photoExpiry.js';
+import { onlyRemovedNotice, sessionKeptUntil } from './photo/photoSession.js';
+import { keptUntilText } from './photo/PaperPhotos.jsx';
 import { loadPartnerKonnectCheck } from '../../offline/partnerKonnectCheck.js';
 import { fmtDay } from './TruckloadDialogs.jsx';
 import { plural } from './truckloadStatus.js';
@@ -40,7 +43,8 @@ import { plural } from './truckloadStatus.js';
 // The truckload list (migration 054) is still read, not shown: entering papers, the
 // duplicate Delivery No check and opening a line all need it.
 
-// `now` is the clock the 60 days are counted on (utils/sivArchive.js); a test passes one.
+// `now` is the clock the 60 days are counted on (utils/sivArchive.js), and the 14 days a
+// photo is kept (utils/photoDays.js, offline/photoExpiry.js); a test passes one.
 export default function IncomingPage({ now: nowProp } = {}) {
   const { addToast } = useToast();
   const navigate = useNavigate();
@@ -119,13 +123,19 @@ export default function IncomingPage({ now: nowProp } = {}) {
     return subscribeOutbox(() => { loadQueued(); });
   }, [loadQueued]);
 
+  // A photo is kept 14 days after it was added, here as on the server (ADR 0023): the
+  // ones past it go first, a waiting paper with its photos, then the sets are listed.
+  const expirePhotos = useCallback(
+    () => expireOldPhotos({ now: nowProp || new Date() }).catch(() => {}),
+    [nowProp],
+  );
   useEffect(() => {
     const loadSessions = () => listSessions().then(setSessions).catch(() => {});
-    loadSessions();
+    expirePhotos().then(loadSessions);
     return subscribePhotoSessions(loadSessions);
-  }, []);
+  }, [expirePhotos]);
 
-  useRefreshListener(() => Promise.all([load({ silent: true }), loadQueued()]));
+  useRefreshListener(() => Promise.all([load({ silent: true }), loadQueued(), expirePhotos()]));
 
   // A paper entered blind leaves the outbox when it syncs, taking its waiting line with
   // it; the server's copy has to replace it then, not on the next manual refresh — or
@@ -220,14 +230,35 @@ export default function IncomingPage({ now: nowProp } = {}) {
       {sessions.length > 0 && (
         <div className={`${SECTION_GAP} space-y-2`} data-testid="photofill-unfinished">
           {sessions.map((s) => {
-            const photos = (s.pages || []).length;
+            const removed = s.removed?.count ? <RemovedWaitingLine n={s.removed.count} /> : null;
+            // Everything left of the set went after its fourteen days: only the line.
+            if (onlyRemovedNotice(s)) {
+              return (
+                <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl border border-slate-300 bg-white"
+                     data-testid="photofill-removed-notice">
+                  <div className="min-w-0">
+                    <p className="text-base font-semibold text-slate-900">Papers by photo</p>
+                    {removed}
+                  </div>
+                  <Button variant="secondary" onClick={() => removeSession(s.id).catch(() => {})} data-testid="photofill-removed-ok">
+                    OK
+                  </Button>
+                </div>
+              );
+            }
+            const photos = (s.pages || []).filter((p) => !p.removed_at).length;
             const read = (s.papers || []).length;
+            const until = sessionKeptUntil(s);
             return (
               <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl border border-blue-300 bg-blue-50">
-                <p className="text-base text-blue-950 min-w-0">
-                  <span className="font-semibold">Papers by photo, not entered yet</span>
-                  {' · '}{plural(photos, 'photo')}{read ? ` · ${plural(read, 'paper')} read` : ''} · started {fmtDay(s.created_at)}
-                </p>
+                <div className="min-w-0">
+                  <p className="text-base text-blue-950">
+                    <span className="font-semibold">Papers by photo, not entered yet</span>
+                    {' · '}{plural(photos, 'photo')}{read ? ` · ${plural(read, 'paper')} read` : ''} · started {fmtDay(s.created_at)}
+                  </p>
+                  {until && <p className="text-sm text-slate-700" data-testid="photofill-kept-until">{keptUntilText(until, 2)}</p>}
+                  {removed}
+                </div>
                 <Button variant="secondary" onClick={() => setPhotoFill({ sessionId: s.id })} data-testid="photofill-continue">
                   Continue
                 </Button>
@@ -354,6 +385,15 @@ export default function IncomingPage({ now: nowProp } = {}) {
         />
       )}
     </Page>
+  );
+}
+
+/** How many photos of a set went because their papers were not entered within 14 days. */
+export function RemovedWaitingLine({ n }) {
+  return (
+    <p className="text-base text-slate-800" data-testid="photofill-removed">
+      {n === 1 ? '1 photo' : `${n} photos`} not entered within 14 days {n === 1 ? 'was' : 'were'} removed.
+    </p>
   );
 }
 

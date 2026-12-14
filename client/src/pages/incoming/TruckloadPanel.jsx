@@ -320,14 +320,16 @@ export default function TruckloadPanel({
                     </Button>
                   )}
                 </div>
-                {hasPapers && photos.count === 0 && (
+                {hasPapers && photos.count === 0 && !photos.removed && (
                   <p className="mt-2 text-base text-slate-700" data-testid="truckload-photos-none">{NOT_ON_THIS_DEVICE}</p>
                 )}
-                {photos.count > 0 && (
+                {photos.count + photos.removed > 0 && (
                   <>
-                    <p className="mt-2 mb-3 text-base text-slate-700">
-                      {photos.count === 1 ? '1 photo' : `${photos.count} photos`} on this device
-                    </p>
+                    {photos.count > 0 ? (
+                      <p className="mt-2 mb-3 text-base text-slate-700">
+                        {photos.count === 1 ? '1 photo' : `${photos.count} photos`} on this device
+                      </p>
+                    ) : <div className="mt-2" />}
                     <PaperPhotoStrip
                       photos={[
                         ...photos.manifest.map((p) => ({ ...p, paperName: 'Load manifest' })),

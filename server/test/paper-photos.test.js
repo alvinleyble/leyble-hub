@@ -692,9 +692,10 @@ describe('photos kept on the server, and their second reading (routes)', () => {
     const s = await postSiv(siv({ photo_ids: [page2.body.id, page1.body.id, 'x', -1], manifest_photo_ids: [manifest.body.id] }));
     assert.equal(s.status, 201);
     const listed = await call(`/incoming/photos?delivery_id=${s.body.id}`);
-    assert.deepEqual(listed.body, [
-      { id: page1.body.id, page_n: 1, page_of: 2 },
-      { id: page2.body.id, page_n: 2, page_of: 2 },
+    // Each with the moment it was added and, kept, no moment it was removed (migration 068).
+    assert.deepEqual(listed.body.map(({ added_at: a, ...p }) => (Number.isNaN(Date.parse(a)) ? null : p)), [
+      { id: page1.body.id, page_n: 1, page_of: 2, removed_at: null },
+      { id: page2.body.id, page_n: 2, page_of: 2, removed_at: null },
     ]);
     const { rows: [m] } = await db.query('SELECT delivery_id, truckload_id FROM paper_photos WHERE id = $1', [manifest.body.id]);
     assert.deepEqual(m, { delivery_id: null, truckload_id: s.body.truckload_id });

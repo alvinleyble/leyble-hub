@@ -28,6 +28,7 @@ import { buildReviewPapers } from './truckloadRead.js';
 import { blocking, leftOut, sivMarks } from './reviewMarks.js';
 import { readPhoto, removePhoto } from './textReader.js';
 import { newId } from '../../../offline/paperPhotos.js';
+import { isRemoveDue, keptUntil } from '../../../utils/photoDays.js';
 
 const today = () => new Date().toLocaleDateString('en-CA');
 
@@ -505,6 +506,7 @@ export async function confirmSession(session, state, io) {
       return {
         id: pg.id,
         photo: pg.photo,
+        added_at: pageAddedAt(s, pg),
         page: { n: groupPage?.n ?? null, of: groupPage?.of ?? null },
         paper: { kind: 'siv', number: p.form.delivery_no, delivery_ref: result?.deliveryRef || null },
         truckload: {
@@ -529,6 +531,7 @@ export async function confirmSession(session, state, io) {
         return {
           id: pg.id,
           photo: pg.photo,
+          added_at: pageAddedAt(s, pg),
           page: { n: groupPage?.n ?? null, of: groupPage?.of ?? null },
           paper: { kind: 'manifest', number: m.number || null },
           truckload: { id: home.target.id, client_key: home.target.client_key, number: m.number || home.paper.form.load_no || null },
@@ -565,11 +568,87 @@ function setPaper(session, id, patch) {
   return { ...session, papers: session.papers.map((p) => (p.id === id ? { ...p, ...patch } : p)) };
 }
 
+/** The pages kept with a paper: an entered SIV's, and a load manifest's kept with its truckload. */
+export function keptPageIds(session) {
+  return new Set([...(session.papers || []).filter((p) => p.entered).flatMap((p) => p.pageIds || []), ...(session.keptPages || [])]);
+}
+
 /** Files of pages that were not kept with a paper: refused photos and repeats. */
 export function pagesToDiscard(session) {
-  const keep = new Set([...session.papers.filter((p) => p.entered).flatMap((p) => p.pageIds), ...(session.keptPages || [])]);
+  const keep = keptPageIds(session);
   return session.pages.filter((pg) => !keep.has(pg.id));
 }
+
+// ── Fourteen days (ADR 0023) ────────────────────────────────────────────────
+//
+// A photo is kept 14 days after the day it was added (utils/photoDays.js), the same for
+// a paper not entered yet. On this device a waiting paper goes WITH its photos: a page is
+// never taken out of a paper on its own, so no paper is left half there. Each waiting
+// paper (an SIV not entered, a load manifest not kept) goes on the day after its OLDEST
+// page's fourteenth day; a page in no paper (refused, photographed twice, not read yet)
+// on its own. The session says how many photos went (`removed`), and Incoming says so in
+// one line. A page already kept with an entered paper is not taken out of the set: its
+// file goes with the kept photo's (offline/photoExpiry.js), and it is marked `removed_at`.
+
+/** The moment a page was added: its own, or its session's for a page saved by an older build. */
+export const pageAddedAt = (session, page) => page?.added_at || session?.created_at || null;
+
+const earliest = (moments) => moments.filter(Boolean)
+  .sort((a, b) => Date.parse(a) - Date.parse(b))[0] || null;
+
+/**
+ * The waiting pages of a set, in the groups that go together: each SIV not entered yet
+ * (all its pages), each load manifest not kept yet, each page in no paper on its own.
+ * @returns {Array<{ ids: string[], paperId?: string, addedAt: string|null }>}
+ */
+export function waitingGroups(session) {
+  const taken = keptPageIds(session);
+  const have = new Set((session.pages || []).map((p) => p.id));
+  const groups = [];
+  const take = (ids, extra = {}) => {
+    const mine = (ids || []).filter((id) => have.has(id) && !taken.has(id));
+    if (!mine.length) return;
+    mine.forEach((id) => taken.add(id));
+    groups.push({ ids: mine, ...extra });
+  };
+  for (const p of session.papers || []) if (!p.entered) take(p.pageIds, { paperId: p.id });
+  for (const m of session.setAside || []) take(m.pageIds);
+  for (const pg of session.pages || []) take([pg.id]);
+  const byId = new Map((session.pages || []).map((p) => [p.id, p]));
+  return groups.map((g) => ({ ...g, addedAt: earliest(g.ids.map((id) => pageAddedAt(session, byId.get(id)))) }));
+}
+
+/** The last day a waiting paper's photos are kept ('YYYY-MM-DD'), or null. */
+export function paperKeptUntil(session, paper) {
+  const g = waitingGroups(session).find((x) => x.paperId === paper?.id);
+  return g ? keptUntil(g.addedAt) : null;
+}
+
+/** The first day any waiting photo of the set goes, as its last kept day ('YYYY-MM-DD'), or null. */
+export function sessionKeptUntil(session) {
+  const days = waitingGroups(session).map((g) => keptUntil(g.addedAt)).filter(Boolean).sort();
+  return days[0] || null;
+}
+
+/** The waiting pages whose fourteen days are over at `now`, with their whole paper. */
+export function expiringPageIds(session, now = new Date()) {
+  return waitingGroups(session).filter((g) => isRemoveDue(g.addedAt, now)).flatMap((g) => g.ids);
+}
+
+/** The set without these pages, counting them as removed. Their files are the caller's to delete. */
+export function expirePages(session, ids, now = new Date()) {
+  if (!ids.length) return session;
+  const gone = new Set(ids);
+  const next = rebuild({ ...session, pages: session.pages.filter((p) => !gone.has(p.id)) });
+  return {
+    ...next,
+    papers: next.papers.filter((p) => !(p.pageIds || []).some((id) => gone.has(id))),
+    removed: { count: (session.removed?.count || 0) + ids.length, at: new Date(now).toISOString() },
+  };
+}
+
+/** Nothing of the set is left to enter: all that remains is the line saying photos were removed. */
+export const onlyRemovedNotice = (session) => Boolean(session?.removed?.count) && waitingGroups(session).length === 0;
 
 /** Everything is entered (or deliberately left out): the session can go. */
 export function finished(session, state) {

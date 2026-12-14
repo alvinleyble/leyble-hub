@@ -19,12 +19,14 @@ const smallInt = (v) => {
 
 /**
  * Keep a photo. The same bytes sent twice are kept once: the second time answers with
- * the photo already kept.
- * @returns {Promise<{ id, created }>}
+ * the photo already kept — or, when that one was removed 14 days after it was added
+ * (migration 068), says so (`removed`): it is not kept again.
+ * @returns {Promise<{ id, created, removed? }>}
  */
 async function keepPhoto(pool, { buffer, mimeType, kind, pageN, pageOf, userId }) {
   const sha = sha256(buffer);
-  const found = await pool.query('SELECT id FROM paper_photos WHERE sha256 = $1', [sha]);
+  const found = await pool.query('SELECT id, removed_at FROM paper_photos WHERE sha256 = $1', [sha]);
+  if (found.rows[0]?.removed_at) return { id: found.rows[0].id, created: false, removed: true };
   if (found.rows[0]) return { id: found.rows[0].id, created: false };
   const client = await pool.connect();
   try {
@@ -83,10 +85,13 @@ async function linkPhotos(client, { deliveryId, truckloadId, photoIds = [], mani
     [siv, manifest, deliveryId, truckloadId || null]);
 }
 
-/** The photos kept with one SIV, page order: ids only, never the bytes. */
+/**
+ * The photos kept with one SIV, page order: ids, pages, the moment each was added and,
+ * for one removed 14 days after (migration 068), the moment it was removed. Never the bytes.
+ */
 async function photosOfDelivery(q, deliveryId) {
   const { rows } = await q.query(
-    `SELECT id, page_n, page_of FROM paper_photos WHERE delivery_id = $1
+    `SELECT id, page_n, page_of, created_at AS added_at, removed_at FROM paper_photos WHERE delivery_id = $1
       ORDER BY page_n NULLS LAST, id`, [deliveryId]);
   return rows;
 }

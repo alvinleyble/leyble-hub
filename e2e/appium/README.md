@@ -61,10 +61,9 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
 - `tests/siv-archive.test.mjs` — archived SIVs, on one device (`DEVICE_UDID`, default
   `emulator-5556`) against a throwaway local backend (`TEST_API_URL`, `TEST_OUTPUT_DIR`):
   enters through the API an invented SIV whose truck came 75 days ago, with a made-up photo
-  of its paper larger than 1,600 px, and one from today; waits for the server's own pass to
-  replace the photo by its 1,600 px copy (`WAIT_SHRUNK_S`, default 300 — restart the API
-  when it prints `SEEDED` to run the pass now); then checks the old SIV is off the first
-  screen, listed by Filters → SIVs → Archived, and opens with its photo. It creates one
+  of its paper larger than 1,600 px, and one from today; checks the photo is still full size
+  (a photo is kept by the day it was added, not the truck's — ADR 0023); then checks the old
+  SIV is off the first screen, listed by Filters → SIVs → Archived, and opens with its photo. It creates one
   throwaway product and article match, so never point it at a shared database.
 - `tests/price-history.test.mjs` — Coca-Cola's price history on one device against a
   throwaway local backend (`TEST_API_URL`, `TEST_OUTPUT_DIR`): an invented product and the
