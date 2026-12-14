@@ -27,6 +27,9 @@
 // Each page is also read by the server's second reader; a yardstick value the two read
 // differently, that the paper's own sums could not settle, is one "check" mark with the
 // value or two values to tap (paper.differ, from secondRead.js; chooseValue below).
+// What was settled without asking — a value the second reader concluded from the rest of
+// the page, Containers 0 with no EMPTIES block, a reading the paper cannot print — is a
+// plain note beside the marks (readerNotes below), never a mark.
 
 import { paperNumberKey, toCentavos } from '../../../utils/sivTotals.js';
 import { formatPeso } from '../../../utils/money.js';
@@ -366,6 +369,73 @@ function finish(paper, marks) {
     const accepted = Boolean(m.accept && paper.accepted?.[m.id]);
     return { ...m, accepted, resolved: m.fixed || accepted || m.level === 'warn' || m.level === 'info' };
   });
+}
+
+// ── Notes: what was worked out or settled without asking ─────────────────────
+
+const MONEY_FIELDS = new Set(['printed_total', 'containers_amount', 'unit_price', 'discount_per_case', 'amount',
+  'disc_amount', 'products', 'discount', 'empties_amount', 'deposit_per_case']);
+const fieldOf = (fieldId) => fieldId.split(':').pop();
+/** A value as the screen writes it: money as ₱1,234.50 (Q15), anything else as it is. */
+function valueWords(fieldId, v) {
+  const f = fieldOf(fieldId);
+  if (MONEY_FIELDS.has(f)) {
+    const c = cents(v);
+    if (c !== null && c !== undefined) return peso(f === 'discount_per_case' || f === 'disc_amount' || f === 'discount' ? -Math.abs(c) : c);
+  }
+  return String(v);
+}
+/** Does the field still hold this value (the person has not typed another)? */
+function stillHolds(paper, fieldId, value) {
+  const now = fieldValue(paper, fieldId);
+  if (MONEY_FIELDS.has(fieldOf(fieldId))) {
+    const a = cents(now);
+    const b = cents(value);
+    return a !== null && a !== undefined && b !== undefined && b !== null && Math.abs(a) === Math.abs(b);
+  }
+  return paperNumberKey(now) === paperNumberKey(value);
+}
+
+const IMPOSSIBLE_WHY = {
+  article_no: 'every article number is 6 digits starting with 1',
+  delivery_no: 'a Delivery No is 9 digits',
+};
+
+/**
+ * The plain notes a paper carries beside its marks — never a mark, never in the way of
+ * Confirm. Each is { id, fields, text }:
+ *   concluded   a value the second reader settled from the rest of the page, with its
+ *               reason ("Containers: ₱0.00. Second reader: no EMPTIES block, so 0.")
+ *   no-empties  Containers is 0 because every page is here and none has an EMPTIES block
+ *               (sivForm.js containersOf), when the second reader did not already say so
+ *   impossible  one reader read a value the paper cannot print, so the other's was taken
+ * A note goes once the person types another value there.
+ */
+export function readerNotes(rawPaper) {
+  const paper = { ...rawPaper, form: withFullRows(rawPaper.form) };
+  const notes = [];
+  for (const [fieldId, c] of Object.entries(paper.concluded || {})) {
+    if (!fieldExists(paper, fieldId) || !stillHolds(paper, fieldId, c.value)) continue;
+    notes.push({
+      id: `concluded:${fieldId}`, type: 'concluded', fields: [fieldId],
+      text: `${capital(fieldName(paper, fieldId))}: ${valueWords(fieldId, c.value)}. Second reader: ${c.reason.replace(/\.$/, '')}.`,
+    });
+  }
+  const containers = containersOf(paper.form);
+  if (containers.noEmptiesBlock && !notes.some((n) => n.fields[0] === 'containers_amount')) {
+    notes.push({
+      id: 'concluded:no-empties', type: 'no-empties', fields: ['containers_amount'],
+      text: `Containers: ${peso(0)}. Every page of this SIV is here and none has an EMPTIES block, so nothing was charged for containers.`,
+    });
+  }
+  for (const x of paper.impossible || []) {
+    if (!fieldExists(paper, x.fieldId) || !stillHolds(paper, x.fieldId, x.value)) continue;
+    notes.push({
+      id: `impossible:${x.fieldId}`, type: 'impossible', fields: [x.fieldId],
+      text: `${capital(fieldName(paper, x.fieldId))}: ${x.value}. The other reading, ${x.other}, cannot be right: ${IMPOSSIBLE_WHY[fieldOf(x.fieldId)] || 'the paper never prints it'}.`,
+    });
+  }
+  return notes;
 }
 
 /** True when the marks leave the paper out of what Confirm enters. */

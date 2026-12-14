@@ -7,7 +7,10 @@
 //   POST   /:id/reading      the second reading of a kept SIV or load manifest page →
 //                            { photo_id, reading } or { photo_id, reading: null,
 //                            no_reading, error }. A photo already read is answered from
-//                            what was kept, at no cost. A manifest page may carry
+//                            what was kept, at no cost. The reading carries
+//                            `concluded`: each value the reader settled from the rest
+//                            of the page rather than copied, with its reason
+//                            (lib/secondReader/index.js). A manifest page may carry
 //                            { device_reading }, the device's own reading, kept with
 //                            the photo for the papers check (migration 063). Both kinds
 //                            count against the same monthly limit.
@@ -27,6 +30,7 @@ const photos = require('../lib/paperPhotos');
 const store = require('../lib/paperPhotoStore');
 const secondReader = require('../lib/secondReader');
 const spending = require('../lib/secondReader/spending');
+const { knownArticles } = require('../lib/secondReader/knownArticles');
 const manifestCheck = require('../lib/manifestCheck');
 
 const router = express.Router();
@@ -105,7 +109,10 @@ router.post('/:id/reading', async (req, res) => {
 
     const bytes = await store.getBytes(db, id);
     if (!bytes) return res.status(404).json({ error: 'Photo not found' });
-    const out = await secondReader.readPage(photo.kind, { bytes, mimeType: photo.mime_type }, { adapter });
+    // The articles the store knows go with the instruction; without them the page is
+    // still read, from the page alone.
+    const known = await knownArticles(db).catch(() => []);
+    const out = await secondReader.readPage(photo.kind, { bytes, mimeType: photo.mime_type }, { adapter, knownArticles: known });
     const cost = spending.costUsd(out.usage, spending.pricesFor(adapter));
     const call = {
       photoId: id, reader: adapter.name || 'reader', model: out.model, outcome: out.ok ? 'read' : out.kind,

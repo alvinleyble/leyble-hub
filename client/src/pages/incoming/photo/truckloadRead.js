@@ -152,6 +152,7 @@ export function joinSivPages(group) {
   };
   // What the paper should have had, for marking a blank. Header on every SIV; the
   // table's values where the table was found; the summary where it was found.
+  const concluded = joinConcluded(pl, { siv, printed, header, summary });
   const expected = {
     header: ['delivery_no', 'load_no', 'invoice_date', 'order_no', 'payment_terms_days'],
     lines: items.map((it) => ['cases', 'unit_price', 'amount', ...(it.cash_row || it.disc_case !== null || it.disc_amount !== null ? ['discount_per_case', 'disc_amount'] : [])]),
@@ -160,7 +161,85 @@ export function joinSivPages(group) {
     empties_totals: found.empties,
     summary: found.summary,
   };
-  return { siv, printed, expected, found };
+  return { siv, printed, expected, found, concluded };
+}
+
+// Where a reading's concluded path (server/src/lib/secondReader/index.js) lands in the
+// joined SIV: [scope, field]. 'header.page' is not shown anywhere, so it is not here.
+const CONCLUDED_AT = {
+  'header.delivery_no': ['header', 'delivery_no'],
+  'header.order_no': ['header', 'order_no'],
+  'header.load_no': ['header', 'load_no'],
+  'header.date': ['header', 'invoice_date'],
+  'header.terms_days': ['header', 'payment_terms_days'],
+  'summary.total': ['header', 'printed_total'],
+  'summary.containers': ['header', 'containers_amount'],
+  'summary.products': ['printed', 'products'],
+  'summary.discount': ['printed', 'discount'],
+  sub_total_cases: ['printed', 'sub_total_cases'],
+  'empties.total_count': ['printed', 'empties_count'],
+  'empties.total_amount': ['printed', 'empties_amount'],
+  'items.article_no': ['line', 'article_no'],
+  'items.cases': ['line', 'cases'],
+  'items.unit_price': ['line', 'unit_price'],
+  'items.disc_case': ['line', 'discount_per_case'],
+  'items.amount': ['line', 'amount'],
+  'items.disc_amount': ['line', 'disc_amount'],
+  'empties.rows.code': ['empties', 'code'],
+  'empties.rows.del': ['empties', 'delivered'],
+  'empties.rows.ret': ['empties', 'returned'],
+  'empties.rows.net': ['empties', 'net'],
+  'empties.rows.deposit': ['empties', 'deposit_per_case'],
+  'empties.rows.amount': ['empties', 'amount'],
+};
+const HEADER_SOURCE = {
+  delivery_no: (p) => p.header?.delivery_no, order_no: (p) => p.header?.order_no, load_no: (p) => p.header?.load_no,
+  invoice_date: (p) => p.header?.date, payment_terms_days: (p) => p.header?.terms_days,
+  printed_total: (p) => p.summary?.total, containers_amount: (p) => p.summary?.containers,
+  products: (p) => p.summary?.products, discount: (p) => p.summary?.discount, sub_total_cases: (p) => p.sub_total_cases,
+  empties_count: (p) => p.empties?.total_count, empties_amount: (p) => p.empties?.total_amount,
+};
+const filled = (v) => v !== null && v !== undefined && v !== '';
+
+/**
+ * A reading's `concluded` (only the second reader's has one), per page → the joined
+ * SIV's: { scope: 'header'|'printed'|'line'|'empties', field, index?, value, reason }, with
+ * each item and EMPTIES row counted across the pages and `value` the joined value it
+ * explains. A header or summary value comes from the first page that read it, so only
+ * that page's conclusion about it is kept.
+ */
+function joinConcluded(pl, { siv, printed }) {
+  const out = [];
+  let itemsBefore = 0;
+  let rowsBefore = 0;
+  pl.forEach((p, pageIndex) => {
+    for (const c of p.concluded || []) {
+      const at = CONCLUDED_AT[c.path];
+      const reason = typeof c.reason === 'string' ? c.reason.trim() : '';
+      if (!at || !reason) continue;
+      const [scope, field] = at;
+      let value;
+      let index;
+      if (scope === 'header' || scope === 'printed') {
+        const firstPage = pl.findIndex((q) => filled(HEADER_SOURCE[field](q)));
+        if (firstPage !== pageIndex) continue;
+        value = scope === 'header' ? siv[field] : printed[field];
+      } else if (scope === 'line') {
+        if (!Number.isInteger(c.index)) continue;
+        index = itemsBefore + c.index;
+        value = field === 'amount' || field === 'disc_amount' ? printed.lines[index]?.[field] : siv.lines[index]?.[field];
+      } else {
+        if (!Number.isInteger(c.index)) continue;
+        index = rowsBefore + c.index;
+        value = siv.empties[index]?.[field];
+      }
+      if (!filled(value)) continue;
+      out.push({ scope, field, ...(index !== undefined ? { index } : {}), value, reason: reason.slice(0, 160) });
+    }
+    itemsBefore += (p.items || []).length;
+    rowsBefore += (p.empties?.rows || []).length;
+  });
+  return out;
 }
 
 /** The joined pages of one load manifest → { manifest, printed, expected }. */
@@ -187,20 +266,29 @@ const blank = (v) => v === null || v === undefined || String(v).trim() === '';
  * one prefill point), the printed sums keyed by the form's own line keys, and the list of
  * values that should have been read and were not.
  */
-export function sivReviewPaper(group, { id, second = null } = {}) {
+export function sivReviewPaper(group, { id, second = null, isKnownArticle = null } = {}) {
   // With the second reader's reading in, the two are put together (secondRead.js);
   // without one the paper is the tablet's reading alone, exactly as before.
   let joined = joinSivPages(group);
   let differ = [];
+  let concluded = [];
+  let impossible = [];
+  const pages = missingPages(group.pages || []);
+  const allPages = pages.known && !pages.missing.length;
   if (second?.state === 'both') {
-    const pages = missingPages(group.pages || []);
     const merged = mergeJoined(joined, joinSivPages({ ...group, placed: second.placed }),
-      { allPages: !(pages.known && pages.missing.length) });
+      { allPages: !(pages.known && pages.missing.length), isKnownArticle });
     joined = merged;
     differ = merged.differ;
+    concluded = merged.concluded;
+    impossible = merged.impossible;
   }
-  const { siv, printed, expected } = joined;
-  const form = sivToFormState(siv);
+  const { siv, printed, expected, found } = joined;
+  // Every page is here by its "Page n of n" and none has an EMPTIES block: nothing was
+  // charged for containers, so Containers is 0 (sivForm.js containersOf). With a page
+  // missing nothing is concluded — the EMPTIES block may be on it.
+  const noEmptiesBlock = allPages && found.items && !found.empties && !siv.empties.length;
+  const form = sivToFormState(noEmptiesBlock ? { ...siv, no_empties_block: true } : siv);
   // sivToFormState gives a blank first line when the paper had none; keep the lists
   // aligned with what was read.
   const readLines = siv.lines.length;
@@ -260,6 +348,20 @@ export function sivReviewPaper(group, { id, second = null } = {}) {
       paper.differ[`line:${form.lines[d.index]._key}:${d.field}`] = { choices, filled: form.lines[d.index][d.field] };
     }
   }
+  // What the second reader settled from the rest of the page rather than copied, by the
+  // review screen's field id, with its reason (shown beside the value, never a mark).
+  paper.concluded = {};
+  for (const c of concluded) {
+    const fieldId = c.scope === 'line' ? (form.lines[c.index] ? `line:${form.lines[c.index]._key}:${c.field}` : null)
+      : c.scope === 'empties' ? (form.empties[c.index] ? `empties:${form.empties[c.index]._key}:${c.field}` : null)
+        : c.field;
+    if (fieldId) paper.concluded[fieldId] = { value: String(c.value), reason: c.reason };
+  }
+  // A value one reader read that the paper cannot print, settled to the other's.
+  paper.impossible = impossible.map((x) => ({
+    fieldId: x.scope === 'line' ? (form.lines[x.index] ? `line:${form.lines[x.index]._key}:${x.field}` : null) : x.field,
+    value: x.value, other: x.other,
+  })).filter((x) => x.fieldId);
   paper.second = { state: second?.state || 'off', why: second?.why || null };
   // The values as read, so a rebuild when the second reading arrives keeps what the
   // person has typed since (carryEdits).
@@ -311,7 +413,9 @@ function carryEdits(before, fresh) {
  * @param {Array} pages        session pages (only state 'read' ones are used)
  * @param {Array} [previous]   the review papers held before
  * @param {object} [seconds]   { records: Map page id → record (offline/secondReadings.js),
- *                               serverOff: the server last said its second reader is off }.
+ *                               serverOff: the server last said its second reader is off,
+ *                               known: the remembered article matches (offline/articleMatches.js),
+ *                               so of two real-looking article numbers a known one fills the box }.
  *                             Left out, a paper already built is kept as it is and a new
  *                             one stands on the tablet's reading alone until they are given.
  */
@@ -322,12 +426,15 @@ export function buildReviewPapers(pages, previous = [], seconds = null) {
   const prevByGroup = new Map(prevSivs.map((p) => [p.groupKey, p]));
   const prevByPages = new Map(prevSivs.map((p) => [p.pageIds.join('|'), p]));
   const papers = [];
+  const known = seconds?.known instanceof Map && seconds.known.size ? seconds.known : null;
+  const isKnownArticle = known ? (v) => known.has(paperNumberKey(v)) : null;
   for (const g of sivs) {
     const second = seconds ? secondFor(g, seconds.records, { serverOff: seconds.serverOff }) : null;
-    const sig = second ? `${second.state}:${g.pageIds.map((id) => seconds.records.get(id)?.at || '-').join(',')}` : 'off';
+    // The known articles count once they are in: a paper built before is rebuilt with them.
+    const sig = second ? `${second.state}:${g.pageIds.map((id) => seconds.records.get(id)?.at || '-').join(',')}${known ? ':k' : ''}` : 'off';
     const same = prevByPages.get(g.pageIds.join('|'));
     if (same && (same.entered || !seconds || (same.secondSig || 'off') === sig)) { papers.push(same); continue; }
-    const fresh = sivReviewPaper(g, { second });
+    const fresh = sivReviewPaper(g, { second, isKnownArticle });
     fresh.secondSig = sig;
     const before = same || prevByGroup.get(g.key);
     if (before) { carryOver(before, fresh); fresh.target = before.target; fresh.accepted = {}; }

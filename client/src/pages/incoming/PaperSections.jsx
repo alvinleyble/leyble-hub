@@ -61,9 +61,10 @@ export const paperWords = (p, { minus = false } = {}) => {
 
 /**
  * A worked-out figure: a label, never a box. `paper` is the paper's own figure in words,
- * shown under it only when it differs (the caller decides).
+ * shown under it only when it differs (the caller decides). `note` says, in a few words,
+ * how it was worked out when that is not plain from the paper ("No EMPTIES block").
  */
-export function WorkedOut({ label, cents, text = null, paper = null, testId, emphasis = false }) {
+export function WorkedOut({ label, cents, text = null, paper = null, note = null, testId, emphasis = false }) {
   const id = useId();
   return (
     <div className="flex flex-col gap-1.5">
@@ -77,6 +78,7 @@ export function WorkedOut({ label, cents, text = null, paper = null, testId, emp
           <span>Paper:</span> <span className="whitespace-nowrap">{paper}</span>
         </p>
       )}
+      {note && <p className="px-3 text-right text-sm text-slate-700" data-testid={`${testId}-note`}>{note}</p>}
     </div>
   );
 }
@@ -208,7 +210,10 @@ export function SummaryBlock({ form, totals, onField, printed = null, flagged = 
     ? String(printed.sub_total_cases) : null;
   const products = showPaper ? paperAgainst(printed.products, totals.products) : null;
   const discount = showPaper ? paperAgainst(printed.discount, totals.discount, { size: true }) : null;
-  const containers = showPaper && totals.containersWorkedOut ? paperAgainst(form.containers_amount, totals.containers) : null;
+  // With no EMPTIES block on any page (sivForm.js containersOf) the printed Containers is
+  // only a check on the 0, on the review and the SIV form alike.
+  const containers = (showPaper || totals.containersNoEmpties) && totals.containersWorkedOut
+    ? paperAgainst(form.containers_amount, totals.containers) : null;
   const cut = totals.printedCut;
   return (
     <div className="space-y-3" data-testid={`${prefix}-summary`}>
@@ -220,6 +225,7 @@ export function SummaryBlock({ form, totals, onField, printed = null, flagged = 
                    testId={`${prefix}-summary-discount`} />
         {totals.containersWorkedOut ? (
           <WorkedOut label="Containers" cents={totals.containers} paper={containers?.differs ? paperWords(containers) : null}
+                     note={totals.containersNoEmpties ? 'No EMPTIES block on any page' : null}
                      testId={`${prefix}-summary-containers`} />
         ) : (
           <Box label="Containers (₱)" inputMode="decimal" right value={form.containers_amount} onChange={onField('containers_amount')}
