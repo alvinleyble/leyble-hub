@@ -10,8 +10,10 @@
 //      each SIV goes to the live truckload with its Load No, else a new one
 //      (truckloadTarget.js) — two Load Nos, two truckloads. A new truckload's day is
 //      never asked: it is its SIVs' printed date minus PRINTED_DATE_DAYS_AFTER_TRUCK, a
-//      first guess the AR replaces later. Only a truck whose date nobody could read, or
-//      whose SIVs disagree on it, is marked for the person to pick its day.
+//      first guess the AR replaces later, or its load manifest's Delivery Date the same
+//      way when its SIVs' dates were not read or disagree. Only a truck none of these can
+//      date is marked for the person to pick its day. A Delivery No or Load No one
+//      slip from a number the app already knows is put right or asked (knownNumbers.js).
 //   4. Confirm — the "finalization" — enters every CLEAN SIV (isClean) through the same
 //      local-first path as typing it (offline/truckloads.js) and keeps the photos. The
 //      others stay in the set, as they are, for the same Confirm once they are clean.
@@ -26,6 +28,7 @@ import { placeSivPage } from './sivRead.js';
 import { pageKind, placeManifestPage } from './manifestRead.js';
 import { buildReviewPapers } from './truckloadRead.js';
 import { blocking, leftOut, sivMarks } from './reviewMarks.js';
+import { knownLoadNos, withKnownNumbers } from './knownNumbers.js';
 import { readPhoto, removePhoto } from './textReader.js';
 import { newId } from '../../../offline/paperPhotos.js';
 import { isRemoveDue, keptUntil } from '../../../utils/photoDays.js';
@@ -45,6 +48,25 @@ const addDays = (iso, n) => {
 };
 /** The day the truck came, as an SIV's printed date tells it. */
 export const truckDayFromPrinted = (printed) => (printed ? addDays(printed, -PRINTED_DATE_DAYS_AFTER_TRUCK) : null);
+
+/**
+ * The Delivery Date of each load manifest read in the set, by its Shipment Number
+ * (leading zeros ignored), as 'YYYY-MM-DD' — only where every page of it that carries one
+ * says the same. A manifest's Delivery Date has been the date its SIVs print on every
+ * paper read so far, so it tells the truck's day the same way (truckDayFromPrinted).
+ */
+export function manifestDays(session) {
+  const days = new Map();
+  for (const p of session?.pages || []) {
+    if (p.state !== 'read' || p.kind !== 'manifest') continue;
+    const k = paperNumberKey(p.placed?.shipment_no);
+    const m = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(String(p.placed?.delivery_date || ''));
+    if (!k || !m) continue;
+    if (!days.has(k)) days.set(k, new Set());
+    days.get(k).add(`${m[3]}-${m[2]}-${m[1]}`);
+  }
+  return new Map([...days].filter(([, s]) => s.size === 1).map(([k, s]) => [k, [...s][0]]));
+}
 
 /**
  * A new session.
@@ -244,17 +266,23 @@ const dateInDoubt = (v) => v.marks.some((m) => m.type === 'differ' && m.fields[0
  * the AR's Doc. Date replaces when the AR is read. A truckload that already exists keeps
  * its day, whatever its SIVs print.
  *
+ * In the two cases that would ask, a load manifest of the truck photographed in the set
+ * (its Shipment Number is the truck's Load No) dates it instead, when its Delivery Date
+ * was read: that date minus PRINTED_DATE_DAYS_AFTER_TRUCK, the same first guess
+ * (dayFrom 'manifest'). A truck whose SIVs already give a day keeps it.
+ *
  * Only two cases wait on a person, each for its own truck alone (dayMark): no SIV of the
  * truck has a printed date either reader read ('unread'), or its SIVs carry different
- * dates ('disagree'). The day the person picks is theirs (daySource 'person'). A truck
- * whose only date is still in doubt between the two readers waits too (dayWaiting) but
- * is not marked: that paper's own mark already asks.
+ * dates ('disagree'), and no manifest of it dates it. The day the person picks is theirs
+ * (daySource 'person'). A truck whose only date is still in doubt between the two readers
+ * waits too (dayWaiting) but is not marked: that paper's own mark already asks.
  *
- * Sets on each destination: day, daySource, dayWaiting, dayMark.
+ * Sets on each destination: day, daySource, dayFrom, dayWaiting, dayMark.
  */
 export function truckDays(session, dests, view) {
   for (const d of dests.values()) {
     d.daySource = null;
+    d.dayFrom = null;
     d.dayWaiting = false;
     d.dayMark = null;
     if (d.kind !== 'new') continue;
@@ -278,6 +306,17 @@ export function truckDays(session, dests, view) {
     if (printed.length === 1 && truckDayFromPrinted(printed[0])) {
       d.day = truckDayFromPrinted(printed[0]);
       d.daySource = 'guess';
+      continue;
+    }
+    // Its SIVs' dates were not read, or disagree: its load manifest in the set, when its
+    // Delivery Date was read, dates it the same way — still a first guess, nobody asked.
+    const wouldAsk = printed.length > 1 || (mine.length > 0 && settled.length === mine.length);
+    const fromManifest = d.loadKey && wouldAsk
+      ? truckDayFromPrinted(manifestDays(session).get(d.loadKey) || null) : null;
+    if (fromManifest) {
+      d.day = fromManifest;
+      d.daySource = 'guess';
+      d.dayFrom = 'manifest';
       continue;
     }
     d.day = null;
@@ -317,8 +356,14 @@ export function isClean(v, dest) {
  * @param {object[]} ctx.truckloads   the Incoming list (server rows and this device's waiting ones)
  * @param {(key)=>object|null} ctx.findDuplicate  an SIV already entered with that Delivery No
  */
-export function reviewState(session, { truckloads = [], findDuplicate = null } = {}) {
-  const papers = (session.papers || []).filter((p) => p.kind === 'siv');
+export function reviewState(session, { truckloads = [], findDuplicate = null, arCheck = null } = {}) {
+  // A Delivery No or Load No one slip from a number the app already knows, put right or
+  // asked about (knownNumbers.js) — worked out here, never stored.
+  const known = withKnownNumbers(session.papers || [], {
+    arCheck, knownLoads: knownLoadNos(session, truckloads), findDuplicate,
+  });
+  const seenAs = { ...session, papers: known };
+  const papers = known.filter((p) => p.kind === 'siv');
 
   // An SIV read twice under one Delivery No after a correction: the later one waits.
   const seen = new Map();
@@ -336,8 +381,8 @@ export function reviewState(session, { truckloads = [], findDuplicate = null } =
     return { paper: p, marks, leftOut: out, blocking: out || p.entered ? [] : blocking(marks) };
   });
 
-  const { dests, destOf } = destinations(session, truckloads);
-  truckDays(session, dests, view);
+  const { dests, destOf } = destinations(seenAs, truckloads);
+  truckDays(seenAs, dests, view);
   for (const v of view) {
     const d = dests.get(destOf.get(v.paper.id));
     v.dayWaiting = !v.paper.entered && !v.leftOut && Boolean(d?.dayWaiting);
@@ -495,6 +540,9 @@ export async function confirmSession(session, state, io) {
     const where = result?.truckloadFields || {};
     s = await io.save(setPaper(s, p.id, {
       error: null,
+      // The form as entered, with any number put right from what the app knows.
+      form: p.form,
+      known: p.known || null,
       entered: {
         at: new Date().toISOString(), synced: Boolean(result?.synced), delivery_ref: result?.deliveryRef || null,
         truckload: where, dest: { key: d.key, kind: d.kind, number: d.number, day: d.day, daySource: d.daySource || null },
