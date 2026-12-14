@@ -18,6 +18,7 @@ import { SECOND_WAITS } from './photoSession.js';
 import PriceMark from '../../../components/priceHistory/PriceMark.jsx';
 import useMarkHistory from '../../../components/priceHistory/useMarkHistory.js';
 import { lineMark } from '../../../utils/priceHistory.js';
+import { keptUntilText, removedPhotoText } from './PaperPhotos.jsx';
 
 // One SIV as read from its photos, on the review screen: its Delivery No large and its
 // Total, for a glance at the paper, then its marks — each value that could not be read
@@ -211,11 +212,14 @@ const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
  *                                since last time" mark is dated against
  * @param {Function} [onChoose]   (fieldId, value) a value tapped on a "check it on the paper" mark
  * @param {Function} [onRetry]    ask the second reader again (it stopped, and said why)
+ * @param {string}   [keptUntil]  a paper not entered yet: the last day its photos are kept
+ *                                ('YYYY-MM-DD', ADR 0023); it goes with them the day after
+ * @param {boolean}  [photosRemoved] an entered paper whose photos are past their 14 days
  */
 export function SivReviewCard({
   view, onPaper, onAccept, productById, onAnswer, onChangeMatch, onPhotos, actions,
   sizes = new Map(), onSizes = () => {}, deposits = new Map(), truckDay = null, smallPhoto = false,
-  onChoose = () => {}, onRetry = () => {},
+  onChoose = () => {}, onRetry = () => {}, keptUntil = null, photosRemoved = false,
 }) {
   const { paper, marks } = view;
   const locked = Boolean(paper.entered);
@@ -289,6 +293,11 @@ export function SivReviewCard({
             <p className="mt-1 text-base text-slate-700">
               {[form.load_no ? `Load No ${form.load_no}` : 'Load No not read', plural(cases, 'case'), pagesText(paper.pages || [])].join(' · ')}
             </p>
+            {!locked && keptUntil && (
+              <p className="text-sm text-slate-700" data-testid="review-photo-kept-until">
+                {keptUntilText(keptUntil, paper.pageIds?.length || 1)}
+              </p>
+            )}
           </div>
           <div className="flex flex-col items-start sm:items-end gap-2">
             <StatusPill view={view} />
@@ -311,9 +320,15 @@ export function SivReviewCard({
           <Button size="sm" variant="secondary" onClick={() => setOpen((o) => !o)} aria-expanded={open} data-testid="review-siv-toggle">
             {open ? 'Hide the values' : (locked ? 'Show the values' : 'Show and edit every value')}
           </Button>
-          <Button size="sm" variant="secondary" onClick={onPhotos} data-testid="review-siv-photos">
-            <NavIcon name="photo" className="w-5 h-5" /> {plural(paper.pageIds.length, 'photo')}
-          </Button>
+          {photosRemoved ? (
+            <p className="self-center text-base text-slate-700" data-testid="review-siv-photos-removed">
+              {removedPhotoText(paper.pageIds.length)}
+            </p>
+          ) : (
+            <Button size="sm" variant="secondary" onClick={onPhotos} data-testid="review-siv-photos">
+              <NavIcon name="photo" className="w-5 h-5" /> {plural(paper.pageIds.length, 'photo')}
+            </Button>
+          )}
           {!locked && actions}
         </div>
       </div>

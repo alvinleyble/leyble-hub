@@ -4,6 +4,7 @@ import { checkIsOnline } from './status.js';
 import { api } from '../api/client.js';
 import { listSessions } from './paperPhotos.js';
 import { photoSrc } from '../pages/incoming/photo/textReader.js';
+import { isRemoveDue } from '../utils/photoDays.js';
 
 // Each read page of "Add papers by photo" goes to the server (migration 059): the photo
 // is kept there, and an SIV page comes back with the server's second reading, which the
@@ -26,7 +27,12 @@ import { photoSrc } from '../pages/incoming/photo/textReader.js';
 //   state 'done'      an SIV page with its second reading, or a load manifest page kept
 //                     and its reading asked for (whatever the second reader answered)
 //   state 'off'       the second reader is off on this server, or the server is older
-//                     and has no such route: the page stands on the tablet's reading
+//                     and has no such route: the page stands on the tablet's reading.
+//                     Also (why 'removed') a photo the server already removed, 14 days
+//                     after it was added (ADR 0023): it is never sent or read again
+//
+// A page whose own fourteen days are over is never sent: its paper goes with it
+// (offline/photoExpiry.js), and the server would only refuse or remove it.
 //   state 'stopped'   the monthly limit is reached, the reader refused the key, its
 //                     answer could not be used, or the photo is too large. Never sent
 //                     again by itself; the person can ask again (retrySecondReadings).
@@ -64,7 +70,8 @@ async function save(record) {
   await nativeStore.setJson(key(record.page_id), next);
   // What the server said about its second reader, for pages not sent yet: a page does
   // not wait, with no connection, for an answer the server has already given.
-  if (record.page_kind === 'siv' && record.why !== 'no_file' && (record.state === 'off' || record.state === 'done')) {
+  if (record.page_kind === 'siv' && record.why !== 'no_file' && record.why !== 'removed'
+      && (record.state === 'off' || record.state === 'done')) {
     await nativeStore.setJson(SECOND_READER_OFF_KEY, record.state === 'off');
   }
   notify();
@@ -129,8 +136,9 @@ export function __setSecondReadingIo(over) { io = over ? { ...io, ...over } : { 
 
 const offlineError = (err) => !err?.status; // nothing answered: a network error or a timeout
 
-const pagesToSend = (session) => (session.pages || [])
-  .filter((p) => p.state === 'read' && (p.kind === 'siv' || p.kind === 'manifest'));
+const pagesToSend = (session, now = new Date()) => (session.pages || [])
+  .filter((p) => p.state === 'read' && (p.kind === 'siv' || p.kind === 'manifest')
+    && !isRemoveDue(p.added_at || session.created_at, now));
 
 /**
  * The device's own reading of a load manifest page, as it goes to the server with the
@@ -182,6 +190,7 @@ async function sendPage(session, page, record) {
     } catch (err) {
       if (offlineError(err)) return { offline: true };
       if (err.status === 404) return { ...r, state: 'off', why: 'off' }; // an older server
+      if (err.status === 410) return { ...r, state: 'off', why: 'removed' }; // removed after 14 days: never kept again
       if (err.status === 413) return { ...r, state: 'stopped', why: 'too_large' };
       return { ...r, state: 'waiting', why: 'unreachable', next_at: Date.now() + RETRY_AFTER_MS };
     }
@@ -195,7 +204,7 @@ async function sendPage(session, page, record) {
     });
     if (out?.reading) return { ...r, state: 'done', reading: out.reading, why: null, next_at: null };
     const why = out?.no_reading || 'unusable';
-    if (why === 'off') return { ...r, state: 'off', why };
+    if (why === 'off' || why === 'removed') return { ...r, state: 'off', why };
     if (why === 'unreachable') return { ...r, state: 'waiting', why, next_at: Date.now() + RETRY_AFTER_MS };
     return { ...r, state: 'stopped', why };
   } catch (err) {

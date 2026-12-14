@@ -1,15 +1,13 @@
 // Archived SIVs (ADR 0022), on one device against one throwaway LOCAL backend: an SIV
 // whose truck came more than 60 days ago is off Incoming Supplies' first screen, found
-// through the filter (SIVs → Archived), and opens as any SIV does, with its photo — which
-// the server has replaced by its 1,600 px copy.
+// through the filter (SIVs → Archived), and opens as any SIV does, with its photo. The
+// photo is kept by its own day, not the truck's (ADR 0023): added today, it is still the
+// full-size original however old the truck is.
 //
 // The test enters, through the API, two invented SIVs: one whose truck came 75 days ago
 // with a made-up photo of its paper (rendered from client/test/fixtures/
-// syntheticPapers.mjs at 1800 × 2600 px), and one from today. The server shrinks the photo
-// on its own pass — a minute after it starts, then once a day — so the test waits for it
-// (WAIT_SHRUNK_S, default 300): restart the API once the test prints "SEEDED" to have it
-// run now. It creates one throwaway product and article match, so never point it at a
-// shared or production database.
+// syntheticPapers.mjs at 1800 × 2600 px), and one from today. It creates one throwaway
+// product and article match, so never point it at a shared or production database.
 //
 //   DEVICE_UDID=emulator-5556 TEST_API_URL=http://localhost:3000 \
 //     TEST_OUTPUT_DIR=/tmp/siv-archive npm run test:siv-archive
@@ -24,7 +22,6 @@ const serial = process.env.DEVICE_UDID || 'emulator-5556';
 const apiBase = process.env.TEST_API_URL;
 const output = process.env.TEST_OUTPUT_DIR;
 const password = process.env.LOGIN_PASSWORD || 'leyble123';
-const waitShrunkMs = Number(process.env.WAIT_SHRUNK_S || 300) * 1000;
 if (!['emulator-5556', 'emulator-5558'].includes(serial)) throw new Error('DEVICE_UDID must be a dedicated test emulator (emulator-5556 or emulator-5558).');
 if (!apiBase || !['localhost', '127.0.0.1'].includes(new URL(apiBase).hostname)) throw new Error('TEST_API_URL must point at the throwaway localhost backend.');
 if (!output) throw new Error('TEST_OUTPUT_DIR is required.');
@@ -84,21 +81,11 @@ async function run() {
   const rows = await api('/incoming/sivs');
   assert(rows.find((r) => r.delivery_no === oldNo)?.archive_day === oldDay, `the server counts the old SIV from its truck's day (${oldDay})`);
 
-  // The server's own pass shrinks it.
-  console.log(`SEEDED: photo ${photoId}; waiting up to ${waitShrunkMs / 1000}s for the server's pass (restart the API to run it now)`);
-  const started = Date.now();
-  let kept = null;
-  while (Date.now() - started < waitShrunkMs) {
-    try {
-      const bytes = await api(`/incoming/photos/${photoId}`);
-      const m = await sharp(bytes).metadata();
-      if (Math.max(m.width, m.height) === 1600) { kept = { ...m, size: bytes.length }; break; }
-    } catch { /* the API restarting */ }
-    await wait(5000);
-  }
-  assert(kept, 'the server replaced the photo by its 1,600 px copy');
-  assert(kept.format === 'jpeg' && kept.size < photo.length,
-    `a JPEG ${kept.width} × ${kept.height}, ${kept.size} bytes (was ${photo.length})`);
+  // Counted from the day the photo was added — today — not from the truck's day: the
+  // server keeps it as it was sent.
+  const kept = await sharp(await api(`/incoming/photos/${photoId}`)).metadata();
+  assert(kept.width === sent.width && kept.height === sent.height,
+    `the archived SIV's photo, added today, is still full size (${kept.width} × ${kept.height})`);
 
   const driver = await createDriver({ udid: serial });
   try {
@@ -143,7 +130,7 @@ async function run() {
       const img = document.querySelector('[data-testid="siv-server-photo-thumb"] img');
       return [img.naturalWidth, img.naturalHeight];
     });
-    assert(Math.max(...size) === 1600, `the archived SIV opens with its photo, the 1,600 px copy (${size.join(' × ')})`);
+    assert(size[0] === sent.width && size[1] === sent.height, `the archived SIV opens with its photo, full size (${size.join(' × ')})`);
     await driver.execute(() => document.querySelector('[data-testid="siv-server-photo"]')?.scrollIntoView({ block: 'center' }));
     await driver.saveScreenshot(`${output}/screenshots/archived-siv.png`);
     await clickTestId(driver, 'siv-server-photo-thumb');

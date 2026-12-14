@@ -127,5 +127,5 @@ The one action that enters every clean SIV of a set of papers into stock and int
 _Avoid_: submit, save all, post
 
 **Archived**:
-An SIV past 60 days after the truck came: off Incoming Supplies' first screen and reached through a filter, its photo kept, shrunk if it was full size. Nothing about it is deleted, and it still counts everywhere else.
+An SIV past 60 days after the truck came: off Incoming Supplies' first screen and reached through a filter. Nothing about it is deleted, and it still counts everywhere else. Archiving decides nothing about its photos: every paper photo is shrunk 7 days and removed 14 days after the day it was added (ADR 0023); the real papers are kept on site.
 _Avoid_: deleted, hidden, old, expired

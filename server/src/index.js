@@ -107,6 +107,7 @@ app.listen(PORT, () => {
 // set and a login is saved.
 require('./lib/arDaily/job').startDailyReading(require('./db'));
 
-// An archived SIV's full-size photos shrink to a smaller copy (lib/paperPhotoShrink.js,
-// migration 062): a minute after the start, then once a day.
+// The daily photo job (lib/paperPhotoShrink.js, ADR 0023): a paper photo is shrunk 7 days
+// after it was added and removed 14 days after it; a minute after the start, then once a
+// day. PAPER_PHOTO_SHRINK=off turns the whole job off, shrinking and removing both.
 require('./lib/paperPhotoShrink').startPhotoShrink(require('./db'));

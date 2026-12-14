@@ -20,7 +20,7 @@ import { TruckloadDayDialog, fmtDay } from '../TruckloadDialogs.jsx';
 import { plural, truckloadNumber } from '../truckloadStatus.js';
 import {
   addPhotos, answerDay, applyAnswers, confirmSession, enteredWhere, finished, matchQuestions, newSession, pagesToDiscard,
-  readWaiting, rebuild, removePage, resumeSession, reviewState,
+  paperKeptUntil, readWaiting, rebuild, removePage, resumeSession, reviewState,
 } from './photoSession.js';
 import { chooseValue } from './reviewMarks.js';
 import {
@@ -29,6 +29,9 @@ import {
 import { isSmallPhoto, pickPhotos, photoSrc, readerAvailable, removePhoto, screenTurn, takePhoto } from './textReader.js';
 import { SivReviewCard } from './ReviewPaperCard.jsx';
 import PhotoViewer from './PhotoViewer.jsx';
+import { RemovedPhotos } from './PaperPhotos.jsx';
+import { expireOldPhotos, holdOpenSession } from '../../../offline/photoExpiry.js';
+import { manilaDay } from '../../../utils/sivArchive.js';
 
 // Papers by photo: take or choose photos of every page, in any order — one truck's, or a
 // whole dump of them; each is read on the device; then ONE review screen lists each SIV
@@ -114,14 +117,19 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
 
   useEffect(() => {
     let alive = true;
+    let release = () => {};
     (async () => {
+      // A photo past its fourteen days goes first, its waiting paper with it (ADR 0023).
+      if (sessionId) await expireOldPhotos().catch(() => {});
       const held = sessionId ? await loadSession(sessionId) : null;
       const s = held ? resumeSession(held) : newSession(target);
       if (!alive) return;
       ref.current = s;
       setSessionState(s);
+      // From here the screen holds the set: Incoming's own pass leaves it alone.
+      release = holdOpenSession(s.id);
     })();
-    return () => { alive = false; };
+    return () => { alive = false; release(); };
   }, [sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Flush a pending save when the screen goes away.
@@ -390,10 +398,10 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   };
 
   const photosOf = (paper) => {
-    const items = paper.pageIds.map((id) => pages.find((p) => p.id === id)).filter(Boolean).map((p, i) => ({
+    const items = paper.pageIds.map((id) => pages.find((p) => p.id === id)).filter((p) => p && !p.removed_at).map((p, i) => ({
       photo: p.photo, label: `SIV ${paper.form.delivery_no || ''} · photo ${i + 1}`,
     }));
-    setViewer({ items, start: 0 });
+    if (items.length) setViewer({ items, start: 0 });
   };
 
   const smallPhotoOf = (paper) => paper.pageIds.some((id) => isSmallPhoto(pages.find((p) => p.id === id)?.photo));
@@ -410,6 +418,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       <SivReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
                      productById={productById} onAnswer={() => askMatches(false)} onChangeMatch={changeMatch}
                      onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)} smallPhoto={smallPhotoOf(v.paper)}
+                     keptUntil={v.paper.entered ? null : paperKeptUntil(session, v.paper)}
+                     photosRemoved={v.paper.pageIds.every((id) => pages.find((p) => p.id === id)?.removed_at)}
                      sizes={sizes} onSizes={setSizes} deposits={deposits} truckDay={dayOfPaper(v.paper)}
                      onChoose={(fieldId, value) => onPaper(v.paper.id)((p) => chooseValue(p, fieldId, value))}
                      onRetry={() => retrySecondReadings(v.paper.pageIds).catch(() => {})} />
@@ -475,12 +485,19 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                       return (
                         <li key={pg.id} className={`rounded-lg border-2 overflow-hidden bg-white ${pg.state === 'refused' || pg.state === 'failed' ? 'border-red-400' : 'border-slate-300'}`}
                             data-testid="photofill-page" data-state={pg.state} data-refusal={pg.refusal || ''}>
-                          <button type="button" onClick={() => setViewer({ items: [{ photo: pg.photo, label: `Photo ${i + 1}` }], start: 0 })}
-                                  className="block w-full h-32 bg-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600"
-                                  aria-label={`Open photo ${i + 1}`}>
-                            <img src={photoSrc(pg.photo, { thumb: true })} alt="" className="w-full h-full object-contain"
-                                 style={{ transform: `rotate(${screenTurn(pg.photo, { thumb: true })}deg)` }} />
-                          </button>
+                          {pg.removed_at ? (
+                            // Kept with its entered paper, and past its fourteen days: the file is gone.
+                            <div className="w-full h-32 bg-slate-100 p-2 flex items-center" data-testid="photofill-page-removed">
+                              <RemovedPhotos days={[manilaDay(pg.removed_at)]} />
+                            </div>
+                          ) : (
+                            <button type="button" onClick={() => setViewer({ items: [{ photo: pg.photo, label: `Photo ${i + 1}` }], start: 0 })}
+                                    className="block w-full h-32 bg-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600"
+                                    aria-label={`Open photo ${i + 1}`}>
+                              <img src={photoSrc(pg.photo, { thumb: true })} alt="" className="w-full h-full object-contain"
+                                   style={{ transform: `rotate(${screenTurn(pg.photo, { thumb: true })}deg)` }} />
+                            </button>
+                          )}
                           <div className="p-2 flex items-start justify-between gap-1">
                             <p className={`text-base min-w-0 break-words ${cap.tone}`} data-testid="photofill-page-caption">
                               {pg.state === 'reading' && <Spinner size="sm" />} {cap.text}
