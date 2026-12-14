@@ -10,8 +10,8 @@
 // product rows and the printed total. The Sub-Totals are read only to check the rows.
 
 import {
-  byY, fixDigits, fuzzy, lineTokens, median, orient, parseCount, readLines,
-  readPageCounter, readTextOf, wordTokens,
+  byY, fixDigits, fuzzy, hasPhrase, labelledValues, labelLetters, levenshtein, lineTokens, median, orient,
+  parseCount, phraseDistance, readLines, readPageCounter, readTextOf, wordTokens,
 } from './readText.js';
 import { parsePkDate } from '../../../utils/partnerKonnect.js';
 
@@ -30,6 +30,24 @@ export function manifestDate(printed) {
   if (/^\d{2}\.\d{2}\.\d{4}$/.test(t)) return t;
   const iso = /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(t) ? parsePkDate(t) : null;
   return iso ? iso.split('-').reverse().join('.') : null;
+}
+
+// The manifest's labels that a number or a date follows. Each is read with the reader's
+// slips allowed, and only when it is closer to its own label than to every other one
+// here (readText.js whichLabel): "Lic. Number" is never the Shipment Number, "Delivery
+// Plant" never the Delivery Date.
+export const MANIFEST_LABELS = {
+  shipment_no: 'Shipment Number',
+  lic_no: 'Lic. Number',
+  delivery_date: 'Delivery Date',
+  delivery_plant: 'Delivery Plant',
+};
+
+/** Is this line the Delivery Date's label, read with up to two slips? */
+function isDeliveryDateLine(text) {
+  if (/Delivery\s*Date/i.test(text)) return true;
+  const date = phraseDistance(text, MANIFEST_LABELS.delivery_date);
+  return date <= 2 && date < phraseDistance(text, MANIFEST_LABELS.delivery_plant);
 }
 
 /**
@@ -57,16 +75,21 @@ export function placeManifestPage(doc) {
     found: { products: false },
   };
 
-  const m = /(?<!Lic\. )Number\s*[:;]?\s*([\dOolI]{7,10})\b/.exec(text);
+  // "Shipment Number" itself, read with a slip allowed; else any "Number" (not "Lic.
+  // Number") followed by such a number, as before.
+  const shipment = labelledValues(text, {
+    known: MANIFEST_LABELS, want: ['shipment_no'], value: '([\\dOolI]{7,10})(?![\\dOolI])',
+  }).shipment_no;
+  const m = shipment?.match || /(?<!Lic\. )Number\s*[:;]?\s*([\dOolI]{7,10})\b/.exec(text);
   if (m) out.shipment_no = fixDigits(m[1]);
   if (!out.shipment_no) {
-    for (const lb of L.filter((t) => /Shipm/i.test(t.text))) {
+    for (const lb of L.filter((t) => /Shipm/i.test(t.text) || hasPhrase(t.text, 'Shipment', 1))) {
       const c = toks.filter((t) => Math.abs(t.y - lb.y) < 0.75 * hmed && t.x > lb.x && /^\d{7,10}$/.test(fixDigits(t.text)));
       if (c.length) { out.shipment_no = fixDigits(c.reduce((a, b) => (b.x < a.x ? b : a)).text); break; }
     }
   }
 
-  const label = L.find((t) => /Delivery\s*Date/i.test(t.text));
+  const label = L.find((t) => isDeliveryDateLine(t.text));
   if (label) {
     const d = /(\d ?\d\s?\.\s?\d ?\d\s?\.\s?\d(?: ?\d){3})(?!\d)/.exec(label.text)
       || /(\d(?: ?\d)?\s?\/\s?\d(?: ?\d)?\s?\/\s?\d(?: ?\d){3})(?!\d)/.exec(label.text);
@@ -79,8 +102,9 @@ export function placeManifestPage(doc) {
 
   const first = (pred) => [...L].sort(byY).find((t) => pred(t.text)) || null;
   const prodHdr = first((s) => fuzzy(s, 'product', 1));
-  const totDel = first((s) => /Delivered/i.test(s));
-  const emptHdr = first((s) => /^\s*EMPT\w*\s*$/i.test(s));
+  const totDel = first((s) => /Delivered/i.test(s) || hasPhrase(s, 'For Delivered', 2));
+  const emptHdr = first((s) => /^\s*EMPT\w*\s*$/i.test(s)
+    || (s.trim().split(/\s+/).length === 1 && levenshtein(labelLetters(s), labelLetters('EMPTIES')) <= 2));
   const qhdr = toks.filter((t) => fuzzy(t.text, 'quantity', 2));
 
   const qcolNear = (y) => {
@@ -158,10 +182,17 @@ export function manifestSubtotalCheck(seq) {
 
 // ── Which paper is this? ─────────────────────────────────────────────────────
 
-const SIV_MARKS = [/Delivery\s*N[o0]/i, /Ord\.?\s*N[o0]/i, /Payment\s*te/i, /TRANS\w*\s*SUM/i, /Delivery\s*Rece/i,
-  /Cash\s*Disc/i, /Containers/i, /EMPTIES\s*DEL/i, /Sub\s*Total/i];
-const MANIFEST_MARKS = [/Load\s*[MH]anif/i, /Shipment/i, /Forwarding/i, /Delivered\s*Prod/i, /Total\s*F\w*\s*Empties/i,
-  /Delivery\s*Plant/i, /Vehicle/i, /Sub-Total/i, /ETRD/i];
+// Each phrase as the strict pattern it always was, and — for one of ten letters or more,
+// long enough to carry a slip safely — as printed, read with one slip ("Delivery Wo" is
+// still Delivery No). "Sub Total" stays strict: the manifest's "Sub-Total" has the same
+// letters.
+const SIV_MARKS = [[/Delivery\s*N[o0]/i, 'Delivery No'], [/Ord\.?\s*N[o0]/i], [/Payment\s*te/i, 'Payment terms'],
+  [/TRANS\w*\s*SUM/i, 'Transaction Summary'], [/Delivery\s*Rece/i, 'Delivery Receipt'], [/Cash\s*Disc/i, 'Cash Discount'],
+  [/Containers/i, 'Containers'], [/EMPTIES\s*DEL/i, 'Empties Del'], [/Sub\s*Total/i]];
+const MANIFEST_MARKS = [[/Load\s*[MH]anif/i, 'Load Manifest'], [/Shipment/i], [/Forwarding/i, 'Forwarding'],
+  [/Delivered\s*Prod/i, 'Delivered Products'], [/Total\s*F\w*\s*Empties/i, 'Total For Empties'],
+  [/Delivery\s*Plant/i, 'Delivery Plant'], [/Vehicle/i], [/Sub-Total/i], [/ETRD/i]];
+const carries = (text) => ([re, printed]) => re.test(text) || Boolean(printed && hasPhrase(text, printed, 1));
 
 /**
  * 'siv', 'manifest' or 'unknown' — from how many SIV-only and manifest-only phrases the
@@ -169,8 +200,8 @@ const MANIFEST_MARKS = [/Load\s*[MH]anif/i, /Shipment/i, /Forwarding/i, /Deliver
  */
 export function pageKind(doc) {
   const text = readTextOf(doc?.lines || []);
-  const s = SIV_MARKS.filter((p) => p.test(text)).length;
-  const m = MANIFEST_MARKS.filter((p) => p.test(text)).length;
+  const s = SIV_MARKS.filter(carries(text)).length;
+  const m = MANIFEST_MARKS.filter(carries(text)).length;
   if (Math.max(s, m) < 2 || s === m) return { kind: 'unknown', siv: s, manifest: m };
   return { kind: s > m ? 'siv' : 'manifest', siv: s, manifest: m };
 }
