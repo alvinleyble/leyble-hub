@@ -17,7 +17,7 @@ import { paperNumberKey } from '../../../utils/sivTotals.js';
 import { centsText, figureText } from './readText.js';
 import { sivDateToIso } from './sivRead.js';
 import { fullRowsFromLines, sivToFormState, withFullRows, DEFAULT_SUPPLIER } from '../sivForm.js';
-import { mergeJoined, secondFor } from './secondRead.js';
+import { DELIVERY_NO_DIGITS, mergeJoined, secondFor } from './secondRead.js';
 
 const valuesRead = (placed) => {
   // How much a page read: a crude count of filled values, to keep the better copy of a
@@ -35,31 +35,68 @@ const valuesRead = (placed) => {
 
 const first = (vals) => vals.find((v) => v !== null && v !== undefined && v !== '') ?? null;
 
+const realDeliveryNo = (v) => DELIVERY_NO_DIGITS.test(String(v ?? '').replace(/\s/g, ''));
+const pageCounter = (c) => (c && Number.isInteger(c.n) ? { n: c.n, of: Number.isInteger(c.of) ? c.of : null } : null);
+
+/**
+ * What the second reader read at the top of each SIV page — its Delivery No and its
+ * "Page n of n" — by page id: the part of a second reading that joins pages into SIVs.
+ * Kept on the session (photoSession.js rebuild), so a rebuild with no second readings
+ * at hand joins the pages the same way.
+ *
+ * @param {Map<string, object>} records  page id → second-reading record (offline/secondReadings.js)
+ * @param {object} [before]  the heads held before, kept for a page whose record is gone
+ * @returns {object} page id → { delivery_no, page: {n, of}|null }
+ */
+export function secondHeads(records, before = {}) {
+  const out = { ...(before || {}) };
+  if (!records) return out;
+  for (const [id, r] of records) {
+    if (r?.state !== 'done' || r.page_kind === 'manifest' || !r.reading?.header) continue;
+    const h = r.reading.header;
+    out[id] = { delivery_no: h.delivery_no || null, page: pageCounter(h.page) };
+  }
+  return out;
+}
+
 /**
  * Groups read pages into papers.
  *
+ * An SIV page joins the SIV of its Delivery No. Which Delivery No that is uses both
+ * readers (`heads`, the second reader's): the tablet's, unless the second reader read a
+ * real one (9 digits) and the tablet's is missing, cannot be real, or differs from it —
+ * then the second reader's, when the page fits that SIV: its page number is not already
+ * there and its "of" agrees. A page with a different real number moves only to an SIV
+ * another page already names (the tablet may be right and the second reader wrong: then
+ * the page stays where it was, and its value is asked about on the card). A page that
+ * does not fit stays apart, and its group says why (`apart`). The page counter is the
+ * tablet's, else the second reader's. With no `heads` the pages join by the tablet's
+ * reading alone, as before.
+ *
  * @param {Array<{id, kind:'siv'|'manifest', placed}>} pages  read pages only, in the
  *        order they were photographed
+ * @param {object} [heads]  page id → { delivery_no, page } (secondHeads)
  * @returns {{ sivs: Array<Group>, manifests: Array<Group>, repeats: Array<{pageId, keptId, kind, number, n}> }}
- *   Group: { key, kind, number, pageIds, pages: [{id, n, of}], placed: [...] } — `placed`
- *   in page order.
+ *   Group: { key, kind, number, pageIds, pages: [{id, n, of}], placed: [...], apart? } —
+ *   `placed` in page order; `apart` { number, n, of, why: 'page-here'|'of-differs'|'no-page' }
+ *   when a page of it would have joined SIV `number` by the second reader and did not fit.
  */
-export function groupPages(pages) {
+export function groupPages(pages, heads = null) {
   const groups = new Map();
   const repeats = [];
-  for (const p of pages) {
-    const number = p.kind === 'siv' ? p.placed.header?.delivery_no : p.placed.shipment_no;
-    const numberKey = paperNumberKey(number);
-    const key = `${p.kind}:${numberKey || `page-${p.id}`}`;
+  const keyOf = (kind, numberKey, id) => `${kind}:${numberKey || `page-${id}`}`;
+  const groupFor = (key, kind, number) => {
     let g = groups.get(key);
     if (!g) {
-      g = { key, kind: p.kind, number: number || null, members: [] };
+      g = { key, kind, number: number || null, members: [] };
       groups.set(key, g);
     }
-    const counter = p.kind === 'siv' ? p.placed.header?.page : p.placed.page;
+    return g;
+  };
+  // The same page twice: the same page number, or — with no page number read on either —
+  // the same paper with nothing to tell the two apart.
+  const place = (g, p, counter, number) => {
     const n = counter?.n ?? null;
-    // The same page twice: the same page number, or — with no page number read on
-    // either — the same paper with nothing to tell the two apart.
     const twin = g.members.find((m) => m.n === n);
     if (twin) {
       const keepNew = valuesRead(p.placed) > valuesRead(twin.placed);
@@ -67,10 +104,47 @@ export function groupPages(pages) {
       const dropped = keepNew ? twin.id : p.id;
       g.members[g.members.indexOf(twin)] = kept;
       repeats.push({ pageId: dropped, keptId: kept.id, kind: p.kind, number: number || null, n });
-      continue;
+      return;
     }
     g.members.push({ id: p.id, n, of: counter?.of ?? null, placed: p.placed });
+  };
+  // Does a page fit an SIV it would join by the second reader?
+  const fits = (g, counter) => {
+    if (!counter?.n) return 'no-page';
+    if (g.members.some((m) => m.n === counter.n)) return 'page-here';
+    const ofs = g.members.map((m) => m.of).filter(Boolean);
+    if (counter.of && ofs.some((o) => o !== counter.of)) return 'of-differs';
+    return null;
+  };
+
+  // Pass 1: every page that joins by the tablet's reading (all of them, with no heads).
+  const moved = [];
+  for (const p of pages) {
+    const tablet = p.kind === 'siv' ? p.placed.header?.delivery_no : p.placed.shipment_no;
+    const head = p.kind === 'siv' && heads ? heads[p.id] : null;
+    const own = pageCounter(p.kind === 'siv' ? p.placed.header?.page : p.placed.page);
+    const counter = own || (head?.page ? { ...head.page } : null);
+    const second = head && realDeliveryNo(head.delivery_no) ? head.delivery_no : null;
+    if (second && paperNumberKey(second) !== paperNumberKey(tablet)) {
+      moved.push({ p, tablet, second, counter, sure: !realDeliveryNo(tablet) });
+      continue;
+    }
+    place(groupFor(keyOf(p.kind, paperNumberKey(tablet), p.id), p.kind, tablet), p, counter, tablet);
   }
+  // Pass 2: the tablet read no real Delivery No and the second reader did. Pass 3: both
+  // read a real one and they differ — the page moves only to an SIV another page names.
+  for (const sure of [true, false]) {
+    for (const m of moved.filter((x) => x.sure === sure)) {
+      const key = keyOf('siv', paperNumberKey(m.second), m.p.id);
+      const there = groups.get(key);
+      const why = there ? fits(there, m.counter) : null;
+      if (!why && (there || sure)) { place(groupFor(key, 'siv', m.second), m.p, m.counter, m.second); continue; }
+      const g = groupFor(keyOf('siv', paperNumberKey(m.tablet), m.p.id), 'siv', m.tablet);
+      place(g, m.p, m.counter, m.tablet);
+      if (why) g.apart = { number: m.second, n: m.counter?.n ?? null, of: m.counter?.of ?? null, why };
+    }
+  }
+
   const out = { sivs: [], manifests: [], repeats };
   for (const g of groups.values()) {
     const members = [...g.members].sort((a, b) => (a.n ?? 99) - (b.n ?? 99));
@@ -79,6 +153,7 @@ export function groupPages(pages) {
       pageIds: members.map((m) => m.id),
       pages: members.map((m) => ({ id: m.id, n: m.n, of: m.of })),
       placed: members.map((m) => m.placed),
+      ...(g.apart ? { apart: g.apart } : {}),
     };
     (g.kind === 'siv' ? out.sivs : out.manifests).push(group);
   }
@@ -106,6 +181,13 @@ export function joinSivPages(group) {
   const header = {};
   for (const k of ['delivery_no', 'order_no', 'load_no', 'date', 'terms_days']) {
     header[k] = first(pl.map((p) => p.header?.[k]));
+  }
+  // Pages joined by the second reader: the SIV is the one its number names, not a
+  // misread on the page that came first.
+  if (group.kind === 'siv' && realDeliveryNo(group.number)) {
+    const key = paperNumberKey(group.number);
+    header.delivery_no = first(pl.map((p) => (paperNumberKey(p.header?.delivery_no) === key ? p.header.delivery_no : null)))
+      || group.number;
   }
   const items = pl.flatMap((p) => p.items || []);
   const rows = pl.flatMap((p) => p.empties?.rows || []);
@@ -324,6 +406,9 @@ export function sivReviewPaper(group, { id, second = null, isKnownArticle = null
     accepted: {},
     target: 'this',
     entered: null,
+    // A page that would have joined another SIV by the second reader's reading and did
+    // not fit it (groupPages): the card says why it stands alone.
+    apart: group.apart || null,
   };
   if (expected.sub_total_cases && blank(paper.printed.sub_total_cases)) unread.push('sub_total_cases');
   if (expected.empties_totals) {
@@ -368,12 +453,14 @@ export function sivReviewPaper(group, { id, second = null, isKnownArticle = null
   paper.read = {
     header: Object.fromEntries(READ_HEADER.map((f) => [f, form[f]])),
     lines: form.lines.slice(0, readLines).map((l) => Object.fromEntries(READ_LINE.map((f) => [f, l[f]]))),
+    empties: (form.empties || []).map((e) => Object.fromEntries(READ_EMPTIES.map((f) => [f, e[f]]))),
   };
   return paper;
 }
 
 const READ_HEADER = ['delivery_no', 'order_no', 'load_no', 'invoice_date', 'payment_terms_days', 'printed_total', 'containers_amount'];
 const READ_LINE = ['article_no', 'description', 'cases', 'unit_price', 'discount_per_case'];
+const READ_EMPTIES = ['code', 'description', 'delivered', 'returned', 'deposit_per_case'];
 
 /**
  * The same pages, rebuilt because their second reading came in: every value the person
@@ -386,15 +473,23 @@ function carryEdits(before, fresh) {
     if (before.form[f] !== before.read.header[f]) { fresh.form[f] = before.form[f]; delete fresh.differ[f]; }
   }
   for (const f of ['received_at', 'notes']) fresh.form[f] = before.form[f];
-  const was = before.form.lines;
-  if (before.read.lines.length === fresh.read.lines.length && was.length >= before.read.lines.length) {
-    before.read.lines.forEach((r, i) => {
-      const line = fresh.form.lines[i];
-      for (const f of READ_LINE) {
-        if (was[i][f] !== r[f]) { line[f] = was[i][f]; delete fresh.differ[`line:${line._key}:${f}`]; }
+  // Items and empties rows: a value changed from what was read stays as typed, and a row
+  // the person added stays. (A paper saved before empties were remembered as read
+  // carries its items only.)
+  const rows = (scope, fields, readRows, wasRows, freshRows) => {
+    if (!readRows || readRows.length !== (scope === 'line' ? fresh.read.lines : fresh.read.empties).length
+      || wasRows.length < readRows.length) return freshRows;
+    readRows.forEach((r, i) => {
+      const row = freshRows[i];
+      if (!row) return;
+      for (const f of fields) {
+        if (wasRows[i][f] !== r[f]) { row[f] = wasRows[i][f]; delete fresh.differ[`${scope}:${row._key}:${f}`]; }
       }
     });
-  }
+    return [...freshRows, ...wasRows.slice(Math.max(readRows.length, freshRows.length))];
+  };
+  fresh.form.lines = rows('line', READ_LINE, before.read.lines, before.form.lines, fresh.form.lines);
+  fresh.form.empties = rows('empties', READ_EMPTIES, before.read.empties, before.form.empties || [], fresh.form.empties || []);
   fresh.accepted = { ...(before.accepted || {}) };
 }
 
@@ -419,13 +514,17 @@ function carryEdits(before, fresh) {
  *                             Left out, a paper already built is kept as it is and a new
  *                             one stands on the tablet's reading alone until they are given.
  */
-export function buildReviewPapers(pages, previous = [], seconds = null) {
-  const read = pages.filter((p) => p.state === 'read' && p.placed && (p.kind === 'siv' || p.kind === 'manifest'));
-  const { sivs, manifests, repeats } = groupPages(read);
+export function buildReviewPapers(pages, previous = [], seconds = null, { heads = null } = {}) {
+  // An entered SIV is never rebuilt, and its pages never move: they are not joined again.
   const prevSivs = previous.filter((p) => p.kind === 'siv');
-  const prevByGroup = new Map(prevSivs.map((p) => [p.groupKey, p]));
-  const prevByPages = new Map(prevSivs.map((p) => [p.pageIds.join('|'), p]));
-  const papers = [];
+  const entered = prevSivs.filter((p) => p.entered);
+  const enteredPages = new Set(entered.flatMap((p) => p.pageIds));
+  const read = pages.filter((p) => p.state === 'read' && p.placed && (p.kind === 'siv' || p.kind === 'manifest')
+    && !enteredPages.has(p.id));
+  const { sivs, manifests, repeats } = groupPages(read, heads);
+  const prevByGroup = new Map(prevSivs.filter((p) => !p.entered).map((p) => [p.groupKey, p]));
+  const prevByPages = new Map(prevSivs.filter((p) => !p.entered).map((p) => [p.pageIds.join('|'), p]));
+  const papers = entered.filter((p) => p.pageIds.some((id) => pages.some((pg) => pg.id === id)));
   const known = seconds?.known instanceof Map && seconds.known.size ? seconds.known : null;
   const isKnownArticle = known ? (v) => known.has(paperNumberKey(v)) : null;
   for (const g of sivs) {
@@ -433,10 +532,13 @@ export function buildReviewPapers(pages, previous = [], seconds = null) {
     // The known articles count once they are in: a paper built before is rebuilt with them.
     const sig = second ? `${second.state}:${g.pageIds.map((id) => seconds.records.get(id)?.at || '-').join(',')}${known ? ':k' : ''}` : 'off';
     const same = prevByPages.get(g.pageIds.join('|'));
-    if (same && (same.entered || !seconds || (same.secondSig || 'off') === sig)) { papers.push(same); continue; }
+    if (same && (!seconds || (same.secondSig || 'off') === sig) && sameApart(same.apart, g.apart)) { papers.push(same); continue; }
     const fresh = sivReviewPaper(g, { second, isKnownArticle });
     fresh.secondSig = sig;
-    const before = same || prevByGroup.get(g.key);
+    // A paper whose pages changed takes the person's work from the paper it was before:
+    // the one of the same Delivery No, or — pages joined anew by the second reader — the
+    // one that shares a page with it and holds the most items.
+    const before = same || bestOverlap(prevSivs, g.pageIds) || prevByGroup.get(g.key);
     if (before) { carryOver(before, fresh); fresh.target = before.target; fresh.accepted = {}; }
     if (same) carryEdits(same, fresh);
     papers.push(fresh);
@@ -446,6 +548,16 @@ export function buildReviewPapers(pages, previous = [], seconds = null) {
   }));
   return { papers, setAside, repeats };
 }
+
+const itemCount = (p) => (p.form?.lines || []).filter((l) => String(l.article_no || '').trim()).length;
+function bestOverlap(prevSivs, pageIds) {
+  const ids = new Set(pageIds);
+  const sharing = prevSivs.filter((p) => !p.entered && p.pageIds.some((id) => ids.has(id)));
+  if (!sharing.length) return null;
+  return sharing.reduce((a, b) => (itemCount(b) > itemCount(a) ? b : a));
+}
+
+const sameApart = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
 
 function carryOver(before, fresh) {
   const old = withFullRows(before.form);

@@ -349,7 +349,11 @@ test('an SIV already entered is said plainly and left out of Confirm', () => {
   const p = sivPaper(TRUCK.sivB);
   const marks = sivMarks(p, { findDuplicate: (k) => (k === '800000102' ? { delivery_no: '800000102' } : null) });
   const dup = marks.find((m) => m.type === 'duplicate');
-  assert.match(dup.text, /SIV 800000102 is already entered/);
+  assert.match(dup.text, /^Already entered \(SIV 800000102\)\. Left out, so it is not entered twice\./);
+  // When it was entered, and where, when the list knows.
+  const dated = sivMarks(p, { findDuplicate: () => ({ delivery_no: '800000102', _entered: 'Dec 12, 2026', _where: 'on the truck of Dec 11, 2026' }) })
+    .find((m) => m.type === 'duplicate');
+  assert.match(dated.text, /^Already entered on Dec 12, 2026 \(SIV 800000102, on the truck of Dec 11, 2026\)\./);
   assert.equal(dup.level, 'info');
 });
 
