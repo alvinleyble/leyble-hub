@@ -188,7 +188,7 @@ router.get('/truckloads', async (req, res, next) => {
            SELECT json_agg(json_build_object(
                     'id', d.id, 'delivery_no', d.delivery_no, 'delivery_no_key', d.delivery_no_key,
                     'load_no', d.load_no, 'load_no_key', d.load_no_key, 'order_no', d.order_no,
-                    'delivery_ref', d.delivery_ref, 'supplier_name', d.supplier_name,
+                    'delivery_ref', d.delivery_ref, 'supplier_name', d.supplier_name, 'created_at', d.created_at,
                     'printed_total', d.printed_total, 'total_rule', d.total_rule,
                     'cases_total', (SELECT COALESCE(SUM(i.cases), 0) FROM supplier_delivery_items i
                                      WHERE i.delivery_id = d.id))

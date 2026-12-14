@@ -19,7 +19,8 @@ import { applyEmptiesDeposits } from '../sivForm.js';
 import { TruckloadDayDialog, fmtDay } from '../TruckloadDialogs.jsx';
 import { plural, truckloadNumber } from '../truckloadStatus.js';
 import {
-  addPhotos, answerDay, applyAnswers, confirmSession, enteredWhere, finished, matchQuestions, newSession, pagesToDiscard,
+  addPhotos, answerDay, applyAnswers, canFinish, confirmSession, confirmWaitsOn, enteredWhere, finished, matchQuestions,
+  newSession, pagesToDiscard, setTally,
   paperKeptUntil, readWaiting, rebuild, removePage, resumeSession, reviewState,
 } from './photoSession.js';
 import { chooseValue } from './reviewMarks.js';
@@ -361,19 +362,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
         return;
       }
       // Nothing remains: the set is done.
-      const dropped = pagesToDiscard(out.session);
-      for (const pg of dropped) await removePhoto(pg.photo?.path);
-      ref.current = { ...out.session, _done: true };
-      await removeSession(out.session.id);
-      // A refused or repeated page's photo kept on the server goes; the rest are the
-      // SIVs' now, and this device no longer needs to know about any of them.
-      const droppedIds = dropped.map((pg) => pg.id);
-      await discardServerPhotos(droppedIds, out.session.pages.map((pg) => pg.id).filter((id) => !droppedIds.includes(id)))
-        .catch(() => {});
-      // A load manifest page whose reading is not asked for yet keeps its record, on its
-      // own, until it is: the line on its truckload rests on it.
-      await settleSecondReadings(out.session).catch(() => {});
-      runSecondReadings().catch(() => {});
+      await closeSet(out.session);
       await settleSync();
       // Every SIV of the set, whichever Confirm entered it.
       setResult({ ...out, ...enteredWhere(out.session), done, waiting: (await papersWaiting()) > 0 });
@@ -386,17 +375,55 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   };
   const onConfirmClick = () => { if (!askMatches(true)) doConfirm(); };
 
-  // Safe while a photo is still being read: the session is emptied and marked done
-  // first, so the reading loop finds its page gone and stops, and nothing saves it again.
-  const discardAll = async () => {
-    const { id, pages: all } = ref.current;
+  // Closing a set — after its last Confirm, by Finish, or by "Throw these photos away":
+  // the SIVs it entered stay, with the photos kept with them (and with a kept load
+  // manifest); every other photo goes, here and on the server (which keeps any photo
+  // linked to an SIV whatever it is asked). Safe while a photo is still being read: the
+  // session is marked done first, so the reading loop finds its page gone and stops, and
+  // nothing saves it again.
+  const closeSet = async (s) => {
     clearTimeout(saveTimer.current);
-    ref.current = { ...ref.current, pages: [], _done: true };
-    for (const pg of all) await removePhoto(pg.photo?.path);
-    await removeSession(id);
-    // The photos the server kept of these pages go too (none of them belongs to an SIV).
-    discardServerPhotos(all.map((pg) => pg.id)).catch(() => {});
+    const dropped = pagesToDiscard(s);
+    const droppedIds = dropped.map((pg) => pg.id);
+    ref.current = { ...s, pages: s.pages.filter((pg) => !droppedIds.includes(pg.id)), _done: true };
+    for (const pg of dropped) await removePhoto(pg.photo?.path);
+    await removeSession(s.id);
+    await discardServerPhotos(droppedIds, s.pages.map((pg) => pg.id).filter((id) => !droppedIds.includes(id)))
+      .catch(() => {});
+    // A load manifest page whose reading is not asked for yet keeps its record, on its
+    // own, until it is: the line on its truckload rests on it.
+    await settleSecondReadings(s).catch(() => {});
+    runSecondReadings().catch(() => {});
+  };
+
+  const discardAll = async () => {
+    await closeSet(ref.current);
     onClose();
+  };
+
+  // Nothing left to enter: Finish closes the set, saying what it entered and what was
+  // left out and why.
+  const doFinish = async () => {
+    const s = ref.current;
+    const st = reviewState(s, { truckloads, findDuplicate: dupFinder });
+    if (!canFinish(s, st)) return;
+    setBusy(true);
+    try {
+      const left = st.view.filter((v) => v.leftOut && !v.paper.entered).map((v) => ({
+        paper: v.paper, why: leftOutWhy(v),
+      }));
+      const thrown = pagesToDiscard(s).length;
+      await closeSet(s);
+      setResult({
+        ...enteredWhere(s), refused: [], done: true, finished: true, leftOut: left, thrown,
+        waiting: (await papersWaiting()) > 0,
+      });
+      await onChanged?.();
+    } catch (err) {
+      addToast(err?.message || 'That did not save.', 'error');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const photosOf = (paper) => {
@@ -415,7 +442,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   // A paper left out of Confirm shows only why it is left out; its other marks wait
   // until it is put back.
   const card = (shown) => {
-    const v = shown.leftOut ? { ...shown, marks: shown.marks.filter((m) => m.type === 'duplicate') } : shown;
+    const v = shown.leftOut ? { ...shown, marks: shown.marks.filter((m) => m.type === 'duplicate' || m.type === 'skipped' || m.type === 'apart') } : shown;
     return (
       <SivReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
                      productById={productById} onAnswer={() => askMatches(false)} onChangeMatch={changeMatch}
@@ -433,6 +460,9 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const enteredHere = view.filter((v) => !v.leftOut && v.paper.entered);
   const out = view.filter((v) => v.leftOut);
   const questionsLeft = matchQuestions(state).length;
+  const finishable = canFinish(session, state);
+  const waitsOn = state.toEnter.length ? confirmWaitsOn(state) : [];
+  const tally = setTally(session, state);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-100 flex flex-col" role="dialog" aria-modal="true" aria-labelledby="photofill-title"
@@ -590,8 +620,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                   <Button variant="ghost" onClick={() => setDiscarding(true)} className="text-red-700" data-testid="photofill-discard-open">Throw these photos away</Button>
                 ) : (
                   <div className="p-4 bg-red-50 rounded-lg border border-red-200">
-                    <p className="text-base font-semibold text-red-900 mb-1">Throw away every photo and what was read?</p>
-                    <p className="text-sm text-red-800 mb-3">Nothing has been entered from them. This can't be undone.</p>
+                    <DiscardWords tally={tally} />
                     <div className="flex flex-wrap gap-2">
                       <Button variant="secondary" onClick={() => setDiscarding(false)}>Keep them</Button>
                       <Button variant="danger" onClick={discardAll} data-testid="photofill-discard-yes">Yes, throw them away</Button>
@@ -605,11 +634,15 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
           {/* ── Confirm ── */}
           {hasPapers && (
             <div className="shrink-0 border-t border-slate-400 bg-white px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
               <p className="text-base text-slate-800 min-w-0" data-testid="photofill-summary">
                 {toRead.length > 0
                   ? 'Reading the photos…'
                   : state.toEnter.length === 0
-                    ? 'Nothing left to enter.'
+                    ? <span data-testid="photofill-summary-nothing">
+                        <b>Nothing left to enter.</b>
+                        {' '}{finishWords(tally)}
+                      </span>
                     : state.clean.length > 0
                       ? <span data-testid="photofill-summary-clean">
                           <b>{plural(state.clean.length, 'SIV')} clean</b>
@@ -619,17 +652,35 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                     : state.unresolved > 0
                       ? <span className="text-amber-900 font-semibold">
                           {plural(state.unresolved, 'thing')} to check before Confirm
-                          {state.waitingSecond.length > 0 ? ' · waiting for the second reading' : ''}
+                          {state.waitingSecond.length > 0
+                            ? (state.waitingSecond.every((v) => v.paper.second?.state === 'stopped')
+                              ? ` · ${state.waitingSecond.length === 1 ? 'a second reading' : 'second readings'} stopped`
+                              : ' · waiting for the second reading')
+                            : ''}
                         </span>
                     : state.waitingSecond.length > 0
                       ? <span className="font-semibold" data-testid="photofill-summary-waiting">
-                          Waiting for the second reading of {plural(state.waitingSecond.length, 'SIV')}.
+                          {state.waitingSecond.every((v) => v.paper.second?.state === 'stopped')
+                            ? `The second reading of ${plural(state.waitingSecond.length, 'SIV')} stopped.`
+                            : `Waiting for the second reading of ${plural(state.waitingSecond.length, 'SIV')}.`}
                         </span>
                       : <span className="font-semibold">Waiting for the date on the SIV.</span>}
               </p>
-              <Button size="lg" onClick={onConfirmClick} disabled={!state.canConfirm} loading={busy} data-testid="photofill-confirm">
-                Confirm
-              </Button>
+              {/* Confirm cannot enter anything yet: what it waits on, SIV by SIV. */}
+              {toRead.length === 0 && !state.canConfirm && waitsOn.length > 0 && (
+                <ul className="mt-1 space-y-0.5" data-testid="photofill-waits-on">
+                  {waitsOn.slice(0, 3).map((w) => <li key={w} className="text-base text-slate-800 break-words">{w}</li>)}
+                  {waitsOn.length > 3 && <li className="text-base text-slate-800">…and {plural(waitsOn.length - 3, 'more SIV')}.</li>}
+                </ul>
+              )}
+              </div>
+              {finishable ? (
+                <Button size="lg" onClick={doFinish} loading={busy} data-testid="photofill-finish">Finish</Button>
+              ) : (
+                <Button size="lg" onClick={onConfirmClick} disabled={!state.canConfirm} loading={busy} data-testid="photofill-confirm">
+                  Confirm
+                </Button>
+              )}
             </div>
           )}
         </>
@@ -699,8 +750,16 @@ function ResultView({ result, onClose, onBack }) {
       <div className="max-w-xl mx-auto bg-white rounded-xl border border-slate-300 p-5 space-y-4">
         <p className="text-xl font-bold text-slate-900 flex items-center gap-2">
           <NavIcon name={result.refused.length ? 'warning' : 'check'} className="w-6 h-6" />
-          {sivs ? `Entered: ${plural(sivs, 'SIV')}.` : 'Nothing was entered.'}
+          {result.finished
+            ? 'This set is finished.'
+            : (sivs ? `Entered: ${plural(sivs, 'SIV')}.` : 'Nothing was entered.')}
         </p>
+        {result.finished && (
+          <p className="text-base text-slate-800" data-testid="photofill-result-finished">
+            {sivs ? `It entered ${plural(sivs, 'SIV')}, which ${sivs === 1 ? 'stays' : 'stay'} entered.` : 'It entered no SIV.'}
+            {result.thrown ? ` ${plural(result.thrown, 'photo')} kept with no SIV ${result.thrown === 1 ? 'was' : 'were'} thrown away.` : ''}
+          </p>
+        )}
         {result.where?.length > 0 && (
           <ul className="space-y-2" data-testid="photofill-result-where">
             {result.where.map((w) => (
@@ -710,7 +769,17 @@ function ResultView({ result, onClose, onBack }) {
             ))}
           </ul>
         )}
-        {sivs > 0 && (
+        {result.leftOut?.length > 0 && (
+          <div data-testid="photofill-result-left-out">
+            <p className="text-base font-semibold text-slate-900">Left out — not entered</p>
+            <ul className="mt-1 space-y-1 list-disc pl-5">
+              {result.leftOut.map((l) => (
+                <li key={l.paper.id} className="text-base text-slate-800 break-words">{l.why}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {sivs > 0 && !result.finished && (
           <p className="text-base text-slate-800">
             {waiting ? 'Saved on this device. They will sync, and stock will go up on every device, when connected.' : 'Stock is up.'}
           </p>
@@ -729,5 +798,47 @@ function ResultView({ result, onClose, onBack }) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Why a paper was left out, in the words its card uses. */
+function leftOutWhy(v) {
+  const m = v.marks.find((x) => x.type === 'duplicate') || v.marks.find((x) => x.type === 'skipped');
+  const n = String(v.paper.form?.delivery_no || '').trim();
+  return `${n ? `SIV ${n}` : 'An SIV with no Delivery No'}: ${m?.done || 'left out. Not entered.'}`;
+}
+
+/** What Finish keeps and throws away, in one sentence for the bar. */
+function finishWords({ entered, leftOut, discard }) {
+  const parts = [];
+  if (entered.length) parts.push(`the ${plural(entered.length, 'SIV')} it entered ${entered.length === 1 ? 'stays' : 'stay'}`);
+  if (discard.length) parts.push(`${plural(discard.length, 'photo')} kept with no SIV ${discard.length === 1 ? 'is' : 'are'} thrown away`);
+  const what = parts.length ? `: ${parts.join(', and ')}.` : '.';
+  return `${leftOut.length ? `${plural(leftOut.length, 'SIV')} left out. ` : ''}Finish closes this set${what}`;
+}
+
+// The first few Delivery Nos, then how many more: a long set is not a wall of numbers.
+function numbersShort(papers, shown = 4) {
+  const nos = papers.map((p) => p.form.delivery_no || '—');
+  return nos.length <= shown + 1 ? nos.join(', ') : `${nos.slice(0, shown).join(', ')} and ${nos.length - shown} more`;
+}
+
+/** "Throw these photos away": what is true of this set — what it entered stays. */
+function DiscardWords({ tally }) {
+  const { entered, discard, waiting, leftOut } = tally;
+  const notEntered = waiting.length + leftOut.length;
+  return (
+    <>
+      <p className="text-base font-semibold text-red-900 mb-1" data-testid="photofill-discard-question">
+        {entered.length ? `Throw away the ${plural(discard.length, 'photo')} not kept with an entered SIV?` : 'Throw away every photo and what was read?'}
+      </p>
+      <p className="text-base text-red-900 mb-3" data-testid="photofill-discard-words">
+        {entered.length
+          ? `This set already entered ${plural(entered.length, 'SIV')} (${numbersShort(entered)}). ${entered.length === 1 ? 'It stays' : 'They stay'} entered, with ${entered.length === 1 ? 'its' : 'their'} photos. `
+          : 'Nothing has been entered from them. '}
+        {notEntered ? `${plural(notEntered, 'SIV')} not entered ${notEntered === 1 ? 'goes' : 'go'} with the photos. ` : ''}
+        This can't be undone.
+      </p>
+    </>
   );
 }
