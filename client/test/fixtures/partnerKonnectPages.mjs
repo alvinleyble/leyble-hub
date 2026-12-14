@@ -83,8 +83,11 @@ export function changePasswordPage() {
 // scrolling box, with the same eleven columns; the totals in a third table with
 // different columns; then "Page [box] of N", the << and >> buttons (disabled on a
 // one-page statement) and "Total Records: N", which counts every row of the rows table.
-// Each document row's checkbox is disabled; the Invoice Amount cell shows the figure in
-// a span beside a hidden (display: none) box holding it unformatted; Amount Paid,
+// Each document row's checkbox is disabled (locked) as it was on the page looked at, drawn
+// the way ASP.NET draws a disabled checkbox: <span disabled><input disabled></span>.
+// `unlocked` draws the given rows' checkboxes as ASP.NET draws an enabled one (no span,
+// no disabled) — a made-up row still available to tick. The Invoice Amount cell shows the
+// figure in a span beside a hidden (display: none) box holding it unformatted; Amount Paid,
 // Offsetting Amount and Open Amount are disabled boxes; Payment Amount is a span. A
 // delivery with a separate credit line is a group row first (an expand button, no
 // checkbox, the first member's Document No.) and then its member rows, hidden until
@@ -119,7 +122,7 @@ function boxCell(v, boxes, name, { lead = false } = {}) {
     : `<td align="center">${esc(v)}</td>`;
 }
 
-function statementRow(r, i, { boxes, checked }) {
+function statementRow(r, i, { boxes, checked, unlocked }) {
   const n = `ctl00$cph_body$rpt_dtl$ctl${String(i + 1).padStart(2, '0')}`;
   const id = n.replace(/\$/g, '_');
   const cls = r.kind === 'net' ? 'alternate_row' : r.expand ? 'expand_row' : (i % 2 ? 'alternate_row' : 'normal_row');
@@ -130,7 +133,9 @@ function statementRow(r, i, { boxes, checked }) {
                                     <input type="hidden" name="${n}$hf_GrpFlag" id="${id}_hf_GrpFlag" value="H">
                                 </td>`
     : `<td align="center">
-                                    <span disabled="disabled"><input id="${id}_cbx_check" type="checkbox" name="${n}$cbx_check"${checked ? ' checked="checked"' : ''} disabled="disabled" onclick="chk_onClick(this);"></span>
+                                    ${unlocked
+    ? `<input id="${id}_cbx_check" type="checkbox" name="${n}$cbx_check"${checked ? ' checked="checked"' : ''} onclick="chk_onClick(this);">`
+    : `<span disabled="disabled"><input id="${id}_cbx_check" type="checkbox" name="${n}$cbx_check"${checked ? ' checked="checked"' : ''} disabled="disabled" onclick="chk_onClick(this);"></span>`}
                                     <!--begin expand-->
                                     ${r.expand ? '<input type="hidden" name="' + n + '$hf_GrpFlag" id="' + id + '_hf_GrpFlag" value="D">' : ''}
                                     <input type="hidden" name="${n}$hf_txtType" id="${id}_hf_txtType" value="INV">
@@ -213,12 +218,16 @@ function pagerBlock({ pages, total, cols }) {
  * @param {number} [o.pages]    "Page 1 of N"; more than 1 makes >> pressable
  * @param {number} [o.total]    "Total Records: N" (default: every row drawn)
  * @param {boolean} [o.oneTable] the rows in the header's own table (not the real layout)
+ * @param {number[]} [o.checked]  rows whose checkbox is ticked
+ * @param {number[]} [o.unlocked] rows whose checkbox is not locked (still available to tick)
  */
 export function paymentPage({
-  asOf, rows, headers = DEFAULT_HEADERS, boxes = true, totals = null, checked = [], pages = 1,
+  asOf, rows, headers = DEFAULT_HEADERS, boxes = true, totals = null, checked = [], unlocked = [], pages = 1,
   total = rows.length, oneTable = false,
 }) {
-  const body = rows.map((r, i) => statementRow(r, i, { boxes, checked: checked.includes(i) })).join('');
+  const body = rows.map((r, i) => statementRow(r, i, {
+    boxes, checked: checked.includes(i), unlocked: unlocked.includes(i),
+  })).join('');
   const headerRow = `<tr class="tr_header">
                 <td>&nbsp;
                 </td>${headers.map((h, i) => `

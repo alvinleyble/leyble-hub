@@ -25,7 +25,7 @@ const summarySelect = (where) => `
 const DOC_COLUMNS = [
   ['document_no', 'text'], ['doc_date', 'date'], ['reference_no', 'text'], ['assignment_no', 'text'],
   ['delivery_no', 'text'], ['due_date', 'date'], ['invoice_amount', 'numeric'], ['amount_paid', 'numeric'],
-  ['offsetting_amount', 'numeric'], ['open_amount', 'numeric'],
+  ['offsetting_amount', 'numeric'], ['open_amount', 'numeric'], ['checkbox_locked', 'boolean'],
 ];
 const OFFSET_COLUMNS = [
   ['adjustment_no', 'text'], ['status_date', 'date'], ['date_adjusted', 'date'], ['status', 'text'],

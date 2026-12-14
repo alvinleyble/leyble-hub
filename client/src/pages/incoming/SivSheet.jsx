@@ -6,7 +6,7 @@ import { isArchived } from '../../utils/sivArchive.js';
 import { Pill } from './TruckloadPanel.jsx';
 import { MARKS, statusLabel, statusTone, truckloadNumber } from './truckloadStatus.js';
 import { NEEDS, arAmount, gapWords, outcomeDetails } from './partnerkonnect/checkWords.js';
-import { OutcomePill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
+import { OutcomePill, PaymentPill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
 
 // The sheet: Incoming Supplies' first screen, one line per SIV, arranged as the AR's
 // Payment page is — Doc. Date, Assignment No., Due Date, Invoice Amount — and written the
@@ -20,6 +20,14 @@ import { OutcomePill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
 // carries no row for them and they must stay reachable: a voided truckload (its voided
 // SIVs are inside it; its line shows only with "Show voided") and an entry from before
 // SIVs (no Delivery No.).
+//
+// Paying (the AR's locked checkboxes, `pk_check.payment`): each SIV the AR shows as still
+// to pay, with a payment on its way, or paid wears that label, and the list is grouped —
+// not paid yet (still to pay, and every line with no label), then payment on its way,
+// then paid, newest first. Page 1 holds the first two groups whole, never cut short; the
+// paid SIVs follow on pages of 20 (paginateSheet). Each group's Total covers the whole
+// group under the find box and the filters, never only the page shown. Before any reading
+// has given the locked state, there is one group and one Total, as before.
 
 const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -65,6 +73,9 @@ export function sheetLines(sivRows = [], truckloads = []) {
     || String(a.deliveryNo || '').localeCompare(String(b.deliveryNo || '')));
 }
 
+/** A line's payment state, or null: still to pay, on its way, paid (the AR's own). */
+export const paymentOf = (line) => (line.kind === 'siv' ? line.row.pk_check?.payment?.state || null : null);
+
 /**
  * True for the line of an archived SIV: sixty days after its truck came
  * (utils/sivArchive.js, from the day the server sends as `archive_day`). Only an SIV
@@ -85,12 +96,13 @@ export const isVoidedLine = (line) => line.kind === 'voided';
  * never an archived line, so it shows beside the live ones.
  */
 export function filterLines(lines, {
-  query = '', fromDate = '', toDate = '', archived = false, voided = false, now = new Date(),
+  query = '', fromDate = '', toDate = '', archived = false, voided = false, payment = '', now = new Date(),
 } = {}) {
   const key = paperNumberKey(String(query || '').replace(/\s+/g, ''));
   const out = lines.filter((l) => {
     if (isArchivedLine(l, now) !== Boolean(archived)) return false;
     if (!voided && isVoidedLine(l)) return false;
+    if (payment && paymentOf(l) !== payment) return false;
     if (key && !l.numbers.some((n) => {
       const k = paperNumberKey(n);
       return k && (k === key || k.includes(key));
@@ -114,7 +126,65 @@ export function sheetTotal(lines) {
   return { count: counted.length, ours, ar, gap: ar - ours };
 }
 
-const totalLabel = (t) => `Total, ${t.count === 1 ? 'the 1 SIV' : `the ${t.count} SIVs`} on the AR`;
+const theSivs = (n) => (n === 1 ? 'the 1 SIV' : `the ${n} SIVs`);
+const TOTAL_WORDS = {
+  all: (n) => `Total, ${theSivs(n)} on the AR`,
+  unpaid: (n) => `Total still to pay, ${theSivs(n)} on the AR`,
+  on_way: (n) => `Total with payment on its way, ${theSivs(n)} on the AR`,
+  paid: (n) => `Total paid, ${theSivs(n)} on the AR`,
+};
+
+export const PAID_PER_PAGE = 20;
+
+const byDayNewestFirst = (a, b) => String(b.day || '').localeCompare(String(a.day || ''))
+  || String(b.deliveryNo || '').localeCompare(String(a.deliveryNo || ''));
+
+/**
+ * The lines of one page, and the Totals it shows. Page 1: every line not paid yet (still
+ * to pay, or no label), then every line with a payment on its way, in the order given —
+ * all of them, never cut short. Pages 2 on: the paid lines, newest first, PAID_PER_PAGE to
+ * a page. Each Total covers its whole group, whichever page is shown. With no payment
+ * state on any line (no reading has given one), one group and today's one Total.
+ *
+ * @param {object[]} lines  filterLines(), in its order
+ * @param {number}   page   1-based; out of range is brought back in
+ * @returns {{ page: number, pageCount: number, lines: object[], totals: object[],
+ *             nothingUnpaid: boolean, grouped: boolean }}
+ *   totals: [{ key, label, total }] — total as sheetTotal gives it; a group with no SIV
+ *   on the AR has none
+ */
+export function paginateSheet(lines, page = 1) {
+  const grouped = lines.some((l) => paymentOf(l));
+  if (!grouped) {
+    const total = sheetTotal(lines);
+    return {
+      page: 1, pageCount: 1, lines, grouped, nothingUnpaid: false,
+      totals: total ? [{ key: 'all', label: TOTAL_WORDS.all(total.count), total }] : [],
+    };
+  }
+  const unpaid = lines.filter((l) => !paymentOf(l) || paymentOf(l) === 'to_pay');
+  const onWay = lines.filter((l) => paymentOf(l) === 'on_way');
+  const paid = lines.filter((l) => paymentOf(l) === 'paid').sort(byDayNewestFirst);
+  const pageCount = 1 + Math.ceil(paid.length / PAID_PER_PAGE);
+  const at = Math.min(Math.max(1, Math.floor(Number(page) || 1)), pageCount);
+  const totalOf = (key, group) => {
+    const total = sheetTotal(group);
+    return total ? [{ key, label: TOTAL_WORDS[key](total.count), total }] : [];
+  };
+  if (at === 1) {
+    return {
+      page: 1, pageCount, grouped, lines: [...unpaid, ...onWay],
+      nothingUnpaid: unpaid.length + onWay.length === 0,
+      totals: [...totalOf('unpaid', unpaid), ...totalOf('on_way', onWay)],
+    };
+  }
+  const from = (at - 2) * PAID_PER_PAGE;
+  return {
+    page: at, pageCount, grouped, nothingUnpaid: false,
+    lines: paid.slice(from, from + PAID_PER_PAGE),
+    totals: totalOf('paid', paid),
+  };
+}
 
 // ── Cells ────────────────────────────────────────────────────────────────────
 
@@ -157,6 +227,11 @@ function Label({ line }) {
   return null;
 }
 
+/** Still to pay, Payment on its way or Paid, as the AR shows it; nothing when not known. */
+const Paying = ({ line }) => (paymentOf(line)
+  ? <PaymentPill state={paymentOf(line)} data-testid="siv-list-payment" />
+  : null);
+
 function Details({ line }) {
   if (line.kind === 'entry') {
     return (
@@ -194,10 +269,6 @@ const GapWords = ({ total }) => (total.gap
 
 // ── The sheet ────────────────────────────────────────────────────────────────
 
-/**
- * @param {object[]} lines   sheetLines(), already filtered
- * @param {Function} onOpen  (line) open its truckload
- */
 // One label and its figure on a phone card. Each pair keeps its own row, so a long figure
 // on one row never squeezes the labels of the others.
 function CardRow({ label, children }) {
@@ -209,8 +280,17 @@ function CardRow({ label, children }) {
   );
 }
 
-export default function SivSheet({ lines, onOpen }) {
-  const total = sheetTotal(lines);
+/**
+ * @param {object[]} lines    the page's lines (paginateSheet), or sheetLines() filtered
+ * @param {object[]} [totals] [{ key, label, total }] (paginateSheet); without it, one
+ *                            Total over the lines given
+ * @param {Function} onOpen   (line) open its truckload
+ */
+export default function SivSheet({ lines, totals: totalsProp, onOpen }) {
+  const totals = totalsProp || (() => {
+    const t = sheetTotal(lines);
+    return t ? [{ key: 'all', label: TOTAL_WORDS.all(t.count), total: t }] : [];
+  })();
   const sivNo = (l) => (l.kind === 'siv' ? l.row.delivery_no : undefined);
   const dim = (l) => (l.kind === 'voided' ? 'text-slate-600' : 'text-slate-900');
 
@@ -228,7 +308,7 @@ export default function SivSheet({ lines, onOpen }) {
                   <p className="text-sm font-semibold text-slate-600">Assignment No.</p>
                   <Assignment line={l} big />
                 </div>
-                <div className="shrink-0"><Label line={l} /></div>
+                <div className="shrink-0 flex flex-col items-end gap-1.5"><Label line={l} /><Paying line={l} /></div>
               </div>
               <dl className={`mt-2 space-y-1 text-base ${dim(l)}`}>
                 <CardRow label="Doc. Date"><span className="tabular-nums" data-testid="siv-list-doc-date">{arDate(l.day)}</span></CardRow>
@@ -247,16 +327,16 @@ export default function SivSheet({ lines, onOpen }) {
             </button>
           </li>
         ))}
-        {total && (
-          <li className="px-4 py-3 bg-slate-50" data-testid="siv-list-total">
-            <p className="text-base font-bold text-slate-900">{totalLabel(total)}</p>
+        {totals.map(({ key, label, total }) => (
+          <li key={key} className="px-4 py-3 bg-slate-50" data-testid="siv-list-total" data-total={key}>
+            <p className="text-base font-bold text-slate-900" data-testid="siv-list-total-label">{label}</p>
             <dl className="mt-1 space-y-1 text-base text-slate-900">
               <CardRow label="By our papers"><span className="font-bold tabular-nums" data-testid="siv-list-total-ours">{arAmount(total.ours)}</span></CardRow>
               <CardRow label="On the AR"><span className="tabular-nums" data-testid="siv-list-total-ar">{arAmount(total.ar)}</span></CardRow>
             </dl>
             <GapWords total={total} />
           </li>
-        )}
+        ))}
       </ul>
 
       {/* Landscape tablet: the AR's columns, in the AR's order */}
@@ -285,7 +365,7 @@ export default function SivSheet({ lines, onOpen }) {
               <td className="px-4 py-3 text-right">{l.kind === 'siv' ? <OnAr r={l.row} /> : null}</td>
               <td className="px-4 py-3 min-w-[16rem]">
                 <div className="space-y-1">
-                  <Label line={l} />
+                  <div className="flex flex-wrap gap-1.5"><Label line={l} /><Paying line={l} /></div>
                   <Details line={l} />
                   <Tags line={l} />
                 </div>
@@ -293,17 +373,44 @@ export default function SivSheet({ lines, onOpen }) {
             </tr>
           ))}
         </tbody>
-        {total && (
+        {totals.length > 0 && (
           <tfoot>
-            <tr className="border-t-2 border-slate-400 bg-slate-50" data-testid="siv-list-total">
-              <td colSpan={3} className="px-4 py-3 font-bold text-slate-900">{totalLabel(total)}</td>
-              <td className="px-4 py-3 text-right font-bold tabular-nums whitespace-nowrap" data-testid="siv-list-total-ours">{arAmount(total.ours)}</td>
-              <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap" data-testid="siv-list-total-ar">{arAmount(total.ar)}</td>
-              <td className="px-4 py-3"><GapWords total={total} /></td>
-            </tr>
+            {totals.map(({ key, label, total }, i) => (
+              <tr key={key} className={`${i ? 'border-t border-slate-300' : 'border-t-2 border-slate-400'} bg-slate-50`}
+                  data-testid="siv-list-total" data-total={key}>
+                <td colSpan={3} className="px-4 py-3 font-bold text-slate-900" data-testid="siv-list-total-label">{label}</td>
+                <td className="px-4 py-3 text-right font-bold tabular-nums whitespace-nowrap" data-testid="siv-list-total-ours">{arAmount(total.ours)}</td>
+                <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap" data-testid="siv-list-total-ar">{arAmount(total.ar)}</td>
+                <td className="px-4 py-3"><GapWords total={total} /></td>
+              </tr>
+            ))}
           </tfoot>
         )}
       </table>
     </div>
+  );
+}
+
+const PAGER_BUTTON = `min-h-[48px] min-w-[48px] rounded-lg border border-slate-300 bg-white px-4 text-base font-semibold
+  text-blue-800 hover:bg-blue-50 disabled:text-slate-500 disabled:bg-slate-100 disabled:cursor-not-allowed
+  focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600`;
+
+/** Previous, "Page n of N", Next, under the list. Nothing with only one page. */
+export function SheetPager({ page, pageCount, onPage }) {
+  if (!(pageCount > 1)) return null;
+  return (
+    <nav className="mt-3 flex items-center justify-between gap-3" aria-label="Pages of the SIV list" data-testid="siv-list-pager">
+      <button type="button" className={PAGER_BUTTON} disabled={page <= 1} onClick={() => onPage(page - 1)}
+              data-testid="siv-list-prev">
+        Previous
+      </button>
+      <span className="text-base font-semibold text-slate-800 tabular-nums" aria-live="polite" data-testid="siv-list-page">
+        Page {page} of {pageCount}
+      </span>
+      <button type="button" className={PAGER_BUTTON} disabled={page >= pageCount} onClick={() => onPage(page + 1)}
+              data-testid="siv-list-next">
+        Next
+      </button>
+    </nav>
   );
 }

@@ -3,10 +3,13 @@ import NavIcon from '../../../components/layout/NavIcon';
 import {
   checkedWords, gapWords, otherCounts, outcomeTone, peso, readWhen,
 } from './checkWords.js';
+import { PaymentSummary } from './PartnerKonnectCheckList.jsx';
 
 // The bar at the bottom of the PartnerKonnect screen, in the reading line's place: how
 // many of the bills on the statement were checked and how they came out, the pesos of
-// the checked bills, the other counts that are not zero, and the time of the reading.
+// the checked bills, the other counts that are not zero, how many bills are still to pay
+// and how many have a payment on its way (with the statement date), and the time of the
+// reading.
 // Tapping it opens the full list.
 
 const PILL = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-sm font-semibold border whitespace-nowrap';
@@ -54,6 +57,7 @@ export default function PartnerKonnectCheckBar({ check, fromCache = false, cache
             </b>
           </span>
         )}
+        <PaymentSummary payments={check?.payments} asOf={check?.statement?.statement_as_of} compact />
         {others.length > 0 && (
           <span className="flex flex-wrap gap-1.5" data-testid="pk-check-others">
             {others.map((o) => <span key={o.kind} className={`${PILL} ${outcomeTone(o.kind)}`}>{o.label}</span>)}

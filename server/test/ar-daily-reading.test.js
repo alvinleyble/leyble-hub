@@ -276,6 +276,17 @@ describe('the server reads what the phone reads', () => {
     assert.equal(plain.tables.t.rows[0].cells[1].text, '31,780.5099999');
   });
 
+  it('reads each row\'s locked checkbox as the phone does: locked, not locked, none', () => {
+    const url = 'https://partnerkonnect.ccbp.com.ph/arssc_new/meps_ar_payment.aspx';
+    const html = device.paymentPage({ asOf: '12/01/26', rows: device.SAMPLE_ROWS, totals: device.SAMPLE_TOTALS, unlocked: [0, 8] });
+    const server = device.parseStatement(readPage(html, url, { statement: device.READER_SPECS.statement }));
+    const dom = new JSDOM(html, { url, runScripts: 'outside-only' });
+    const phone = device.parseStatement(JSON.parse(dom.window.eval(device.readerScript({ statement: device.READER_SPECS.statement }))));
+    assert.equal(server.ok, true, server.reason);
+    assert.deepEqual(server.rows.map((r) => r.locked), [false, true, null, true, true, true, true, true, false]);
+    assert.deepEqual(server.rows, phone.rows, 'value for value, the locked state included');
+  });
+
   it('a statement on more than one page is refused as the phone refuses it, and ">>" is never pressed', async () => {
     const url = site().statementUrl();
     const html = device.paymentPage({ asOf: '12/01/26', rows: device.SAMPLE_ROWS, totals: device.SAMPLE_TOTALS, pages: 2 });

@@ -5,7 +5,14 @@
 // mm/dd/yyyy on the statement; the Offsetting Summary's list also shows
 // "Oct 14 2026 3:47PM"), amounts as it shows them (12,345.67 · -1,234.56 · .00), lengths, and a
 // cap on rows. Only the fields named below are kept; anything else in a row (a Payment
-// Amount, a checkbox's state) is dropped, never stored.
+// Amount, whether its checkbox is ticked) is dropped, never stored.
+//
+// One thing about a row's checkbox IS kept (migration 067): whether it is LOCKED, greyed
+// out on the AR so the row can no longer be ticked for a payment — the AR locks a bill
+// that is paid, or one ticked for a payment still on its way. It is `locked` on a
+// document row: true or false as the page reader saw it, null when it was not told (an
+// older phone, a row with no checkbox). Never guessed, never a reason to refuse a reading.
+// Whether a box is ticked is never sent and never kept.
 //
 // The client's mirror is client/src/utils/partnerKonnect.js — keep the two in step.
 
@@ -113,6 +120,7 @@ function statementRow(raw, i) {
   if (!kind) throw refuse(`Row ${i + 1} has no kind`);
   const row = { kind };
   for (const f of STATEMENT_TEXT_FIELDS) row[f] = cleanText(raw[f], MAX_TEXT, `Row ${i + 1} ${f}`);
+  row.locked = kind === 'document' && typeof raw.locked === 'boolean' ? raw.locked : null;
   // A document row is a line PartnerKonnect bills: its figures must read. Other rows
   // (a delivery's net, the totals) are kept as shown, for looking at.
   if (kind === 'document') {
@@ -232,6 +240,7 @@ function documentsFrom(rows) {
       amount_paid: parsePkAmount(r.amount_paid),
       offsetting_amount: parsePkAmount(r.offsetting_amount),
       open_amount: parsePkAmount(r.open_amount),
+      checkbox_locked: r.locked === true || r.locked === false ? r.locked : null,
     });
   }
   return [...byNo.values()];
