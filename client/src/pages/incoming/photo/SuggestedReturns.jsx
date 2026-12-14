@@ -36,7 +36,7 @@ function CheckLine({ check }) {
     const more = check.gap > 0;
     text = `With these returns, the AR asks ${peso(check.ar)}: ${peso(Math.abs(check.gap))} ${more ? 'more' : 'less'} than this works out (${peso(check.would)}).`;
   } else if (check.state === 'ask') {
-    text = `The AR asks ${peso(check.ar)}. Choose each row below to check these returns against it.`;
+    text = `The AR asks ${peso(check.ar)}. Choose the item or size of each row above to check these returns against it.`;
   } else {
     text = `The AR asks ${peso(check.ar)}. What it should ask cannot be worked out yet, so these returns are not checked against it.`;
   }
