@@ -452,6 +452,8 @@ const IMPOSSIBLE_WHY = {
  *   impossible  one reader read a value the paper cannot print, so the other's was taken
  *   known       a Delivery No or Load No read one slip from a number the app already
  *               knows (the AR, a load manifest, a truckload), put right (knownNumbers.js)
+ *   agreed      the values the two readers read differently, all taken at once because
+ *               exactly one way of taking them makes every printed sum agree
  * A note goes once the person types another value there.
  */
 export function readerNotes(rawPaper) {
@@ -476,7 +478,26 @@ export function readerNotes(rawPaper) {
   if (containers.noEmptiesBlock && !notes.some((n) => n.fields[0] === 'containers_amount')) {
     notes.push({
       id: 'concluded:no-empties', type: 'no-empties', fields: ['containers_amount'],
-      text: `Containers: ${peso(0)}. Every page of this SIV is here and none has an EMPTIES block, so nothing was charged for containers.`,
+      text: containers.emptyBlock
+        ? `Containers: ${peso(0)}. Every page of this SIV is here and its EMPTIES block has no row and nothing in its total, so nothing was charged for containers.`
+        : `Containers: ${peso(0)}. Every page of this SIV is here and none has an EMPTIES block, so nothing was charged for containers.`,
+    });
+  }
+  // Values the two readers read differently, taken together because exactly one way of
+  // taking them makes every printed sum agree (secondRead.js): one note for them all,
+  // while the person has not typed another value over any of them.
+  // (Containers settled by an empty EMPTIES block has its own note above.)
+  const agreed = (paper.agreed || []).filter((a) => fieldExists(paper, a.fieldId)
+    && !(a.fieldId === 'containers_amount' && containers.noEmptiesBlock));
+  if (agreed.length && agreed.every((a) => stillHolds(paper, a.fieldId, a.value))) {
+    const words = (from) => agreed.filter((a) => a.from === from)
+      .map((a) => `${capital(fieldName(paper, a.fieldId))}: ${valueWords(a.fieldId, a.value)}`).join('; ');
+    const parts = [];
+    if (words('second')) parts.push(`Taken from the second reading: ${words('second')}.`);
+    if (words('tablet')) parts.push(`Taken from the tablet's reading: ${words('tablet')}.`);
+    notes.push({
+      id: 'agreed', type: 'agreed', fields: agreed.map((a) => a.fieldId),
+      text: `${parts.join(' ')} The two readings differed there, and every printed sum on the paper agrees with these.`,
     });
   }
   for (const x of paper.impossible || []) {

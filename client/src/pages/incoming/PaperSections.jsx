@@ -225,7 +225,8 @@ export function SummaryBlock({ form, totals, onField, printed = null, flagged = 
                    testId={`${prefix}-summary-discount`} />
         {totals.containersWorkedOut ? (
           <WorkedOut label="Containers" cents={totals.containers} paper={containers?.differs ? paperWords(containers) : null}
-                     note={totals.containersNoEmpties ? 'No EMPTIES block on any page' : null}
+                     note={totals.containersEmptyBlock ? 'EMPTIES block has no row'
+                       : totals.containersNoEmpties ? 'No EMPTIES block on any page' : null}
                      testId={`${prefix}-summary-containers`} />
         ) : (
           <Box label="Containers (₱)" inputMode="decimal" right value={form.containers_amount} onChange={onField('containers_amount')}

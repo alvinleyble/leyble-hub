@@ -135,6 +135,7 @@ function StatusPill({ view }) {
   if (paper.entered) { tone = 'bg-green-100 text-green-800 border-green-300'; text = paper.entered.synced ? 'Entered' : 'Saved · waiting to sync'; }
   else if (leftOut) { tone = 'bg-slate-100 text-slate-700 border-slate-400'; text = 'Left out'; }
   else if (paper.error) { tone = 'bg-red-50 text-red-800 border-red-300'; text = 'Not saved'; }
+  else if (paper.second?.state === 'stopped') { tone = 'bg-amber-100 text-amber-900 border-amber-400'; text = 'Second reading stopped'; }
   else if (SECOND_WAITS.has(paper.second?.state)) { tone = 'bg-slate-100 text-slate-800 border-slate-400'; text = 'Waiting'; }
   else if (blocking.length) { tone = 'bg-amber-100 text-amber-900 border-amber-400'; text = `${plural(blocking.length, 'thing')} to check`; }
   else if (view.dayWaiting) { tone = 'bg-amber-100 text-amber-900 border-amber-400'; text = 'Day to pick'; }
@@ -146,26 +147,51 @@ function StatusPill({ view }) {
 }
 
 // The second reading of a paper's pages is not in yet: the paper is not entered until it
-// is. With no connection it is sent by itself when the line is back; a reason it stopped
-// is said in a few words, and asked again only when the person taps Try again.
+// is. With no connection it is sent by itself when the line is back. One that STOPPED
+// says why in a few words and offers two ways on: ask again (Try again), or go on
+// without it, on the tablet's own reading (photoSession.js goOnWithoutSecond).
 export const SECOND_WAITING_TEXT = 'Waiting for the second reading.';
 export const SECOND_STOPPED_TEXT = {
-  limit: 'Waiting: this month\'s limit for the second reader is reached.',
-  key_refused: 'Waiting: the second reader refused the key.',
-  unusable: 'Waiting: the second reader\'s answer could not be used.',
-  too_large: 'Waiting: a photo is larger than 10 MB. Take it again.',
+  limit: 'The second reading stopped: this month\'s limit for the second reader is reached.',
+  key_refused: 'The second reading stopped: the second reader refused the key.',
+  unusable: 'The second reading stopped: the second reader could not read this photo.',
+  too_large: 'The second reading stopped: a photo is larger than 10 MB. Take it again.',
 };
+export const GO_ON_TEXT = 'Go on without the second reading';
+// Gone on without it: said in one line, with Try again still there.
+export const ONE_READING_TEXT = 'This SIV has one reading only: the second reader could not read it. Check it against the paper.';
+export const ONE_READING_RETRYING_TEXT = 'This SIV has one reading only. Asking the second reader again.';
+// A page of an SIV whose other pages were read twice.
+export const ONE_PAGE_READING_TEXT = 'A page of this SIV has one reading only: the second reader could not read it. Check that page against the paper.';
 
-function SecondWaiting({ second, onRetry }) {
+function SecondWaiting({ second, onRetry, onGoOn }) {
   const stopped = second.state === 'stopped';
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2" role="status" data-testid="review-second-waiting"
+    <div className="space-y-2" role="status" data-testid="review-second-waiting"
          data-state={second.state} data-why={second.why || ''}>
       <p className={`flex items-start gap-2 text-base font-semibold ${stopped ? 'text-amber-900' : 'text-slate-800'}`}>
         {stopped ? <NavIcon name="warning" className="w-5 h-5 mt-0.5 shrink-0 text-amber-700" /> : <Spinner size="sm" />}
         <span>{stopped ? (SECOND_STOPPED_TEXT[second.why] || SECOND_STOPPED_TEXT.unusable) : SECOND_WAITING_TEXT}</span>
       </p>
       {stopped && (
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="secondary" onClick={onRetry} data-testid="review-second-retry">Try again</Button>
+          <Button size="sm" variant="secondary" onClick={onGoOn} data-testid="review-second-go-on">{GO_ON_TEXT}</Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function OneReading({ second, onRetry }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2" role="status" data-testid="review-second-one"
+         data-why={second.why || ''}>
+      <p className="flex items-start gap-2 text-base font-semibold text-slate-800">
+        {second.retrying ? <Spinner size="sm" /> : <NavIcon name="warning" className="w-5 h-5 mt-0.5 shrink-0 text-amber-700" />}
+        <span>{second.retrying ? ONE_READING_RETRYING_TEXT : (second.state === 'both' ? ONE_PAGE_READING_TEXT : ONE_READING_TEXT)}</span>
+      </p>
+      {!second.retrying && (
         <Button size="sm" variant="secondary" onClick={onRetry} data-testid="review-second-retry">Try again</Button>
       )}
     </div>
@@ -217,6 +243,7 @@ const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
  *                                since last time" mark is dated against
  * @param {Function} [onChoose]   (fieldId, value) a value tapped on a "check it on the paper" mark
  * @param {Function} [onRetry]    ask the second reader again (it stopped, and said why)
+ * @param {Function} [onGoOn]     go on without a second reading that stopped
  * @param {string}   [keptUntil]  a paper not entered yet: the last day its photos are kept
  *                                ('YYYY-MM-DD', ADR 0023); it goes with them the day after
  * @param {boolean}  [photosRemoved] an entered paper whose photos are past their 14 days
@@ -226,7 +253,7 @@ const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 export function SivReviewCard({
   view, onPaper, onAccept, productById, onAnswer, onChangeMatch, onPhotos, actions,
   sizes = new Map(), onSizes = () => {}, deposits = new Map(), truckDay = null, smallPhoto = false,
-  onChoose = () => {}, onRetry = () => {}, keptUntil = null, photosRemoved = false, arCheck = null,
+  onChoose = () => {}, onRetry = () => {}, onGoOn = () => {}, keptUntil = null, photosRemoved = false, arCheck = null,
 }) {
   const { paper, marks } = view;
   const locked = Boolean(paper.entered);
@@ -318,7 +345,8 @@ export function SivReviewCard({
 
         {paper.error && <p role="alert" className="text-base text-red-700 font-medium">{paper.error}</p>}
         {smallPhoto && !locked && <SmallPhotoNote />}
-        {!locked && !view.leftOut && SECOND_WAITS.has(paper.second?.state) && <SecondWaiting second={paper.second} onRetry={onRetry} />}
+        {!locked && !view.leftOut && SECOND_WAITS.has(paper.second?.state) && <SecondWaiting second={paper.second} onRetry={onRetry} onGoOn={onGoOn} />}
+        {!locked && !view.leftOut && paper.second?.one && <OneReading second={paper.second} onRetry={onRetry} />}
         {!locked && <MarkList marks={marks} onAccept={onAccept} onChoose={onChoose} />}
         {!locked && <ReaderNotes notes={readerNotes(paper)} />}
         {/* Where it stands against the AR (arStanding.js): on the closed face, so a

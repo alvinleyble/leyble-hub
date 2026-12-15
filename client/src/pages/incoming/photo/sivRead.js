@@ -345,6 +345,10 @@ export function placeSivPage(doc) {
         if (m && readFigure(m[1]) !== null) out.empties.total_amount = readFigure(m[1]);
       }
     }
+    // The block printed with nothing in it: its TOTAL EMPTIES line is there, and no figure
+    // at all from its heading to that line (truckloadRead.js emptiesSay).
+    if (totEmpt && !out.empties.rows.length && out.empties.total_count === null && out.empties.total_amount === null
+      && !zone.some((t) => /\d/.test(t.text))) out.empties.shown_empty = true;
   }
 
   // ── TRANSACTION SUMMARY ─────────────────────────────────────────────────
@@ -363,12 +367,31 @@ export function placeSivPage(doc) {
       if (t.y > labels.containers.y + tol / 2 && isTotalLabel(t.text, s)) { labels.total = t; break; }
     }
   }
+  // A figure belongs to the label on its own line: of the worded lines in the summary's
+  // label column left of it, the one nearest it up or down, once the figure column's own
+  // small vertical offset is taken off (a photo is slightly keystoned; measured from the
+  // labels' nearest figures, as the item columns are). So a figure on the Total line
+  // (whole or cut off at the edge) is never taken for a blank Containers line just above
+  // it, nor any other label's figure for its neighbour's.
+  const labelList = Object.values(labels);
+  const labelLeft = Math.min(...labelList.map((l) => l.x - l.w / 2));
+  const worded = L.filter((l) => /[A-Za-z]{3,}/.test(l.text) && l.x + l.w / 2 >= labelLeft - 2 * hmed);
+  const figureNear = (lab) => toks.filter((t) => Math.abs(t.y - lab.y) < hmed && t.x > lab.x + lab.w / 2 && readFigure(t.text) !== null);
+  const off = median(labelList.map((lab) => {
+    const c = figureNear(lab);
+    return c.length ? c.map((t) => t.y - lab.y).reduce((m, d) => (Math.abs(d) < Math.abs(m) ? d : m)) : null;
+  }).filter((d) => d !== null)) ?? 0;
+  const ownLabel = (t) => {
+    const left = worded.filter((l) => t.x > l.x + l.w / 2 || l.line === t.line);
+    const y = t.y - off;
+    return left.length ? left.reduce((b, l) => (Math.abs(l.y - y) < Math.abs(b.y - y) ? l : b)) : null;
+  };
   for (const [name, lab] of Object.entries(labels)) {
     // A whole figure first; one cut off at the edge only when no whole one was read.
     for (const read of [parseMoney, readFigure]) {
-      const cands = toks.filter((t) => Math.abs(t.y - lab.y) < hmed && t.x > lab.x + lab.w / 2 && read(t.text) !== null);
+      const cands = figureNear(lab).filter((t) => read(t.text) !== null && ownLabel(t) === lab);
       if (cands.length) {
-        const best = cands.reduce((b, t) => (Math.abs(t.y - lab.y) < Math.abs(b.y - lab.y) ? t : b));
+        const best = cands.reduce((b, t) => (Math.abs(t.y - off - lab.y) < Math.abs(b.y - off - lab.y) ? t : b));
         out.summary[name] = read(best.text);
         break;
       }
