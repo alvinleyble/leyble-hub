@@ -77,6 +77,23 @@ function Row({ label, value, strong = false, testId }) {
   );
 }
 
+// What the check made of one of the AR's lines (lib/partnerKonnectCheck.js, "Words"), in
+// a few plain words after its number and date; '' for a line simply added in.
+function lineNote(l, lines) {
+  if (l.remainder) return ' · the rest of a bill after an offset, not added in';
+  if (l.stands_in && l.added_in === false) {
+    // A stand-in for the net of the lines that left: what was left of them, renumbered.
+    const amountOf = new Map((lines || []).map((x) => [x.document_no, x.amount]));
+    const plus = l.stands_in.filter((no) => !(amountOf.get(no) < 0));
+    const less = l.stands_in.filter((no) => amountOf.get(no) < 0);
+    const what = `${plus.join(' and ')}${less.length ? ` less ${less.join(' and ')}` : ''}`;
+    return ` · what was left of ${what}, under a new number: asks nothing new, not added in`;
+  }
+  if (l.stands_in) return ` · in place of ${l.stands_in.join(' and ')}, which left the AR still open: what the AR asks now`;
+  if (l.replaced_by) return ` · left the AR still open, replaced by ${l.replaced_by}, not added in`;
+  return '';
+}
+
 function Working({ bill, onOpenSiv }) {
   const w = bill.working || {};
   const reason = reasonWords(bill.reason, w);
@@ -101,11 +118,9 @@ function Working({ bill, onOpenSiv }) {
           <ul className="mt-1 space-y-1" data-testid="pk-check-lines">
             {bill.lines.map((l) => (
               <li key={l.document_no} className="flex flex-wrap items-baseline justify-between gap-x-3 text-base text-slate-800">
-                <span className="break-all">
+                <span className="break-words">
                   {l.document_no} · {fmtDay(l.doc_date)}
-                  {l.remainder ? ' · left after an offset, not added in' : ''}
-                  {l.stands_in ? ` · took the place of lines that left the AR${l.added_in === false ? ', not added in' : ''}` : ''}
-                  {l.replaced_by ? ` · left the AR still open, replaced by ${l.replaced_by}, not added in` : ''}
+                  {lineNote(l, bill.lines)}
                 </span>
                 <span className="tabular-nums whitespace-nowrap">{money(l.amount)}</span>
               </li>

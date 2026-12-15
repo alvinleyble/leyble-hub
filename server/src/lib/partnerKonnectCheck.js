@@ -19,23 +19,28 @@
 //                    for a line with a positive Invoice Amount that is not a remainder
 //                    line: the lines under the same Delivery No. that left the statement
 //                    in the reading that first showed it (last seen in the reading that
-//                    counts just before that one; remainder lines aside).
+//                    counts just before that one). Remainder lines are part of it only
+//                    for a stand-in for their net, below.
 // A stand-in line    a new document the AR put in place of lines that left the
 //                    statement, with no record to say so. `stands_in` names the lines
 //                    it took the place of. It is one of two kinds:
 //                    - for their net: what left as it came adds up to its amount, to the
-//                      centavo (a bill and its credit replaced by one document for what
-//                      was left to pay). It asks nothing those lines did not, so it is
-//                      never added in; they stand, as the original bill stands beside a
-//                      remainder line.
-//                    - for still-open lines: some of what left as it came was still open
-//                      when last seen (an Open Amount kept and not 0.00), whatever the
-//                      amounts (a gross bill replaced by one net of empties, no credit
-//                      ever shown). A paid line leaves the statement with 0.00 open, so
-//                      a line that left still open was taken back, not paid. The new
-//                      line is what the AR asks now: it is added in, and the open lines
-//                      it replaced are not (`replaced_by`), nor whatever a stand-in among
-//                      them stood for. Paid lines that left with them stand.
+//                      centavo — remainder lines included (what an offset left of a bill,
+//                      less a credit taken off it, under one new number), or else
+//                      without them (a bill and its credit replaced by one document for
+//                      what was left to pay). It asks nothing those lines did not, so it
+//                      is never added in; they stand, as the original bill stands beside
+//                      a remainder line, and a remainder line among them stays out.
+//                    - for still-open lines: some of what left as it came, remainder
+//                      lines aside, was still open when last seen (an Open Amount kept
+//                      and not 0.00), whatever the amounts (a gross bill replaced by one
+//                      net of empties, no credit ever shown). A paid line leaves the
+//                      statement with 0.00 open, so a line that left still open was
+//                      taken back, not paid. The new line is what the AR asks now: it is
+//                      added in, and the open lines it replaced are not (`replaced_by`),
+//                      nor whatever a stand-in among them stood for (a remainder line
+//                      among those stays a remainder line, out already). Paid lines that
+//                      left with them stand.
 //                    A second bill of any other amount after paid lines left, or one that
 //                    came after a reading still showing nothing had left, is added in.
 // A bill line        a line with a positive Invoice Amount that is added in.
@@ -239,18 +244,29 @@ const leftOpen = (l) => l.open_amount !== null && l.open_amount !== 0;
 // they carry `replaced_by` and are not. `counting` is the readings that count, oldest first.
 function markStandIns(lines, counting) {
   // The lines that left the statement in the reading that first showed `line`, or null
-  // when `line` cannot stand in for anything.
-  const leftAsItCame = (line) => {
+  // when `line` cannot stand in for anything. Remainder lines among them only with
+  // `withRemainders`.
+  const leftAsItCame = (line, { withRemainders = false } = {}) => {
     if (line.remainder || line.amount === null || !(line.amount > 0) || !line.first_seen_at) return null;
     const before = counting.filter((r) => r.at < line.first_seen_at).pop();
     if (!before) return null;
-    return lines.filter((l) => l !== line && !l.remainder && l.amount !== null
+    return lines.filter((l) => l !== line && (withRemainders || !l.remainder) && l.amount !== null
       && l.last_seen_reading_id === before.id).sort(byDocDate);
   };
+  // What left as `line` came, when it adds up to `line`'s amount: with what an offset left
+  // of a bill (what was left, less a credit, under a new number), else without it.
+  const netOfWhatLeft = (line) => {
+    for (const withRemainders of [true, false]) {
+      const left = leftAsItCame(line, { withRemainders });
+      if (left?.length && sum(left) === line.amount) return left;
+    }
+    return null;
+  };
   const byNo = new Map(lines.map((l) => [l.document_no, l]));
-  // Out of the total, for `by`: and so is whatever a net stand-in carried in its place.
+  // Out of the total, for `by`: and so is whatever a net stand-in carried in its place. A
+  // remainder line is out of it already, and stays a remainder line.
   const replace = (l, by) => {
-    if (l.replaced_by) return;
+    if (l.replaced_by || l.remainder) return;
     l.replaced_by = by.document_no;
     l.added_in = false;
     if (l.stands_in && l !== by) for (const no of l.stands_in) if (byNo.has(no)) replace(byNo.get(no), by);
@@ -259,8 +275,8 @@ function markStandIns(lines, counting) {
   // A stand-in for the net of what left: never added in.
   const stoodFor = new Set();
   for (const line of lines) {
-    const left = leftAsItCame(line);
-    if (left?.length && sum(left) === line.amount) {
+    const left = netOfWhatLeft(line);
+    if (left) {
       line.stands_in = left.map((l) => l.document_no);
       line.added_in = false;
       for (const no of line.stands_in) stoodFor.add(no);
