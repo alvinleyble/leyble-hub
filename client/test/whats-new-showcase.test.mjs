@@ -115,11 +115,15 @@ const seenMap = async () => (await nativeStore.getJson(WHATS_NEW_SEEN_KEY)) || {
 let auth = null;
 function AuthProbe() { auth = useAuth(); return null; }
 
-function mountShell(children = null) {
+function mountShell(children = null, showcase = SHOWCASE) {
   return render(React.createElement(AuthProvider, null,
     React.createElement(AuthProbe),
-    React.createElement(WhatsNewProvider, null, children)));
+    React.createElement(WhatsNewProvider, { showcase }, children)));
 }
+
+// The general rule (ADR 0025 decision 9), now that Incoming itself is never hidden: a
+// showcase for a feature behind "Show everything".
+const HIDDEN_SHOWCASE = { ...SHOWCASE, isVisible: ({ showEverything }) => Boolean(showEverything) };
 
 test('opens once for a signed-in account with the feature visible, and is seen the moment it opens', async () => {
   await setShowEverything(true);
@@ -157,15 +161,23 @@ test('a second account on the same device gets its own once, on switching', asyn
   view.unmount();
 });
 
-test('with "Show everything" off nothing opens; turning it on opens it once', async () => {
+test('Incoming by photo opens with "Show everything" off: Incoming is shown either way', async () => {
   const view = mountShell();
+  await settle();
+  assert.ok(popup(), 'opens on a device with the switch off');
+  assert.deepEqual(await seenMap(), { [ANA.id]: SHOWCASE.id });
+  view.unmount();
+});
+
+test('a showcase for a feature hidden behind "Show everything" waits for it, then opens once', async () => {
+  const view = mountShell(null, HIDDEN_SHOWCASE);
   await settle();
   assert.equal(popup(), null, 'the feature is hidden on this device');
   assert.deepEqual(await seenMap(), {}, 'and nothing is recorded');
 
   await act(async () => { await setShowEverything(true); });
   await settle();
-  assert.ok(popup(), 'the first time Incoming is visible, it opens');
+  assert.ok(popup(), 'the first time the feature is visible, it opens');
   view.click($('whats-new-close'));
 
   await act(async () => { await setShowEverything(false); });
@@ -348,7 +360,7 @@ test('About: one tap on the version row opens it again, and the row says so', as
 
 test('About: with the feature hidden on this device the row is as before and a tap does nothing', async () => {
   setMockAppInfo({ version: '1.2.1', build: '31', id: 'com.leyble.hub' });
-  const view = mountShell(React.createElement(AboutSection, { native: true }));
+  const view = mountShell(React.createElement(AboutSection, { native: true }), HIDDEN_SHOWCASE);
   await settle();
   assert.equal($('settings-about-whats-new'), null, 'not a button');
   assert.equal($('settings-about-whats-new-hint'), null, 'no hint');

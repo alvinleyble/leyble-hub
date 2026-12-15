@@ -57,18 +57,13 @@ export async function loginAs(driver, { email = LOGIN_EMAIL, password = LOGIN_PA
     { timeout: 60000, interval: 2000, timeoutMsg: `Dashboard heading still not displayed after signing in as ${email}` }
   );
   assert(true, `Dashboard heading visible after signing in as ${email} — login flow verified end to end`);
-  // An account signing in on a device that already has "Show everything" on meets the
-  // "What's new" popup once (ADR 0025); close it so the test starts on the Dashboard.
-  if (await incomingVisible(driver)) await closeWhatsNew(driver);
-}
-
-// Whether "Show everything" is on: its Incoming tab is in the top bar.
-async function incomingVisible(driver) {
-  return driver.execute(() => Boolean(document.querySelector('[data-testid="nav-link-incoming"]')));
+  // An account signing in on a device for the first time meets the "What's new" popup
+  // once (ADR 0025); close it so the test starts on the Dashboard.
+  await closeWhatsNew(driver);
 }
 
 // The "What's new" popup (ADR 0025) opens once per account per device, the first time
-// its feature (Incoming, behind "Show everything") is visible. It waits for the launch
+// its feature (Incoming, shown whichever way "Show everything" is set) is visible. It waits for the launch
 // version check, so it can land a few seconds after the screen does: wait that long for
 // it, and close it if it came. Nothing happens when it does not come.
 export async function closeWhatsNew(driver, { timeout = 8000 } = {}) {
@@ -102,15 +97,15 @@ export async function switchAccount(driver, email) {
 
   await clickTestId(driver, `account-switch-${email}`);
   assert(true, `switched this tablet to ${email} with no password`);
-  // Its own once, for an account new to this device while "Show everything" is on.
-  if (await incomingVisible(driver)) await closeWhatsNew(driver);
+  // Its own once, for an account new to this device.
+  await closeWhatsNew(driver);
 }
 
 // The top tabs are always on screen; everything else sits behind the hamburger menu at
 // the far right of the tab bar (client/src/components/layout/navigation.js). With
 // Settings' "Show everything" off — every fresh install — the tabs are Dashboard,
-// Outgoing, Inventory and Customers and the menu holds Settings only; a test that needs
-// Incoming, Tickets, Audit Log, the later order stages or stock counts calls
+// Outgoing, Incoming, Inventory and Customers and the menu holds Settings only; a test
+// that needs Tickets, Audit Log, the later order stages or stock counts calls
 // showEverything(driver) first.
 const MENU_PATHS = new Set(['tickets', 'audit', 'settings']);
 
@@ -123,8 +118,7 @@ export async function navigateTo(driver, navPath) {
 
 // Turns Settings' "Show everything" switch on (or, with `on: false`, back off) and waits
 // for the switch to say so. It is device state: `pm clear` puts it back to off, which is
-// how every run starts. Turning it on shows the "What's new" popup once for the account
-// (ADR 0025); it is closed here, so no test meets it. Leaves the app on the Settings screen.
+// how every run starts. Leaves the app on the Settings screen.
 export async function showEverything(driver, { on = true } = {}) {
   await navigateTo(driver, 'settings');
   const toggle = await waitForTestId(driver, 'settings-show-everything');
@@ -137,5 +131,4 @@ export async function showEverything(driver, { on = true } = {}) {
     { timeout: 10000, interval: 500, timeoutMsg: `Show everything did not turn ${on ? 'on' : 'off'}` }
   );
   assert(true, `Settings → Show everything is ${on ? 'on' : 'off'}`);
-  if (on && flipping) await closeWhatsNew(driver);
 }

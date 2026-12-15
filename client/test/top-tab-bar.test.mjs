@@ -77,8 +77,8 @@ async function renderAt(path, element) {
 
 // ── Tabs ──────────────────────────────────────────────────────────────────────
 
-test('the five tabs run Dashboard → Customers (Personnel is never shown), each named even when only its icon shows', async (t) => {
-  await showEverythingFor(t);
+test('the five tabs run Dashboard → Customers (Personnel is never shown), each named even when only its icon shows', async () => {
+  // "Show everything" off, as on a fresh device: Incoming is one of the five all the same.
   api.get = async () => [];
   const view = await renderAt('/dashboard', h(TopTabBar, { onOpenMenu: () => {} }));
   const tabs = view.all('nav[aria-label="Main navigation"] a');
@@ -225,8 +225,7 @@ test('the light sits in the title row, directly left of the hamburger', async ()
   view.unmount();
 });
 
-test('the five tabs share the full width in equal segments on every screen size', async (t) => {
-  await showEverythingFor(t);
+test('the five tabs share the full width in equal segments on every screen size', async () => {
   api.get = async () => [];
   const view = await renderAt('/dashboard', h(TopTabBar, { onOpenMenu: () => {} }));
   const tabs = view.all('nav[aria-label="Main navigation"] a');

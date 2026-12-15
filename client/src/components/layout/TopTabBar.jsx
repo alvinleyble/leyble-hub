@@ -20,7 +20,7 @@ export function topBarGreeting(user) {
 /**
  * The two rows across the top of every screen, on every screen size. The title row
  * carries a greeting for the signed-in account ("Hi, Josie!") on the left and the status light then the menu button on the
- * right; under it, the tabs (four, or five with Settings' "Show everything" on) share the full width in equal segments. Phones show
+ * right; under it, the five tabs share the full width in equal segments. Phones show
  * tab icons only (the name stays as visually hidden text, so each tab is still named
  * for a screen reader); tablets and computers add the name under or beside the icon.
  *

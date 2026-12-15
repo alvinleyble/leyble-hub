@@ -74,7 +74,10 @@ test('nothing asks the server for a profile list any more', async () => {
     return [];
   };
 
-  const view = render(React.createElement(AuthProvider, null, React.createElement(SettingsPage)));
+  // Settings sits inside the app's ToastProvider, like every screen (its AR daily
+  // reading row asks for it).
+  const view = render(React.createElement(AuthProvider, null,
+    React.createElement(ToastProvider, null, React.createElement(SettingsPage))));
   await act(async () => { await Promise.resolve(); });
 
   assert.equal(asked.includes('/auth/profiles'), false, 'GET /auth/profiles is deleted server-side');

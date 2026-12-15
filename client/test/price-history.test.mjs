@@ -458,19 +458,14 @@ test('a product with no SIV entered shows Our price alone and says when Coca-Col
   r.unmount();
 });
 
-test('with Show everything off, the product panel has no Price history and asks nothing of it', async () => {
+test('with Show everything off, the product panel still has its Price history, like the rest of Incoming', async () => {
   await setShowEverything(false);
-  const asked = [];
-  api.get = async (path) => {
-    asked.push(path);
-    if (path === '/products/1') return { ...PRODUCTS[0], audit_log: [] };
-    throw new Error(`unexpected GET ${path}`);
-  };
+  stubProduct({ items: [] });
   const r = panel();
   await settle();
-  assert.equal(r.container.querySelector('[data-testid="product-price-history"]'), null);
-  assert.ok(!/Price history/i.test(r.container.textContent));
-  assert.deepEqual(asked, ['/products/1']);
+  const section = r.container.querySelector('[data-testid="product-price-history"]');
+  assert.ok(section, 'shown with Show everything off');
+  assert.deepEqual([...section.querySelectorAll('[data-testid="price-chart-line"]')].map((l) => l.dataset.series), ['our']);
   r.unmount();
 });
 
