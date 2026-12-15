@@ -209,7 +209,13 @@ describe('the summary', () => {
       to_pay: { count: 1, total: 700000 },
       on_way: { count: 2, total: 1500000 },
       paid: 1,
-      payment_documents: [{ document_no: '1400000406', doc_date: '2026-12-09', amount: 1500000, state: 'on_way' }],
+      payment_documents: [{
+        document_no: '1400000406', doc_date: '2026-12-09', amount: 1500000, state: 'on_way',
+        bills: { known: false, why: 'not_read' }, // no reading's rows given
+      }],
+      untied: {
+        payments: ['1400000406'], total: 1500000, marked_now: { count: 2, total: 1500000 }, others_tied: false, difference: 0,
+      },
     });
     assert.equal(out.statement.statement_as_of, '2026-12-10', 'the statement date it is as of');
     assert.deepEqual(out.bills.not_entered.find((b) => b.delivery_no === '819000404').payment, { state: 'paid', amount: null });
@@ -255,5 +261,216 @@ describe('the check\'s outcomes do not move', () => {
       sivs: out.sivs.map(({ payment, lines, ...r }) => ({ ...r, lines: lines.map(({ locked: _l, ...l }) => l) })),
     });
     assert.deepEqual(strip(run({ sivs, documents: locked })), strip(run({ sivs, documents: base })));
+  });
+});
+
+describe('the bills a payment covers, from the readings either side of its first sighting', () => {
+  // Three readings; each test says which is the latest.
+  const R = [
+    { id: 1, read_at: '2026-12-03T06:00:00.000Z', outcome: 'read', document_count: 4, offsetting_outcome: 'all', statement_as_of: '2026-12-03' },
+    { id: 2, read_at: '2026-12-10T06:41:00.000Z', outcome: 'read', document_count: 4, offsetting_outcome: 'all', statement_as_of: '2026-12-10' },
+    { id: 3, read_at: '2026-12-11T06:41:00.000Z', outcome: 'read', document_count: 4, offsetting_outcome: 'all', statement_as_of: '2026-12-11' },
+  ];
+  const atR = (id) => R.find((r) => r.id === id).read_at;
+  /** A kept document, as partnerkonnect_documents holds it after the readings given. */
+  const kept = (o) => ({
+    ...doc({ ...o, seen: undefined, first: undefined }),
+    first_seen_at: atR(o.first ?? 1),
+    first_seen_reading_id: o.first ?? 1,
+    last_seen_reading_id: o.seen ?? 2,
+    last_seen_at: atR(o.seen ?? 2),
+  });
+  /** A row as a reading kept it (partnerkonnect_readings.rows): text as the AR shows it. */
+  const row = (o) => {
+    const asg = o.asg ?? `0${o.dn}`;
+    const out = {
+      kind: 'document', document_no: o.no, assignment_no: asg, reference_no: o.ref ?? asg, invoice_amount: o.amt,
+      amount_paid: '.00', offsetting_amount: '.00', open_amount: o.open ?? o.amt,
+    };
+    if (o.locked !== undefined) out.locked = o.locked;
+    return out;
+  };
+  const PAY = { no: '1400000601', asg: '7000999', ref: 'PAY0601' };
+  const go = (o) => comparePartnerKonnect({ today: '2026-12-11', offsetting: [], sivs: [], ...o });
+  const firstPayment = (out) => out.payments.payment_documents[0];
+
+  // Before: three bills to pay. Then two of them marked, and the payment for them.
+  const BEFORE = [
+    row({ no: '5900000601', dn: '819000601', amt: '10,000.00', locked: false }),
+    row({ no: '5900000602', dn: '819000602', amt: '5,000.00', locked: false }),
+    row({ no: '5900000603', dn: '819000603', amt: '7,000.00', locked: false }),
+  ];
+  const AFTER = [
+    row({ no: '5900000601', dn: '819000601', amt: '10,000.00', open: '.00', locked: true }),
+    row({ no: '5900000602', dn: '819000602', amt: '5,000.00', open: '.00', locked: true }),
+    row({ no: '5900000603', dn: '819000603', amt: '7,000.00', locked: false }),
+    row({ ...PAY, amt: '-15,000.00', locked: true }),
+  ];
+  const keptAfter = [
+    kept({ no: '5900000601', dn: '819000601', amt: '10000.00', open: '0.00', locked: true }),
+    kept({ no: '5900000602', dn: '819000602', amt: '5000.00', open: '0.00', locked: true }),
+    kept({ no: '5900000603', dn: '819000603', amt: '7000.00', locked: false }),
+    kept({ ...PAY, amt: '-15000.00', locked: true, first: 2 }),
+  ];
+  const twoReadings = { readings: R.slice(0, 2), documents: keptAfter, readingRows: [{ id: 1, rows: BEFORE }, { id: 2, rows: AFTER }] };
+
+  it('lists the bills that became marked as the payment showed up, with their total: no difference', () => {
+    const p = firstPayment(go(twoReadings));
+    assert.equal(p.amount, 1500000);
+    assert.deepEqual(p.bills, {
+      known: true,
+      from_read_at: R[0].read_at,
+      to_read_at: R[1].read_at,
+      lines: [
+        { document_no: '5900000601', delivery_no: '819000601', amount: 1000000, now: 'here', now_amount: 1000000, by: null },
+        { document_no: '5900000602', delivery_no: '819000602', amount: 500000, now: 'here', now_amount: 500000, by: null },
+      ],
+      total: 1500000,
+      difference: 0,
+      now_total: 1500000,
+      now_difference: 0,
+    });
+    assert.equal(go(twoReadings).payments.untied, null, 'every payment is tied to its bills');
+  });
+
+  it('the difference, when the bills marked do not add up to the payment', () => {
+    const rows = [{ id: 1, rows: BEFORE }, { id: 2, rows: AFTER.map((r) => (r.document_no === PAY.no ? { ...r, invoice_amount: '-15,500.00', open_amount: '-15,500.00' } : r)) }];
+    const documents = keptAfter.map((d) => (d.document_no === PAY.no ? { ...d, invoice_amount: '-15500.00', open_amount: '-15500.00' } : d));
+    const p = firstPayment(go({ ...twoReadings, documents, readingRows: rows }));
+    assert.equal(p.bills.total, 1500000);
+    assert.equal(p.bills.difference, 50000, 'the payment is ₱500.00 more than the bills marked for it');
+  });
+
+  // The real shape, in made-up numbers: after the payment, the AR takes one covered
+  // bill off and puts a smaller line under a new Document No. in its place.
+  const THIRD = () => [
+    row({ no: '5900000601', dn: '819000601', amt: '10,000.00', open: '.00', locked: true }),
+    row({ no: '5900000612', dn: '819000602', amt: '4,000.00', open: '.00', locked: true }),
+    row({ no: '5900000603', dn: '819000603', amt: '7,000.00', locked: false }),
+    row({ ...PAY, amt: '-15,000.00', locked: true }),
+  ];
+  const keptThird = (bOpen) => [
+    kept({ no: '5900000601', dn: '819000601', amt: '10000.00', open: '0.00', locked: true, seen: 3 }),
+    kept({ no: '5900000602', dn: '819000602', amt: '5000.00', open: bOpen, locked: true, seen: 2 }),
+    kept({ no: '5900000612', dn: '819000602', amt: '4000.00', open: '0.00', locked: true, first: 3, seen: 3 }),
+    kept({ no: '5900000603', dn: '819000603', amt: '7000.00', locked: false, seen: 3 }),
+    kept({ ...PAY, amt: '-15000.00', locked: true, first: 2, seen: 3 }),
+  ];
+
+  it('the real shape: the list stays, and the payment is larger than the bills marked now', () => {
+    const out = go({
+      readings: R, documents: keptThird('0.00'),
+      readingRows: [{ id: 1, rows: BEFORE }, { id: 2, rows: AFTER }, { id: 3, rows: THIRD() }],
+    });
+    const p = firstPayment(out);
+    assert.deepEqual(p.bills.lines.map((l) => [l.document_no, l.amount]), [['5900000601', 1000000], ['5900000602', 500000]],
+      'the same two bills, at what they showed when they were marked');
+    assert.equal(p.bills.total, 1500000);
+    assert.equal(p.bills.difference, 0, 'they came to the payment exactly');
+    const gone = p.bills.lines[1];
+    assert.equal(gone.now, 'left', 'the check does not say what took its place (it left with 0.00 open)');
+    assert.deepEqual(gone.same_delivery_now, [{ document_no: '5900000612', amount: 400000 }],
+      'what the AR shows now under the same Delivery No., as it is');
+    assert.equal(p.bills.now_total, null, 'no total of what they show now: one left with nothing said in its place');
+    assert.deepEqual(out.payments.on_way, { count: 2, total: 1400000 }, 'the bills marked now come to less than the payment');
+    assert.equal(p.amount - out.payments.on_way.total, 100000);
+  });
+
+  it('the real shape, where the check says what took the covered line\'s place: the difference is explained', () => {
+    const p = firstPayment(go({
+      readings: R, documents: keptThird('5000.00'),
+      readingRows: [{ id: 1, rows: BEFORE }, { id: 2, rows: AFTER }, { id: 3, rows: THIRD() }],
+    }));
+    const gone = p.bills.lines.find((l) => l.document_no === '5900000602');
+    assert.equal(gone.now, 'replaced');
+    assert.deepEqual(gone.by, { document_no: '5900000612', amount: 400000 });
+    assert.equal(gone.now_amount, 400000);
+    assert.equal(p.bills.difference, 0);
+    assert.equal(p.bills.now_total, 1400000);
+    assert.equal(p.bills.now_difference, 100000, 'the payment is ₱1,000.00 more than the same bills as the AR shows them now');
+  });
+
+  it('cannot tell: the checkboxes were not read in the reading before (an older build)', () => {
+    const old = BEFORE.map(({ locked: _l, ...r }) => r);
+    const out = go({ ...twoReadings, readingRows: [{ id: 1, rows: old }, { id: 2, rows: AFTER }] });
+    assert.deepEqual(firstPayment(out).bills, { known: false, why: 'not_read' });
+    assert.deepEqual(out.payments.untied, {
+      payments: [PAY.no], total: 1500000, marked_now: { count: 2, total: 1500000 }, others_tied: false, difference: 0,
+    }, 'the payment, the bills marked as being paid now, and the difference between them');
+  });
+
+  it('cannot tell: one line\'s checkbox read on one side only; a line with no checkbox read on either side is passed over', () => {
+    const half = AFTER.map((r) => (r.document_no === '5900000602' ? { ...r, locked: null } : r));
+    assert.equal(firstPayment(go({ ...twoReadings, readingRows: [{ id: 1, rows: BEFORE }, { id: 2, rows: half }] })).bills.why, 'not_read');
+    const penalty = { kind: 'document', document_no: '1900000609', assignment_no: 'LPP_26P12_GT', reference_no: '1369', invoice_amount: '120.00', amount_paid: '.00', offsetting_amount: '.00', open_amount: '120.00' };
+    const p = firstPayment(go({ ...twoReadings, readingRows: [{ id: 1, rows: [...BEFORE, penalty] }, { id: 2, rows: [...AFTER, penalty] }] }));
+    assert.equal(p.bills.known, true);
+  });
+
+  it('cannot tell: the payment was on the AR from the first reading', () => {
+    const out = go({ readings: R.slice(0, 1), documents: keptAfter.map((d) => ({ ...d, last_seen_reading_id: 1, first_seen_reading_id: 1, first_seen_at: R[0].read_at })), readingRows: [{ id: 1, rows: AFTER }] });
+    assert.deepEqual(firstPayment(out).bills, { known: false, why: 'first_reading' });
+  });
+
+  it('cannot tell: two payments first showed in the same reading', () => {
+    const PAY2 = { no: '1400000602', asg: '7000999', ref: 'PAY0602' };
+    const after = [...AFTER, row({ ...PAY2, amt: '-2,000.00', locked: true })];
+    const documents = [...keptAfter, kept({ ...PAY2, amt: '-2000.00', locked: true, first: 2 })];
+    const out = go({ readings: R.slice(0, 2), documents, readingRows: [{ id: 1, rows: BEFORE }, { id: 2, rows: after }] });
+    const [a, b] = out.payments.payment_documents;
+    assert.deepEqual(a.bills, { known: false, why: 'with_other_payment', with: [PAY2.no] });
+    assert.deepEqual(b.bills, { known: false, why: 'with_other_payment', with: [PAY.no] });
+    assert.deepEqual(out.payments.untied, {
+      payments: [PAY.no, PAY2.no], total: 1700000, marked_now: { count: 2, total: 1500000 }, others_tied: false, difference: 200000,
+    });
+  });
+
+  it('cannot tell: a line first showed on the AR already marked and not paid', () => {
+    const after = [...AFTER, row({ no: '5900000604', dn: '819000604', amt: '3,000.00', open: '.00', locked: true })];
+    const out = go({ ...twoReadings, readingRows: [{ id: 1, rows: BEFORE }, { id: 2, rows: after }] });
+    assert.deepEqual(firstPayment(out).bills, { known: false, why: 'came_marked' });
+    // Already paid as it first showed (offset in full): not a line waiting on a payment.
+    const paid = [...AFTER, { ...row({ no: '5900000605', dn: '819000605', amt: '3,000.00', open: '.00', locked: true }), offsetting_amount: '3,000.00' }];
+    assert.equal(firstPayment(go({ ...twoReadings, readingRows: [{ id: 1, rows: BEFORE }, { id: 2, rows: paid }] })).bills.known, true);
+  });
+
+  it('cannot tell: nothing became marked between the two readings', () => {
+    const marked = BEFORE.map((r) => ({ ...r, locked: true, open_amount: '.00' }));
+    const out = go({ ...twoReadings, readingRows: [{ id: 1, rows: marked }, { id: 2, rows: AFTER }] });
+    assert.deepEqual(firstPayment(out).bills, { known: false, why: 'none_marked' });
+  });
+
+  it('a bill marked in a later reading, with no new payment beside it, is tied to no payment', () => {
+    const third = AFTER.map((r) => (r.document_no === '5900000603' ? { ...r, locked: true, open_amount: '.00' } : r));
+    const documents = keptAfter.map((d) => ({
+      ...d, last_seen_reading_id: 3, last_seen_at: R[2].read_at,
+      ...(d.document_no === '5900000603' ? { checkbox_locked: true, open_amount: '0.00' } : {}),
+    }));
+    const out = go({ readings: R, documents, readingRows: [{ id: 1, rows: BEFORE }, { id: 2, rows: AFTER }, { id: 3, rows: third }] });
+    const p = firstPayment(out);
+    assert.deepEqual(p.bills.lines.map((l) => l.document_no), ['5900000601', '5900000602'], 'its own two only');
+    assert.deepEqual(out.payments.on_way, { count: 3, total: 2200000 }, 'and the bill is among those marked as being paid now');
+    assert.equal(out.payments.untied, null);
+  });
+
+  it('a payment the app cannot tie, beside one it can: the bills tied to the other are left out of the comparison', () => {
+    const PAY2 = { no: '1400000603', asg: '7000999', ref: 'PAY0603' };
+    const third = [
+      ...AFTER.map((r) => (r.document_no === '5900000603' ? { ...r, locked: true, open_amount: '.00' } : r)),
+      row({ ...PAY2, amt: '-7,000.00', locked: true }),
+    ];
+    // The third reading did not read checkboxes for the bill marked with the second payment.
+    const unread = third.map((r) => (r.document_no === '5900000603' ? { ...r, locked: undefined } : r));
+    const documents = [
+      ...keptAfter.map((d) => ({ ...d, last_seen_reading_id: 3, last_seen_at: R[2].read_at })),
+      kept({ ...PAY2, amt: '-7000.00', locked: true, first: 3, seen: 3 }),
+    ].map((d) => (d.document_no === '5900000603' ? { ...d, checkbox_locked: true, open_amount: '0.00' } : d));
+    const out = go({ readings: R, documents, readingRows: [{ id: 1, rows: BEFORE }, { id: 2, rows: AFTER }, { id: 3, rows: unread }] });
+    const [first, second] = out.payments.payment_documents;
+    assert.equal(first.bills.known, true);
+    assert.deepEqual(second.bills, { known: false, why: 'not_read' });
+    assert.deepEqual(out.payments.untied, {
+      payments: [PAY2.no], total: 700000, marked_now: { count: 1, total: 700000 }, others_tied: true, difference: 0,
+    });
   });
 });
