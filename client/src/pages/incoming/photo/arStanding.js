@@ -12,10 +12,10 @@
 //   matchesOnly the amounts are the same, but one of the readers is missing, an article
 //               on it has no product yet, or its Returns were worked out from the AR —
 //               a person looks at it
-//   absent      the AR holds no bill for its Delivery No: "Not on the AR yet", no fault
+//   absent      the AR holds no bill for its Delivery No: "Not in AR yet", no fault
 //   agrees      clean, read by both readers, every article with its product, and the
-//               AR asks, to the centavo, what it should ask with the paper's Returns as
-//               they stand
+//               AR asks what it should ask with the paper's Returns as they stand, less
+//               than 1.00 peso apart (SMALL_GAP, the check's own room for rounding)
 //
 // Returns worked out from the AR never make a paper agree: they were made to come out at
 // what the AR asks, so the check would agree with itself. The AR's bill is found the one
@@ -25,8 +25,9 @@
 
 import { arBillFor, suggestReturns, takeSuggestedReturns } from './returnsSuggest.js';
 import { filledLines, filledReturned, formAmount, withFullRows } from '../sivForm.js';
+import { gapDiffers } from '../partnerkonnect/checkWords.js';
 
-/** The order the cards go in: something to check, differs, not on the AR yet, agrees. */
+/** The order the cards go in: something to check, differs, not in AR yet, agrees. */
 export const STANDING_RANK = { check: 0, differs: 1, matchesOnly: 1, absent: 2, agrees: 3 };
 
 /** The AR is on this device at all. */
@@ -58,16 +59,17 @@ export function arStanding(v, { arCheck = null, truckDay = null } = {}) {
   if (!bill) return { kind: 'absent' };
   const would = formAmount(form, truckDay || form.received_at).amount;
   if (would === null || would === undefined) return { kind: 'differs', ar: bill.total, would: null, gap: null };
-  if (would !== bill.total) return { kind: 'differs', ar: bill.total, would, gap: bill.total - would };
+  const gap = bill.total - would;
+  if (gapDiffers(gap)) return { kind: 'differs', ar: bill.total, would, gap };
   const why = arReturnsOn(form) ? 'ar-returns'
     // A page of a two-reading SIV the person went on without (secondFor's `one`)
     // stands on one reading too.
     : (v.paper.second?.state !== 'both' || v.paper.second?.one) ? 'second'
       : productWaiting(form) ? 'product' : null;
-  return why ? { kind: 'matchesOnly', why, ar: bill.total, would, gap: 0 } : { kind: 'agrees', ar: bill.total, would, gap: 0 };
+  return why ? { kind: 'matchesOnly', why, ar: bill.total, would, gap } : { kind: 'agrees', ar: bill.total, would, gap };
 }
 
-/** The view sorted for the screen: something to check, differs, not on the AR yet, agrees. */
+/** The view sorted for the screen: something to check, differs, not in AR yet, agrees. */
 export function byStanding(views) {
   return views.map((v, i) => [v, i])
     .sort(([a, i], [b, j]) => ((STANDING_RANK[a.ar?.kind] ?? 0) - (STANDING_RANK[b.ar?.kind] ?? 0)) || i - j)

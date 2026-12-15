@@ -74,7 +74,8 @@ async function run() {
     await showEverything(driver);
     await navigateTo(driver, 'incoming');
     // Typed from the list: no truckload is started first.
-    await clickTestId(driver, 'siv-type');
+    await clickTestId(driver, 'new-siv');
+    await clickTestId(driver, 'new-siv-type');
     await waitForTestId(driver, 'siv-form');
 
     // The printed part. 40 cases at 300.00 less 10.00; Containers 6,000.00 with no

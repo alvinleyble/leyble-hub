@@ -1,15 +1,15 @@
 import React from 'react';
 import NavIcon from '../../../components/layout/NavIcon';
 import {
-  checkedWords, gapWords, otherCounts, outcomeTone, peso, readWhen,
+  checkedWords, gapDiffers, gapWords, otherCounts, outcomeTone, peso, readWhen,
 } from './checkWords.js';
 import { PaymentSummary } from './PartnerKonnectCheckList.jsx';
 
 // The bar at the bottom of the PartnerKonnect screen, in the reading line's place: how
 // many of the bills on the statement were checked and how they came out, the pesos of
-// the checked bills, the other counts that are not zero, how many bills are still to pay
-// and how many have a payment on its way (with the statement date), and the time of the
-// reading.
+// the checked bills, the other counts that are not zero ("2 not in Hub", "2 not in AR"),
+// how many bills are still to pay and how many previously ticked (with the statement
+// date), and the time of the reading.
 // Tapping it opens the full list.
 
 const PILL = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-sm font-semibold border whitespace-nowrap';
@@ -52,7 +52,7 @@ export default function PartnerKonnectCheckBar({ check, fromCache = false, cache
           <span className="flex flex-wrap gap-x-3 text-base text-slate-800" data-testid="pk-check-pesos">
             <span className="whitespace-nowrap">The AR asks <b className="tabular-nums">{peso(pesos.pk_asks)}</b></span>
             <span className="whitespace-nowrap">The AR should ask <b className="tabular-nums">{peso(pesos.should_ask)}</b></span>
-            <b className={`whitespace-nowrap ${pesos.gap ? 'text-amber-900' : 'text-green-800'}`} data-testid="pk-check-gap">
+            <b className={`whitespace-nowrap ${gapDiffers(pesos.gap) ? 'text-amber-900' : 'text-green-800'}`} data-testid="pk-check-gap">
               {gapWords(pesos.gap)}
             </b>
           </span>

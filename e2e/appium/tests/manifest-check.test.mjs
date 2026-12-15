@@ -79,8 +79,9 @@ async function waitReadingDone(driver, count, label) {
     { timeout: 120000, interval: 1500, timeoutMsg: `${label}: the second reading did not come in` });
   return pageStates(driver);
 }
-async function pickAll(driver, count) {
-  await clickTestId(driver, 'photofill-pick');
+// `open: false` when the chooser is already open: "+ New SIV" → Gallery opens it itself.
+async function pickAll(driver, count, { open = true } = {}) {
+  if (open) await clickTestId(driver, 'photofill-pick');
   await driver.switchContext('NATIVE_APP');
   await driver.waitUntil(async () => (await driver.$$('//*[starts-with(@content-desc, "Photo taken")]')).length >= count,
     { timeout: 20000, interval: 1000, timeoutMsg: 'the photo picker did not list the test photos' });
@@ -129,10 +130,10 @@ async function answerMatchQuestion(driver, target) {
  * Confirm, Done. `screenshot` names the review's screenshot.
  */
 async function dumpAndConfirm(driver, files, { label, sivCount, target, screenshot, shipmentNo }) {
-  await clickTestId(driver, 'truckload-photo');
-  await waitForTestId(driver, 'photofill-screen');
   onlyThesePhotos(files);
-  await pickAll(driver, files.length);
+  await clickTestId(driver, 'new-siv');
+  await clickTestId(driver, 'new-siv-gallery');
+  await pickAll(driver, files.length, { open: false });
   const pages = await waitReadingDone(driver, files.length, label);
   assert(pages.every((p) => p.state === 'read'), `${label}: every photo was read (${pages.map((p) => p.caption).join(' | ')})`);
   assert(pages.some((p) => /Load manifest/.test(p.caption)), `${label}: the load manifest page is recognised`);

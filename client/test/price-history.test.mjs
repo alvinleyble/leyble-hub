@@ -261,11 +261,19 @@ const PRODUCTS = [
   { id: 3, name: 'Test Grape 1L', sku: 'TG-1L', category: 'Softdrinks', unit: 'case', is_active: true, base_wholesale_price: '340.00', deposit_fee: '0', current_stock: 5, units_per_case: 12 },
 ];
 
+// Our price of the product an article is paired with: listed at 650.00, 665.00 from 10 Nov.
+const PAIRED_HISTORY = {
+  product: { id: 1, name: 'Test Cola 1.5L', sku: 'TC-1.5', unit: 'case', base_wholesale_price: '665.00' },
+  items: [],
+  price_changes: [{ id: 11, previous_value: '650.00', new_value: '665.00', created_at: '2026-11-10T03:00:00Z', performed_by_name: 'Josie' }],
+};
+
 function stubArticles({ items = [...A_ITEMS(), ...B_ITEMS()], matches = MATCHES } = {}) {
   const calls = [];
   api.get = async (path) => {
     calls.push(['GET', path]);
     if (path === '/incoming/articles') return { items, matches };
+    if (path === '/incoming/price-history/products/1') return PAIRED_HISTORY;
     if (path === '/products') return PRODUCTS;
     if (path === '/incoming/article-matches') return matches;
     throw new Error(`unexpected GET ${path}`);
@@ -289,6 +297,7 @@ test('the list of articles: latest prices, up or down, paired or not, and findin
   assert.match(rows[0].textContent, /TC-1\.5/);
   assert.match(rows[1].textContent, /Not paired/);
   assert.match(rows[1].textContent, /First time/);
+  assert.doesNotMatch(r.container.textContent, /On the SIV of/, 'no "On the SIV of" line on the cards');
 
   const search = r.container.querySelector('[data-testid="articles-search"]');
   typeInto(search, 'lemon');
@@ -308,7 +317,10 @@ test('opening an article shows its graph and dated list, free goods marked', asy
   const points = [...panel.querySelectorAll('[data-testid="price-chart-point"]')];
   assert.deepEqual(points.filter((p) => p.dataset.series === 'msrp').map((p) => [p.dataset.day, p.dataset.cents]),
     [['2026-11-02', '50000'], ['2026-11-16', '51200'], ['2026-11-30', '51200']]);
-  assert.equal(points.filter((p) => p.dataset.series === 'our').length, 0, 'an article has no Our price line');
+  assert.deepEqual(points.filter((p) => p.dataset.series === 'our').map((p) => [p.dataset.day, p.dataset.cents]),
+    [['2026-11-10', '66500']], 'Our price: the paired product\'s listed price, stepping on the day it changed');
+  assert.deepEqual([...new Set([...panel.querySelectorAll('[data-testid="price-chart-line"]')].map((l) => l.dataset.series))].sort(),
+    ['discounted', 'msrp', 'our'], 'three lines');
   const free = panel.querySelectorAll('[data-testid="price-chart-free"]');
   assert.equal(free.length, 1);
   assert.equal(free[0].dataset.cases, '2');
@@ -317,6 +329,30 @@ test('opening an article shows its graph and dated list, free goods marked', asy
   assert.match(panel.textContent, /Free goods, 2 cases/);
   assert.match(panel.textContent, /First time this article was entered/);
   r.unmount();
+});
+
+test('an article not paired: two lines, and no product is read for Our price', async (t) => {
+  await showEverythingFor(t);
+  const calls = stubArticles();
+  const r = page();
+  await settle();
+  const lemon = r.all('[data-testid="article-row"]').find((el) => el.dataset.article === '0910002');
+  r.click(lemon);
+  await settle();
+  const panel = r.container.querySelector('[data-testid="article-panel"]');
+  assert.deepEqual([...new Set([...panel.querySelectorAll('[data-testid="price-chart-line"]')].map((l) => l.dataset.series))].sort(),
+    ['discounted', 'msrp']);
+  assert.equal(calls.some(([, path]) => path.startsWith('/incoming/price-history/')), false);
+  r.unmount();
+});
+
+test('articleHistory: Our price only with the paired product\'s history', () => {
+  const [row] = articleRows({ items: A_ITEMS(), matches: MATCHES });
+  assert.equal(articleHistory(row, { today: '2026-12-10' }).series.our, null);
+  const h = articleHistory(row, { today: '2026-12-10', paired: PAIRED_HISTORY });
+  assert.equal(valueOn(h.series.our, '2026-11-02'), 65000);
+  assert.equal(valueOn(h.series.our, '2026-12-10'), 66500);
+  assert.ok(h.events.some((e) => e.kind === 'our' && e.day === '2026-11-10'), 'the change is in the dated list too');
 });
 
 async function setCombobox(r, root, text) {

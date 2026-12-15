@@ -122,8 +122,16 @@ async function waitSecondReadings(driver, label) {
 }
 
 // Ticks every photo the picker shows, checking each tick took, then taps Done.
-async function pickAll(driver, count) {
-  await clickTestId(driver, 'photofill-pick');
+// "+ New SIV" → Gallery: the photo screen opens straight into the chooser; tick these.
+async function newSivFromGallery(driver, count) {
+  await clickTestId(driver, 'new-siv');
+  await clickTestId(driver, 'new-siv-gallery');
+  await pickAll(driver, count, { open: false });
+}
+
+// `open: false` when the chooser is already open: "+ New SIV" → Gallery opens it itself.
+async function pickAll(driver, count, { open = true } = {}) {
+  if (open) await clickTestId(driver, 'photofill-pick');
   await driver.switchContext('NATIVE_APP');
   const thumbs = await driver.$$('//*[starts-with(@content-desc, "Photo taken")]');
   await driver.waitUntil(async () => (await driver.$$('//*[starts-with(@content-desc, "Photo taken")]')).length >= count,
@@ -248,14 +256,12 @@ async function run() {
     await loginAs(driver, { email: 'josie@leyblestore.com', password });
     await showEverything(driver);
     await navigateTo(driver, 'incoming');
-    await clickTestId(driver, 'truckload-photo');
-    await waitForTestId(driver, 'photofill-screen');
+    // "+ New SIV" → Camera: the photo screen opens straight into the camera. Whatever
+    // the device's camera app returns comes back as a photo. The emulator's made-up scene
+    // is read like any photo, whatever its size, and refused as no paper.
+    await clickTestId(driver, 'new-siv');
     await driver.saveScreenshot(`${shots}/photofill-start.png`);
-
-    // The camera: whatever the device's camera app returns comes back as a photo. The
-    // emulator's made-up scene is read like any photo, whatever its size, and refused as
-    // no paper.
-    await clickTestId(driver, 'photofill-take');
+    await clickTestId(driver, 'new-siv-camera');
     await driver.switchContext('NATIVE_APP');
     const shutter = await driver.$('id=com.android.camera2:id/shutter_button');
     await shutter.waitForDisplayed({ timeout: 30000 });
@@ -369,10 +375,8 @@ async function run() {
 
     // One SIV from the list: no truckload is started first, the SIV starts the truckload
     // of its Load No.
-    await clickTestId(driver, 'truckload-photo');
-    await waitForTestId(driver, 'photofill-take');
     onlyThesePhotos([file2('clean/3-siv-b.jpg')]);
-    await pickAll(driver, 1);
+    await newSivFromGallery(driver, 1);
     pages = await waitReadingDone(driver, 1, 'one SIV, from the list');
     assert(pages[0].state === 'read', `the SIV was read (${pages[0].caption})`);
     await assertNoDayAsked(driver, 'one SIV, from the list');
@@ -421,10 +425,8 @@ async function run() {
     // ── A set with no paper read can always be removed ─────────────────────────
     const before2 = await cardCount(driver);
     const startNoPaper = async () => {
-      await clickTestId(driver, 'truckload-photo');
-      await waitForTestId(driver, 'photofill-take');
       onlyThesePhotos([file2('refuse/2-not-a-paper.jpg')]);
-      await pickAll(driver, 1);
+      await newSivFromGallery(driver, 1);
       pages = await waitReadingDone(driver, 1, 'a page that is no paper');
       assert(pages[0].state === 'refused', 'the page that is no paper was refused');
       await clickTestId(driver, 'photofill-close');
@@ -492,10 +494,8 @@ async function run() {
 async function dumpOfTrucks(driver, made, target) {
   const [d1, d2, d3, d4] = made.dump;
   if (standIn) addStandInAnswers(standIn, made.dump.map((spec, i) => [made.files.find((f) => f.endsWith(`dump/${i + 1}-siv.jpg`)), sivAnswers(spec)[0]]));
-  await clickTestId(driver, 'truckload-photo');
-  await waitForTestId(driver, 'photofill-take');
   onlyThesePhotos(made.dump.map((_, i) => made.files.find((f) => f.endsWith(`dump/${i + 1}-siv.jpg`))));
-  await pickAll(driver, 4);
+  await newSivFromGallery(driver, 4);
   const pages = await waitReadingDone(driver, 4, 'a dump of three trucks');
   assert(pages.every((p) => p.state === 'read'), `the four SIVs were read (${pages.map((p) => p.caption).join(' | ')})`);
 
@@ -589,10 +589,8 @@ async function secondReader(driver, n) {
     [file3('marks/3-siv-other-truck.jpg'), sivAnswers(truck.sivOther, ([p]) => [{ ...p, load_no: otherLoad }])[0]],
   ]);
 
-  await clickTestId(driver, 'truckload-photo');
-  await waitForTestId(driver, 'photofill-take');
   onlyThesePhotos([file3('clean/3-siv-b.jpg'), file3('marks/3-siv-other-truck.jpg')]);
-  await pickAll(driver, 2);
+  await newSivFromGallery(driver, 2);
   await waitReadingDone(driver, 2, 'second reader: two SIVs');
   const cards = await driver.execute(() => [...document.querySelectorAll('[data-testid="review-siv"]')].map((c) => ({
     no: c.dataset.deliveryNo,
@@ -667,12 +665,10 @@ async function secondReader(driver, n) {
   // No connection: read on the device at once; the paper waits for its second reading.
   const a = sivAnswers(truck.sivA);
   addStandInAnswers(standIn, [[file3('clean/2-siv-a-page2.jpg'), a[1]], [file3('clean/4-siv-a-page1-sideways.jpg'), a[0]]]);
-  await clickTestId(driver, 'truckload-photo');
-  await waitForTestId(driver, 'photofill-take');
   onlyThesePhotos([file3('clean/2-siv-a-page2.jpg'), file3('clean/4-siv-a-page1-sideways.jpg')]);
   connection(false);
   try {
-    await pickAll(driver, 2);
+    await newSivFromGallery(driver, 2);
     await waitReadingDone(driver, 2, 'second reader: no connection', { second: false });
     await waitForTestId(driver, 'review-second-waiting');
     const waitingText = await driver.execute(() => document.querySelector('[data-testid="review-second-waiting"]').textContent.trim());

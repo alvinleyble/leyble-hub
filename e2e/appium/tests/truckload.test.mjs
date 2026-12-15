@@ -60,7 +60,8 @@ async function waitQueueEmpty(driver, label) {
 }
 // One SIV typed from the Incoming list, blind: it goes to the truckload of its Load No.
 async function typeSiv(driver, { deliveryNo, load }) {
-  await clickTestId(driver, 'siv-type');
+  await clickTestId(driver, 'new-siv');
+  await clickTestId(driver, 'new-siv-type');
   await setInputValue(driver, 'siv-delivery-no', deliveryNo);
   await setInputValue(driver, 'siv-load-no', load);
   await setInputValue(driver, 'siv-article-no', article);
@@ -98,7 +99,7 @@ async function run() {
       await showEverything(driver);
       // Online once, so the device holds the list and the remembered matches.
       await navigateTo(driver, 'incoming');
-      await waitForTestId(driver, 'siv-type');
+      await waitForTestId(driver, 'new-siv');
     }
     const [phone, tablet] = drivers;
 

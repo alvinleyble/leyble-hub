@@ -118,18 +118,19 @@ async function main() {
   const rec = recorder(page);
   try {
     await page.goto(`${h.url}/incoming`);
-    await page.waitForSelector('[data-testid="truckload-photo"]');
+    await page.waitForSelector('[data-testid="new-siv"]');
     await useStandInReader(page, truck.papers, { readMs: 900 });
     await page.waitForTimeout(300);
 
-    // 1 — Add papers by photo.
+    // 1 — + New SIV, then Camera or Gallery: the photo screen goes straight to it.
     await rec.hold(1200);
-    await rec.draw([{ box: '[data-testid="truckload-photo"]', label: 'Tap here', side: 'below', gap: 120 }], 1800);
-    await rec.tap('[data-testid="truckload-photo"]');
-    await page.waitForSelector('[data-testid="photofill-pick"]');
-    await rec.hold(700);
-    await rec.draw([{ box: '[data-testid="photofill-take"]' }, { box: '[data-testid="photofill-pick"]', label: 'Photograph or choose', side: 'below', gap: 120, dx: -200 }], 2000);
-    await rec.tap('[data-testid="photofill-pick"]');
+    await rec.draw([{ box: '[data-testid="new-siv"]', label: 'Tap here', side: 'below', gap: 120 }], 1800);
+    await rec.tap('[data-testid="new-siv"]');
+    await page.waitForSelector('[data-testid="new-siv-menu"]');
+    await rec.hold(500);
+    await rec.draw([{ box: '[data-testid="new-siv-camera"]', label: 'Take photos', side: 'left', gap: 90 }], 1500);
+    await rec.draw([{ box: '[data-testid="new-siv-gallery"]', label: 'Or choose them', side: 'left', gap: 90 }], 1500);
+    await rec.tap('[data-testid="new-siv-gallery"]');
     for (let i = 0; i < 5; i += 1) { await page.waitForTimeout(250); await rec.hold(450); }
     await page.waitForSelector('[data-testid="photofill-picked-ready"]', { timeout: 30000 });
     await page.waitForTimeout(600);
@@ -190,9 +191,9 @@ async function main() {
     await page.waitForTimeout(800);
     await useStandInReader(page, later.papers, { readMs: 400 });
     await rec.hold(900);
-    await rec.tap('[data-testid="truckload-photo"]');
-    await page.waitForSelector('[data-testid="photofill-pick"]');
-    await page.click('[data-testid="photofill-pick"]');
+    await rec.tap('[data-testid="new-siv"]');
+    await page.waitForSelector('[data-testid="new-siv-gallery"]');
+    await page.click('[data-testid="new-siv-gallery"]');
     await page.waitForSelector('[data-testid="photofill-picked-ready"]', { timeout: 30000 });
     await page.waitForTimeout(600);
     await rec.hold(1200);

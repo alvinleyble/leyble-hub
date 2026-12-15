@@ -74,9 +74,11 @@ function pageCaption(page, view, setAside = []) {
  * @param {Function} findDuplicate (exceptId) → (deliveryNoKey) → SIV already holding it
  * @param {object}   [arCheck]     the AR as this device last read it (GET /partnerkonnect/check):
  *                                 a Delivery No read one digit off a bill on it is put right or asked
+ * @param {string}   [start]       'camera' or 'pick': opened from "+ New SIV", go straight
+ *                                 into taking a photo or choosing photos, once
  */
 export default function PhotoFillScreen({ sessionId = null, target = null, truckloads = [],
-  findDuplicate, arCheck = null, onClose, onChanged }) {
+  findDuplicate, arCheck = null, start = null, onClose, onChanged }) {
   const { addToast } = useToast();
   const [session, setSessionState] = useState(null);
   const ref = useRef(null);
@@ -264,6 +266,16 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const arSig = arOnDevice(arCheck) ? `${arCheck.statement.reading_id ?? ''}:${arCheck.statement.read_at ?? ''}` : '';
   const sortAgain = useMemo(() => ({}), [pagesSig, enteredSig, secondsKnown, arSig, loadedLists]); // eslint-disable-line react-hooks/exhaustive-deps
   const placed = useRef({ when: null, held: null, holding: false });
+  // "+ New SIV" → Camera or Gallery: the camera or the chooser opens as soon as the
+  // screen holds its set, once.
+  const startWith = useRef(start);
+  const addFromRef = useRef(null);
+  useEffect(() => {
+    if (!session || !startWith.current) return;
+    const source = startWith.current;
+    startWith.current = null;
+    addFromRef.current?.(source);
+  }, [session]);
   // A person's change: every card stays where it is now.
   const holdPlaces = () => { placed.current.holding = true; };
 
@@ -313,6 +325,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       setAdding(false);
     }
   };
+
+  addFromRef.current = addFrom;
 
   const dropPage = async (pageId) => {
     const next = await removePage(ref.current, pageId, secondsRef.current);

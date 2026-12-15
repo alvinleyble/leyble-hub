@@ -24,8 +24,8 @@ export const SHOWCASE = {
   slides: [
     {
       clip: addPapers,
-      description: 'Incoming Supplies with the Add papers by photo button marked, then the Papers by photo screen with Take a photo and Choose photos marked, and four photos being read one by one.',
-      text: 'On Incoming Supplies, tap Add papers by photo, then Take a photo or Choose photos of every page. The app reads each photo for you.',
+      description: 'Incoming Supplies with the + New SIV button marked, then its menu with Camera and Gallery marked, and four photos being read one by one on the Papers by photo screen.',
+      text: 'On Incoming Supplies, tap + New SIV, then Camera or Gallery for every page. The app reads each photo for you.',
     },
     {
       clip: whatWasPicked,
