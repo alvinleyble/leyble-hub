@@ -129,14 +129,31 @@ export function filterLines(lines, {
 }
 
 /**
+ * What the AR has already taken off an SIV it shows as still to pay — a part paid, or
+ * offset — so that only what it still has open is left: its whole total less that open
+ * amount (`pk_check.payment.amount`, the figure the Check AR bar's Still to pay adds).
+ * 0 when the SIV is not still to pay or the open amount is not known.
+ */
+const takenOffOnAr = (row) => {
+  const pay = row.pk_check?.payment;
+  return pay?.state === 'to_pay' && Number.isInteger(pay.amount) ? row.pk_check.pk_total - pay.amount : 0;
+};
+
+/**
  * The Total line: both figures added over the SIVs shown that have both, i.e. a figure
  * on the AR and one by our papers. Null when there are none.
+ *
+ * `stillOpen` (the still-to-pay group): each SIV counts at what the AR still has open,
+ * not its whole total. What the AR already took off comes off both columns, so the By
+ * our papers column is what our papers say is still to pay, and the gap between the two
+ * is the same as without it: only where our papers and the AR differ.
  */
-export function sheetTotal(lines) {
+export function sheetTotal(lines, { stillOpen = false } = {}) {
   const counted = lines.filter((l) => l.kind === 'siv' && l.row.amount != null && l.row.pk_check?.pk_total != null);
   if (!counted.length) return null;
-  const ours = counted.reduce((s, l) => s + l.row.amount, 0);
-  const ar = counted.reduce((s, l) => s + l.row.pk_check.pk_total, 0);
+  const taken = (l) => (stillOpen ? takenOffOnAr(l.row) : 0);
+  const ours = counted.reduce((s, l) => s + l.row.amount - taken(l), 0);
+  const ar = counted.reduce((s, l) => s + l.row.pk_check.pk_total - taken(l), 0);
   return { count: counted.length, ours, ar, gap: ar - ours };
 }
 
@@ -183,7 +200,7 @@ export function paginateSheet(lines, page = 1) {
   const pageCount = 1 + Math.ceil(paid.length / PAID_PER_PAGE);
   const at = Math.min(Math.max(1, Math.floor(Number(page) || 1)), pageCount);
   const totalOf = (key, group) => {
-    const total = sheetTotal(group);
+    const total = sheetTotal(group, { stillOpen: key === 'unpaid' });
     return total ? [{ key, label: TOTAL_WORDS[key](total.count), total }] : [];
   };
   if (at === 1) {
