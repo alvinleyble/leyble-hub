@@ -24,6 +24,7 @@ import AppInfoGate from './components/version/AppInfoGate';
 import FirstSetupGateScreen from './components/setup/FirstSetupGateScreen';
 import EverythingRoute from './components/layout/EverythingRoute';
 import { PERSONNEL_SCREEN } from './config/features';
+import { WhatsNewProvider } from './whatsNew/WhatsNew';
 
 // Layout route: guards all children behind auth check.
 function ProtectedLayout() {
@@ -61,7 +62,13 @@ function AuthedShell() {
   const sync = useSyncGate();
   if (sync.blocking) return <FirstSetupGateScreen />;
 
-  return <Outlet />;
+  // ADR 0025 — the "What's new" showcase opens from here, never above the sign-in screen,
+  // the first-time download or the must-update screen, none of which render this.
+  return (
+    <WhatsNewProvider>
+      <Outlet />
+    </WhatsNewProvider>
+  );
 }
 
 // Every page a signed-in user can reach, inside AppLayout. A function returning <Route>
@@ -89,7 +96,8 @@ export function pageRoutes() {
   );
 }
 
-function AppRoutes() {
+// Exported for the tests that need the real sign-in and first-setup gates around a page.
+export function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />

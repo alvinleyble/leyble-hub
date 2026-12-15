@@ -3,13 +3,19 @@ import { Capacitor } from '@capacitor/core';
 import Button from '../../components/ui/Button';
 import { api } from '../../api/client';
 import { getAppInfo, isBelowMinVersion, openPlayStore } from '../../version/appVersion';
+import { useWhatsNew } from '../../whatsNew/WhatsNew';
 import SettingsSection, { SettingRow, AndroidOnlyNote } from './SettingsSection';
 
 // About: the installed version and build, whether it meets the server's minimum
 // (GET /version — the same check VersionGate enforces), and a Check for updates button
 // that opens the Play Store listing. The browser build has no installed version to
 // report, so it says where to look instead of showing the bundled defaults.
+//
+// When this device can show the "What's new" showcase (ADR 0025), the Installed row is
+// a button: one tap opens it again, and the row says so. When there is nothing this
+// device can show, the row is plain text and a tap does nothing.
 export default function AboutSection({ native = Capacitor.isNativePlatform() }) {
+  const whatsNew = useWhatsNew();
   const [info, setInfo] = useState(null);
   // 'checking' | 'ok' | 'below' | 'none' | 'unknown'
   const [minCheck, setMinCheck] = useState({ state: 'checking', minVersion: null });
@@ -38,9 +44,32 @@ export default function AboutSection({ native = Capacitor.isNativePlatform() }) 
     <SettingsSection id="about">
       {native ? (
         <dl>
-          <SettingRow label="Installed" testId="settings-about-version">
-            {info ? `Version ${info.version} · build ${info.build}` : '…'}
-          </SettingRow>
+          {whatsNew.available ? (
+            <div className="pb-2">
+              <dt className="sr-only">Installed</dt>
+              <dd>
+                <button
+                  type="button"
+                  onClick={whatsNew.open}
+                  className="-mx-3 flex min-h-[48px] w-[calc(100%+1.5rem)] flex-col items-start rounded-lg px-3 py-2 text-left
+                             hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                  data-testid="settings-about-whats-new"
+                >
+                  <span className="text-base font-medium text-slate-500" aria-hidden="true">Installed</span>
+                  <span className="text-lg font-semibold text-slate-900 break-words" data-testid="settings-about-version">
+                    {info ? `Version ${info.version} · build ${info.build}` : '…'}
+                  </span>
+                  <span className="text-base font-semibold text-blue-700" data-testid="settings-about-whats-new-hint">
+                    Tap to see what&rsquo;s new
+                  </span>
+                </button>
+              </dd>
+            </div>
+          ) : (
+            <SettingRow label="Installed" testId="settings-about-version">
+              {info ? `Version ${info.version} · build ${info.build}` : '…'}
+            </SettingRow>
+          )}
           <SettingRow label="Server minimum" testId="settings-about-min">
             <MinVersionText check={minCheck} />
           </SettingRow>
