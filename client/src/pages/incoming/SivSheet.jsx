@@ -5,7 +5,7 @@ import { assignmentNoFor } from '../../utils/partnerKonnect.js';
 import { isArchived } from '../../utils/sivArchive.js';
 import { Pill } from './TruckloadPanel.jsx';
 import { MARKS, statusLabel, statusTone, truckloadNumber } from './truckloadStatus.js';
-import { NEEDS, arAmount, gapWords, outcomeDetails } from './partnerkonnect/checkWords.js';
+import { NEEDS, arAmount, gapDiffers, gapWords, outcomeDetails } from './partnerkonnect/checkWords.js';
 import { OutcomePill, PaymentPill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
 
 // The sheet: Incoming Supplies' first screen, one line per SIV, arranged as the AR's
@@ -22,12 +22,14 @@ import { OutcomePill, PaymentPill } from './partnerkonnect/PartnerKonnectCheckLi
 // SIVs (no Delivery No.).
 //
 // Paying (the AR's locked checkboxes, `pk_check.payment`): each SIV the AR shows as still
-// to pay, with a payment on its way, or paid wears that label, and the list is grouped —
-// not paid yet (still to pay, and every line with no label), then payment on its way,
-// then paid, newest first. Page 1 holds the first two groups whole, never cut short; the
-// paid SIVs follow on pages of 20 (paginateSheet). Each group's Total covers the whole
-// group under the find box and the filters, never only the page shown. Before any reading
-// has given the locked state, there is one group and one Total, as before.
+// to pay, previously ticked, or paid wears that label, and the list is grouped — not paid
+// yet (still to pay, and every line with no label), then previously ticked, then paid,
+// newest first. An SIV whose truck came before the app first read the AR and that no
+// reading ever showed (`pk_check.before_first_reading`: "Not checked", most likely paid
+// before the app looked) goes with the paid ones. Page 1 holds the first two groups whole,
+// never cut short; the paid SIVs follow on pages of 20 (paginateSheet). Each group's Total
+// covers the whole group under the find box and the filters, never only the page shown.
+// Before any reading has given the locked state, there is one group and one Total.
 
 const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -73,8 +75,18 @@ export function sheetLines(sivRows = [], truckloads = []) {
     || String(a.deliveryNo || '').localeCompare(String(b.deliveryNo || '')));
 }
 
-/** A line's payment state, or null: still to pay, on its way, paid (the AR's own). */
+/** A line's payment state, or null: still to pay, previously ticked, paid (the AR's own). */
 export const paymentOf = (line) => (line.kind === 'siv' ? line.row.pk_check?.payment?.state || null : null);
+
+/** A line's check outcome, or null: Differs, Matches, Not in AR… (the server's own). */
+export const outcomeOf = (line) => (line.kind === 'siv' ? line.row.pk_check?.outcome || null : null);
+
+/** An SIV the AR was never read for while its bill could be open: listed with the paid ones. */
+export const beforeFirstReading = (line) => line.kind === 'siv' && line.row.pk_check?.before_first_reading === true;
+
+// The group a line is in on the sheet: 'to_pay' (not paid yet, or no label), 'on_way'
+// (previously ticked) or 'paid' (paid, or before the first reading).
+const groupOf = (line) => (beforeFirstReading(line) ? 'paid' : paymentOf(line) || 'to_pay');
 
 /**
  * True for the line of an archived SIV: sixty days after its truck came
@@ -96,13 +108,14 @@ export const isVoidedLine = (line) => line.kind === 'voided';
  * never an archived line, so it shows beside the live ones.
  */
 export function filterLines(lines, {
-  query = '', fromDate = '', toDate = '', archived = false, voided = false, payment = '', now = new Date(),
+  query = '', fromDate = '', toDate = '', archived = false, voided = false, payment = '', outcome = '', now = new Date(),
 } = {}) {
   const key = paperNumberKey(String(query || '').replace(/\s+/g, ''));
   const out = lines.filter((l) => {
     if (isArchivedLine(l, now) !== Boolean(archived)) return false;
     if (!voided && isVoidedLine(l)) return false;
     if (payment && paymentOf(l) !== payment) return false;
+    if (outcome && outcomeOf(l) !== outcome) return false;
     if (key && !l.numbers.some((n) => {
       const k = paperNumberKey(n);
       return k && (k === key || k.includes(key));
@@ -130,7 +143,7 @@ const theSivs = (n) => (n === 1 ? 'the 1 SIV' : `the ${n} SIVs`);
 const TOTAL_WORDS = {
   all: (n) => `Total, ${theSivs(n)} on the AR`,
   unpaid: (n) => `Total still to pay, ${theSivs(n)} on the AR`,
-  on_way: (n) => `Total with payment on its way, ${theSivs(n)} on the AR`,
+  on_way: (n) => `Total previously ticked, ${theSivs(n)} on the AR`,
   paid: (n) => `Total paid, ${theSivs(n)} on the AR`,
 };
 
@@ -141,10 +154,11 @@ const byDayNewestFirst = (a, b) => String(b.day || '').localeCompare(String(a.da
 
 /**
  * The lines of one page, and the Totals it shows. Page 1: every line not paid yet (still
- * to pay, or no label), then every line with a payment on its way, in the order given —
- * all of them, never cut short. Pages 2 on: the paid lines, newest first, PAID_PER_PAGE to
- * a page. Each Total covers its whole group, whichever page is shown. With no payment
- * state on any line (no reading has given one), one group and today's one Total.
+ * to pay, or no label), then every line previously ticked, in the order given — all of
+ * them, never cut short. Pages 2 on: the paid lines, and the SIVs from before the first
+ * reading, newest first, PAID_PER_PAGE to a page. Each Total covers its whole group,
+ * whichever page is shown. With no payment state on any line and none from before the
+ * first reading, one group and today's one Total.
  *
  * @param {object[]} lines  filterLines(), in its order
  * @param {number}   page   1-based; out of range is brought back in
@@ -154,7 +168,7 @@ const byDayNewestFirst = (a, b) => String(b.day || '').localeCompare(String(a.da
  *   on the AR has none
  */
 export function paginateSheet(lines, page = 1) {
-  const grouped = lines.some((l) => paymentOf(l));
+  const grouped = lines.some((l) => paymentOf(l) || beforeFirstReading(l));
   if (!grouped) {
     const total = sheetTotal(lines);
     return {
@@ -162,9 +176,9 @@ export function paginateSheet(lines, page = 1) {
       totals: total ? [{ key: 'all', label: TOTAL_WORDS.all(total.count), total }] : [],
     };
   }
-  const unpaid = lines.filter((l) => !paymentOf(l) || paymentOf(l) === 'to_pay');
-  const onWay = lines.filter((l) => paymentOf(l) === 'on_way');
-  const paid = lines.filter((l) => paymentOf(l) === 'paid').sort(byDayNewestFirst);
+  const unpaid = lines.filter((l) => groupOf(l) === 'to_pay');
+  const onWay = lines.filter((l) => groupOf(l) === 'on_way');
+  const paid = lines.filter((l) => groupOf(l) === 'paid').sort(byDayNewestFirst);
   const pageCount = 1 + Math.ceil(paid.length / PAID_PER_PAGE);
   const at = Math.min(Math.max(1, Math.floor(Number(page) || 1)), pageCount);
   const totalOf = (key, group) => {
@@ -227,7 +241,7 @@ function Label({ line }) {
   return null;
 }
 
-/** Still to pay, Payment on its way or Paid, as the AR shows it; nothing when not known. */
+/** Still to pay, Previously ticked or Paid, as the AR shows it; nothing when not known. */
 const Paying = ({ line }) => (paymentOf(line)
   ? <PaymentPill state={paymentOf(line)} data-testid="siv-list-payment" />
   : null);
@@ -263,8 +277,13 @@ function Tags({ line }) {
   );
 }
 
+// The warning colour only for a gap of 1.00 peso or more (SMALL_GAP), as each SIV's own check.
 const GapWords = ({ total }) => (total.gap
-  ? <span className="text-base font-bold text-amber-900" data-testid="siv-list-total-gap">{gapWords(total.gap, arAmount)}</span>
+  ? (
+    <span className={`text-base font-bold ${gapDiffers(total.gap) ? 'text-amber-900' : 'text-slate-800'}`} data-testid="siv-list-total-gap">
+      {gapWords(total.gap, arAmount)}
+    </span>
+  )
   : null);
 
 // ── The sheet ────────────────────────────────────────────────────────────────

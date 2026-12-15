@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useRefreshListener } from '../../offline/refresh';
 import { api } from '../../api/client';
@@ -8,6 +8,7 @@ import PageHeader from '../../components/ui/PageHeader';
 import SearchFilterBar, { FilterField, FILTER_INPUT } from '../../components/ui/SearchFilterBar';
 import Spinner from '../../components/ui/Spinner';
 import Button from '../../components/ui/Button';
+import NavIcon from '../../components/layout/NavIcon';
 import OfflineBanner from '../../components/ui/OfflineBanner';
 import { loadWithCache, TRUCKLOADS_CACHE } from '../../offline/backOfficeCache.js';
 import { forgetDeletedTruckloads, mergeTruckloads, queuedPapers } from '../../offline/truckloads.js';
@@ -22,7 +23,9 @@ import PartnerKonnectScreen from './partnerkonnect/PartnerKonnectScreen.jsx';
 import SivSheet, {
   SheetPager, dayOf, filterLines, isArchivedLine, isVoidedLine, paginateSheet, sheetLines,
 } from './SivSheet.jsx';
-import { PAYMENT_STATES, paymentLabel } from './partnerkonnect/checkWords.js';
+import {
+  ALL_SIVS, CHECK_OUTCOMES, PAYMENT_STATES, outcomeLabel, paymentLabel,
+} from './partnerkonnect/checkWords.js';
 import { listSessions, removeSession, subscribePhotoSessions } from '../../offline/paperPhotos.js';
 import { expireOldPhotos } from '../../offline/photoExpiry.js';
 import { onlyRemovedNotice, sessionKeptUntil } from './photo/photoSession.js';
@@ -63,15 +66,17 @@ export default function IncomingPage({ now: nowProp } = {}) {
   const [archived, setArchived] = useState(false);
   // A voided truckload's line, only with "Show voided".
   const [showVoided, setShowVoided] = useState(false);
-  // Paying, as the AR shows it: '' (every SIV), or still to pay, on its way, paid.
+  // Paying, as the AR shows it: '' (all SIVs), or still to pay, previously ticked, paid.
   const [payment, setPayment] = useState('');
+  // The check's outcome: '' (all SIVs), or Differs, Matches, Not in AR…
+  const [outcome, setOutcome] = useState('');
   // The page of the list: 1 holds everything not paid yet; the paid SIVs follow.
   const [page, setPage] = useState(1);
 
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt]   = useState(null);
   const [queued, setQueued]       = useState({ sivs: [], manifests: [] });
-  // Papers by photo: the screen open ({ sessionId?, target? }), and the unfinished
+  // Papers by photo: the screen open ({ sessionId?, target?, start? }), and the unfinished
   // photo sessions on this device, which wait here until they are confirmed.
   const [photoFill, setPhotoFill] = useState(null);
   const [sessions, setSessions]   = useState([]);
@@ -170,12 +175,13 @@ export default function IncomingPage({ now: nowProp } = {}) {
   const now = useMemo(() => nowProp || new Date(), [nowProp, lines]);
   const archivedCount = useMemo(() => lines.filter((l) => isArchivedLine(l, now)).length, [lines, now]);
   const voidedCount = useMemo(() => lines.filter(isVoidedLine).length, [lines]);
-  const shown = useMemo(() => filterLines(lines, { query, fromDate, toDate, archived, voided: showVoided, payment, now }),
-    [lines, query, fromDate, toDate, archived, showVoided, payment, now]);
+  const shown = useMemo(() => filterLines(lines, {
+    query, fromDate, toDate, archived, voided: showVoided, payment, outcome, now,
+  }), [lines, query, fromDate, toDate, archived, showVoided, payment, outcome, now]);
   // Back to page 1 whenever the find box or a filter changes.
-  useEffect(() => { setPage(1); }, [query, fromDate, toDate, archived, showVoided, payment]);
+  useEffect(() => { setPage(1); }, [query, fromDate, toDate, archived, showVoided, payment, outcome]);
   const paged = useMemo(() => paginateSheet(shown, page), [shown, page]);
-  const hasFilters = Boolean(query.trim() || fromDate || toDate || payment);
+  const hasFilters = Boolean(query.trim() || fromDate || toDate || payment || outcome);
   // The SIVs' payment states by id, for the SIV opened from a line.
   const paymentById = useMemo(() => new Map(sivRows.filter((r) => r.pk_check?.payment?.state)
     .map((r) => [String(r.id), r.pk_check.payment.state])), [sivRows]);
@@ -210,6 +216,7 @@ export default function IncomingPage({ now: nowProp } = {}) {
   const activeFilters = [
     archived && { key: 'archived', label: 'Archived', onRemove: () => setArchived(false) },
     showVoided && { key: 'voided', label: 'Showing voided', onRemove: () => setShowVoided(false) },
+    outcome && { key: 'outcome', label: outcomeLabel(outcome), onRemove: () => setOutcome('') },
     payment && { key: 'payment', label: paymentLabel(payment), onRemove: () => setPayment('') },
     fromDate && { key: 'from', label: `From ${fmtDay(fromDate)}`, onRemove: () => setFromDate('') },
     toDate && { key: 'to', label: `To ${fmtDay(toDate)}`, onRemove: () => setToDate('') },
@@ -219,19 +226,21 @@ export default function IncomingPage({ now: nowProp } = {}) {
 
   return (
     <Page>
-      {/* At 360px "Papers by photo" left the title too narrow for "Supplies", which then
-          ran under the buttons; "By photo" leaves it room to wrap onto two lines. */}
-      <PageHeader
-        title="Incoming Supplies"
-        primary={{ label: 'Add papers by photo', shortLabel: 'By photo', onClick: () => setPhotoFill({}), testId: 'truckload-photo' }}
-        actions={[{ label: 'Type an SIV', icon: 'edit', onClick: () => setTyping(true), testId: 'siv-type' }]}
-      />
+      {/* One main button, "+ New SIV": Camera and Gallery open the photo screen straight
+          into taking a photo or choosing photos; Type opens the typing form. */}
+      <PageHeader title="Incoming Supplies">
+        <NewSivButton
+          onCamera={() => setPhotoFill({ start: 'camera' })}
+          onGallery={() => setPhotoFill({ start: 'pick' })}
+          onType={() => setTyping(true)}
+        />
+      </PageHeader>
 
       {/* The AR, inside the app; and the list of Coca-Cola articles: latest MSRP per
           article, and the pairs. */}
       <div className={`${SECTION_GAP} flex flex-col gap-3 sm:flex-row sm:flex-wrap`}>
         <Button variant="secondary" className="w-full sm:w-auto" onClick={() => setPartnerKonnect(true)} data-testid="partnerkonnect-open">
-          AR
+          Check AR
         </Button>
         <Button variant="secondary" className="w-full sm:w-auto" onClick={() => navigate('/incoming/articles')} data-testid="incoming-articles">
           Coca-Cola articles and prices
@@ -302,10 +311,19 @@ export default function IncomingPage({ now: nowProp } = {}) {
               </FilterField>
             </div>
             <div className="sm:col-span-2">
+              <FilterField label="Check">
+                <select value={outcome} onChange={(e) => setOutcome(e.target.value)}
+                        className={FILTER_INPUT} data-testid="siv-list-check-filter">
+                  <option value="">{ALL_SIVS}</option>
+                  {CHECK_OUTCOMES.map((o) => <option key={o} value={o}>{outcomeLabel(o)}</option>)}
+                </select>
+              </FilterField>
+            </div>
+            <div className="sm:col-span-2">
               <FilterField label="Paying, as the AR shows it">
                 <select value={payment} onChange={(e) => setPayment(e.target.value)}
                         className={FILTER_INPUT} data-testid="siv-list-payment-filter">
-                  <option value="">Every SIV</option>
+                  <option value="">{ALL_SIVS}</option>
                   {PAYMENT_STATES.map((st) => <option key={st} value={st}>{paymentLabel(st)}</option>)}
                 </select>
               </FilterField>
@@ -339,7 +357,7 @@ export default function IncomingPage({ now: nowProp } = {}) {
         <>
           {paged.nothingUnpaid && (
             <p className="mb-3 text-base text-slate-800" data-testid="siv-list-nothing-unpaid">
-              Nothing here is still to pay or has a payment on its way. The paid SIVs are on the next pages.
+              Nothing here is still to pay or previously ticked. The paid SIVs are on the next pages.
             </p>
           )}
           {paged.lines.length > 0 && <SivSheet lines={paged.lines} totals={paged.totals} onOpen={openLine} />}
@@ -390,6 +408,7 @@ export default function IncomingPage({ now: nowProp } = {}) {
           key={photoFill.sessionId || 'new'}
           sessionId={photoFill.sessionId || null}
           target={photoFill.target || null}
+          start={photoFill.start || null}
           truckloads={all}
           findDuplicate={findDuplicate}
           arCheck={arCheck}
@@ -411,9 +430,9 @@ export function RemovedWaitingLine({ n }) {
 }
 
 /**
- * One quiet line once there is an AR reading: how many of its bills have no papers in the
- * app yet — the AR check's own "not entered" count, never worked out a second way — and
- * the day of the reading it rests on. None before a reading, none at 0.
+ * One quiet line once there is an AR reading: how many of its bills still open to pay
+ * have no SIV in the app — the AR check's own "not in Hub" count, never worked out a
+ * second way — and the day of the reading it rests on. None before a reading, none at 0.
  */
 export function ArNotEnteredLine({ check }) {
   const n = check?.counts?.not_entered || 0;
@@ -421,7 +440,59 @@ export function ArNotEnteredLine({ check }) {
   if (!readAt || n <= 0) return null;
   return (
     <p className={`${SECTION_GAP} text-base text-slate-700`} data-testid="incoming-ar-not-entered">
-      {n === 1 ? '1 bill on the AR has' : `${n} bills on the AR have`} no papers yet · reading of {fmtDay(readAt)}
+      {n === 1 ? '1 bill' : `${n} bills`} on the AR not in Hub · reading of {fmtDay(readAt)}
     </p>
+  );
+}
+
+const NEW_SIV_CHOICES = [
+  { key: 'camera', label: 'Camera', icon: 'camera', testId: 'new-siv-camera' },
+  { key: 'gallery', label: 'Gallery', icon: 'photo', testId: 'new-siv-gallery' },
+  { key: 'type', label: 'Type', icon: 'edit', testId: 'new-siv-type' },
+];
+
+/**
+ * "+ New SIV": the page's one main button, opening a menu of three — Camera, Gallery,
+ * Type. It sits at the far right of the header, so the menu hangs from its right edge
+ * and grows leftwards, never off the screen.
+ */
+export function NewSivButton({ onCamera, onGallery, onType }) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (e) => { if (!wrapRef.current?.contains(e.target)) setOpen(false); };
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('touchstart', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('touchstart', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  const run = { camera: onCamera, gallery: onGallery, type: onType };
+  return (
+    <div ref={wrapRef} className="relative">
+      <Button onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open}
+              className="whitespace-nowrap" data-testid="new-siv">
+        + New SIV
+      </Button>
+      {open && (
+        <div role="menu" aria-label="New SIV" data-testid="new-siv-menu"
+             className="absolute right-0 top-full z-30 mt-1 w-48 rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+          {NEW_SIV_CHOICES.map((c) => (
+            <button key={c.key} type="button" role="menuitem" data-testid={c.testId}
+                    onClick={() => { setOpen(false); run[c.key]?.(); }}
+                    className="flex w-full items-center gap-3 px-4 min-h-[48px] text-left text-base text-slate-800
+                               hover:bg-blue-50 focus-visible:outline-none focus-visible:bg-blue-50">
+              <NavIcon name={c.icon} className="w-5 h-5 shrink-0 text-slate-600" />
+              {c.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }

@@ -377,7 +377,19 @@ export function productHistory(data, { today = todayHere() } = {}) {
   return buildHistory({ points, frees, our }, today);
 }
 
-/** One article's history (a row of articleRows): Coca-Cola's two lines only. */
-export function articleHistory(row, { today = todayHere() } = {}) {
-  return buildHistory({ points: row.points, frees: row.frees }, today);
+/**
+ * One article's history (a row of articleRows): Coca-Cola's two lines, and Our price —
+ * the listed price of the product the article is paired with, over time, as that
+ * product's own Price history draws it.
+ *
+ * @param {object} row
+ * @param {object} [opts]
+ * @param {string} [opts.today]
+ * @param {object} [opts.paired]  GET /incoming/price-history/products/:id of the paired
+ *                                product ({ product, price_changes }); without it (an
+ *                                unpaired article, or not read yet), the two lines only
+ */
+export function articleHistory(row, { today = todayHere(), paired = null } = {}) {
+  const our = paired?.product ? ourPriceSteps(paired.price_changes, paired.product.base_wholesale_price) : null;
+  return buildHistory({ points: row.points, frees: row.frees, our }, today);
 }

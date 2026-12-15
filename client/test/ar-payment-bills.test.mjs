@@ -100,7 +100,7 @@ const show = (check) => render(React.createElement(PartnerKonnectCheckList, { ch
 
 test('a payment with its bills: each Delivery No. and amount, their total, and the same as the payment', () => {
   const r = show(TIED);
-  assert.match($(r.container, 'pk-payments-document').textContent, /^Payment 1400000701 of ₱15,000\.00, dated Dec 9, 2026: Payment on its way$/);
+  assert.match($(r.container, 'pk-payments-document').textContent, /^Payment 1400000701 of ₱15,000\.00, dated Dec 9, 2026: Previously ticked$/);
   const bills = $$(r.container, 'pk-payment-bill').map((b) => b.textContent);
   assert.deepEqual(bills, ['Delivery No. 819000701₱10,000.00', 'Delivery No. 819000702₱5,000.00']);
   assert.equal($(r.container, 'pk-payment-bills-total').textContent, '₱15,000.00');

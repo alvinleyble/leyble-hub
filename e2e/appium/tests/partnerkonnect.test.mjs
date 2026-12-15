@@ -286,10 +286,10 @@ async function run() {
 
     // ── Close: signed out ─────────────────────────────────────────────────────
     await closeScreen(driver);
-    // The first screen: one line, the check's own "not entered" count and the reading's day.
+    // The first screen: one line, the check's own "not in Hub" count and the reading's day.
     const notEntered = (await api('/partnerkonnect/check')).counts.not_entered;
     const firstLine = await waitText(driver, 'incoming-ar-not-entered',
-      new RegExp(`^${notEntered} bills? on the AR (has|have) no papers yet · reading of [A-Z][a-z]{2} \\d{1,2}, \\d{4}$`), 20000);
+      new RegExp(`^${notEntered} bills? on the AR not in Hub · reading of [A-Z][a-z]{2} \\d{1,2}, \\d{4}$`), 20000);
     assert(notEntered > 0, `the first screen: "${firstLine}"`);
     await shot('06b-first-screen-not-entered');
     let before = (await siteState()).requests.length;
@@ -321,7 +321,7 @@ async function run() {
       `the pesos of the checked bills: "${pesos}"`);
     assert((await textOf(driver, 'pk-check-gap')) === '₱4,000.00 more than it should', 'the gap in words');
     const counts = await textOf(driver, 'pk-check-others');
-    assert(/2 not entered/.test(counts) && /not seen/.test(counts) && /1 can't compare yet/.test(counts) && /2 others/.test(counts),
+    assert(/2 not in Hub/.test(counts) && /not in AR/.test(counts) && /1 can't compare yet/.test(counts) && /2 others/.test(counts),
       `the other counts: "${counts}"`);
     await shot('11-bar-with-pesos');
 
@@ -417,9 +417,9 @@ async function run() {
     await closeScreen(driver);
     await waitForTestId(driver, 'siv-sheet');
     await pause(1500);
-    // The first screen's line: the bar's "2 not entered", stated once.
-    await waitText(driver, 'incoming-ar-not-entered', /^2 bills on the AR have no papers yet · reading of /, 20000);
-    assert(true, 'the first screen: 2 bills on the AR with no papers yet');
+    // The first screen's line: the bar's "2 not in Hub", stated once.
+    await waitText(driver, 'incoming-ar-not-entered', /^2 bills on the AR not in Hub · reading of /, 20000);
+    assert(true, 'the first screen: 2 bills on the AR not in Hub');
     await shot('17a-first-screen-line');
     const lineOf = (dn) => driver.execute((d) => {
       const row = [...document.querySelectorAll(`[data-testid="siv-list-row"][data-delivery-no="${d}"]`)]
@@ -436,8 +436,8 @@ async function run() {
     assert(differs?.outcome === 'Differs' && /The AR asks 4,000\.00 more\./.test(differs.details), 'Differs, with the gap as the AR writes it');
     assert((await lineOf('819000103'))?.outcome === "Can't compare yet", "Can't compare yet");
     const notOnAr = await lineOf('819000098');
-    assert(notOnAr?.outcome === 'Not on the AR' && /If this bill was already paid, the AR has cleared it\./.test(notOnAr.details),
-      'Not on the AR, with the line about a bill already paid');
+    assert(notOnAr?.outcome === 'Not in AR' && /If this bill was already paid, the AR has cleared it\./.test(notOnAr.details),
+      'Not in AR, with the line about a bill already paid');
     const tooEarly = await lineOf('819000097');
     assert(tooEarly?.outcome === 'Not checked' && /Too early/.test(tooEarly.details), 'Not checked: too early');
     assert(!/PartnerKonnect|₱/.test(await driver.execute(() => document.querySelector('[data-testid="siv-sheet"]')?.textContent || '')),

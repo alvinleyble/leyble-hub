@@ -20,7 +20,7 @@ import PriceHistoryList from '../../components/priceHistory/PriceHistoryList.jsx
 import PriceMark from '../../components/priceHistory/PriceMark.jsx';
 import { getCachedProducts } from '../../offline/catalogue.js';
 import { checkIsOnline } from '../../offline/status.js';
-import { loadArticlePrices, removePair, savePair } from '../../offline/priceHistory.js';
+import { loadArticlePrices, loadProductPriceHistory, removePair, savePair } from '../../offline/priceHistory.js';
 import { articleHistory, articleRows, fmtDay, peso, searchArticles } from '../../utils/priceHistory.js';
 import { productMatches } from '../../utils/productSearch';
 
@@ -28,7 +28,8 @@ import { productMatches } from '../../utils/productSearch';
 // our products — "the inventory in the version of Coke's prices". Each row: the article
 // number, its description as last printed, its latest MSRP and Discounted MSRP with
 // their date, up or down since last time, and the product of ours it is paired with.
-// It is also where pairs are kept: pair, change or remove one here.
+// It is also where pairs are kept: pair, change or remove one here. An article's graph
+// draws Our price too — the listed price of the product it is paired with.
 
 const productLabel = (p) => (p ? `${p.sku ? `${p.sku} · ` : ''}${p.product_name || p.name}` : '');
 
@@ -140,7 +141,23 @@ export function ArticlePanel({ row, products, readOnly, onClose, onChanged }) {
   const [pairing, setPairing] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [busy, setBusy] = useState(false);
-  const history = useMemo(() => articleHistory(row), [row]);
+  // The paired product's own price history, for Our price: live, or as this device last
+  // read it. Not read (offline, never opened): the two lines only.
+  const pairedId = row.match?.product_id ?? null;
+  const [paired, setPaired] = useState(null);
+  useEffect(() => {
+    let live = true;
+    setPaired(null);
+    if (pairedId === null) return undefined;
+    loadProductPriceHistory(pairedId)
+      .then((res) => { if (live) setPaired(res.data); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [pairedId]);
+  const history = useMemo(
+    () => articleHistory(row, { paired: paired && String(paired.product?.id) === String(pairedId) ? paired : null }),
+    [row, paired, pairedId],
+  );
 
   const remove = async () => {
     setBusy(true);
@@ -194,7 +211,9 @@ export function ArticlePanel({ row, products, readOnly, onClose, onChanged }) {
 
           <section className="px-6 py-5" data-testid="article-history">
             <p className="text-sm font-bold text-slate-600 uppercase tracking-wide mb-1">Price history</p>
-            <p className="text-base text-slate-700 mb-3">Per case, as printed on each SIV.</p>
+            <p className="text-base text-slate-700 mb-3">
+              Per case. MSRP and Discounted MSRP as printed on each SIV{row.match ? '; Our price as listed on the paired product' : ''}.
+            </p>
             {history.points.length === 0 && (
               <p className="mb-3 text-base text-slate-700">No paid SIV item with this article yet, so there is no price to show.</p>
             )}
@@ -292,7 +311,6 @@ export default function ArticlesPage() {
                 data-testid="article-row"
                 data-article={r.articleNo}
                 title={<>{r.articleNo}{r.description && <span className="block font-normal text-slate-700">{r.description}</span>}</>}
-                meta={r.latest ? `On the SIV of ${fmtDay(r.latest.day)}` : undefined}
                 badges={[
                   <Latest key="l" row={r} />,
                   r.change ? <PriceMark key="m" change={r.change} compact testId="article-change" firstText="First time" /> : null,

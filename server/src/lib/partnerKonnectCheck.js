@@ -67,9 +67,11 @@
 // An SIV whose app amount is below zero (empties worth more than the goods) has no bill
 // line: the AR shows it as credits only. When every line added in is a credit, their sum
 // is PartnerKonnect's total, and no due date is compared (a credit's is not a bill's).
-// matches       PartnerKonnect's total equals the app's to the centavo, and its due
-//               date the app's (by calendar day) where the app has one.
-// differs       one or both differ.
+// matches       PartnerKonnect's total is within SMALL_GAP of the app's (less than 1.00
+//               peso apart, either way: Coca-Cola's rounding of a BO credit can leave a
+//               centavo), and its due date the app's (by calendar day) where the app has
+//               one. `gap` still says the real difference, centavos and all.
+// differs       the amounts are 1.00 peso or more apart, or the due dates differ.
 // cant_compare  the app's amount is missing a figure (PartnerKonnect's total still
 //               shows), or PartnerKonnect's lines give no honest total, and `why` says
 //               which way:
@@ -97,13 +99,26 @@
 //                 due_before_reach     due before the third business day after the
 //                                      truck: there was no time it should have been there
 //                 not_read_while_open  it had such a time, and no reading that counts
-//                                      was made in it
+//                                      was made in it; or the day it should have been
+//                                      there from came before the day of the first
+//                                      reading that counts (`before_first_reading`): the
+//                                      bill could have come and gone, paid, before the
+//                                      app ever read the AR. A bill whose whole time
+//                                      there was read, and that never showed, is not_seen
 //
 // Every Delivery No. counted in the bar's bills is in exactly one group of the list:
 // an SIV with lines is always matches, differs or cant_compare.
 //
 // ── PartnerKonnect lines with no SIV ───────────────────────────────────────────
-// not_entered   a Delivery No. on the statement as last read that no live SIV has. With
+// not_entered   a Delivery No. on the statement as last read that no live SIV has ("Not in
+//               Hub" on screen). `open_to_pay` marks the ones still open to pay — a bill
+//               the AR shows as still to pay (a positive amount, its checkbox not greyed
+//               out, an amount still open), or, where its paying state is not known
+//               (the checkboxes or open amounts were not read), any positive total. Only
+//               those are counted
+//               (counts.not_entered): papers to enter before paying. The rest — already
+//               ticked or paid, and credits — are listed, not counted
+//               (counts.not_entered_other). With
 //               only remainder lines it is marked `only_remainder`: what an offset left
 //               of a bill, not a bill to enter, and its `total` is that amount. With
 //               more than one bill line, one of them offset-unknown, it is marked
@@ -131,6 +146,13 @@ const { deliveryNoFrom } = require('./partnerKonnect');
 const { billPayment, isOwnPayment, paymentBills, paymentSummary } = require('./partnerKonnectPayment');
 
 const BUSINESS_DAYS_TO_REACH = 3;
+// An amount difference smaller than this, either way, counts as matching: 1.00 peso, in
+// centavos. One threshold for the whole app — the client's copy is SMALL_GAP in
+// client/src/pages/incoming/partnerkonnect/checkWords.js; keep the two in step.
+const SMALL_GAP = 100;
+
+/** True for an amount difference (centavos) the check calls a difference. */
+const amountGapDiffers = (gap) => Number.isInteger(gap) && Math.abs(gap) >= SMALL_GAP;
 const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000; // Asia/Manila: UTC+8, no daylight saving
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -307,6 +329,16 @@ function reasonFor(gap, w) {
 const intOrNull = (v) => (Number.isInteger(v) ? v : null);
 
 /**
+ * A Delivery No. with no SIV that is still open to pay (see not_entered): still to pay
+ * as the AR shows it; or, its paying state not known, a positive total. Already ticked,
+ * paid, or a credit: no.
+ */
+function openToPay(payment, total) {
+  if (payment) return payment.state === 'to_pay';
+  return total > 0;
+}
+
+/**
  * @param {object}   o
  * @param {object[]} o.sivs        live SIVs as GET /incoming/sivs lists them: id,
  *                                 delivery_no, truck_day, truckload_id, and sivSummary's
@@ -332,6 +364,7 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
   const counting = read
     .filter((r) => Number(r.document_count) > 0)
     .map((r) => ({ id: r.id, at: timeOf(r.read_at), day: manilaDay(r.read_at) }));
+  const firstReadDay = counting.length ? counting[0].day : null;
   const wholeSummaryTimes = read.filter((r) => r.offsetting_outcome === 'all').map((r) => timeOf(r.read_at));
   const offsetUnknown = (line) => !wholeSummaryTimes
     .some((at) => at >= line.first_seen_at && at <= line.last_seen_at);
@@ -426,7 +459,7 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
       const gap = pkTotal - shouldAsk;
       const dueCompared = Boolean(dueDate && pkDue);
       const dueGap = dueCompared ? daysBetween(dueDate, pkDue) : null;
-      const amountDiffers = gap !== 0;
+      const amountDiffers = amountGapDiffers(gap);
       const dueDiffers = dueCompared && dueGap !== 0;
       return {
         ...out,
@@ -445,6 +478,11 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
     const from = addBusinessDays(truckDay, BUSINESS_DAYS_TO_REACH);
     const window = { expected_from: from, expected_to: dueDate };
     if (todayDay < from) return { ...base, ...window, outcome: 'not_checked', why: 'too_early', reading_at: null };
+    // The bill should have been on the AR before the app first read it: it may have come
+    // and gone, paid, before the app ever looked.
+    if (firstReadDay && from < firstReadDay) {
+      return { ...base, ...window, outcome: 'not_checked', why: 'not_read_while_open', before_first_reading: true, reading_at: null };
+    }
     if (!dueDate) return { ...base, ...window, outcome: 'not_checked', why: 'needs_terms', reading_at: null };
     if (dueDate < from) return { ...base, ...window, outcome: 'not_checked', why: 'due_before_reach', reading_at: null };
     const inside = counting.filter((r) => r.day && r.day >= from && r.day <= dueDate);
@@ -465,16 +503,19 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
     const counted = lines.filter(isCounted);
     const bills = billLines(lines);
     const own = bills[0] || lines[0];
+    const total = sum(counted.length ? counted : lines);
+    const payment = billPayment(lines, latest.id);
     notEntered.push({
       delivery_no: key, // as the paper prints it: no leading zero
       doc_date: own.doc_date,
       due_date: own.due_date,
-      total: sum(counted.length ? counted : lines),
+      total,
       only_remainder: !counted.length,
+      open_to_pay: openToPay(payment, total),
       maybe_remainder: bills.length > 1 && bills.some(offsetUnknown),
       lines,
       reading_at: latestTime(lines.map((l) => l.last_seen_at)),
-      payment: billPayment(lines, latest.id),
+      payment,
       maybe: [],
     });
   }
@@ -504,7 +545,8 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
     matches: of(onIt, 'matches').length,
     differs: of(onIt, 'differs').length,
     cant_compare: of(onIt, 'cant_compare').length,
-    not_entered: notEntered.length,
+    not_entered: notEntered.filter((b) => b.open_to_pay).length,
+    not_entered_other: notEntered.filter((b) => !b.open_to_pay).length,
     others: others.length,
     not_seen: notSeenNotYetDue.length,
   };
@@ -578,7 +620,7 @@ function ownBillDocDates({ documents = [], offsetting = [] } = {}) {
   return out;
 }
 
-const COMPACT_FIELDS = ['outcome', 'why', 'reading_at', 'pk_total', 'pk_due_date', 'should_ask', 'gap',
+const COMPACT_FIELDS = ['outcome', 'why', 'before_first_reading', 'reading_at', 'pk_total', 'pk_due_date', 'should_ask', 'gap',
   'amount_differs', 'due_compared', 'due_gap_days', 'due_differs', 'reason', 'missing', 'maybe', 'on_statement',
   'payment'];
 
@@ -591,5 +633,5 @@ function compactCheck(result) {
 }
 
 module.exports = {
-  BUSINESS_DAYS_TO_REACH, manilaDay, addBusinessDays, comparePartnerKonnect, compactCheck, ownBillDocDates,
+  BUSINESS_DAYS_TO_REACH, SMALL_GAP, amountGapDiffers, manilaDay, addBusinessDays, comparePartnerKonnect, compactCheck, ownBillDocDates,
 };

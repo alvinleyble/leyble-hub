@@ -6,9 +6,11 @@
 // (PartnerKonnect; the owners call its statement page the AR, so every word on screen
 // does too, while code names keep the old word). The app's figure is "the AR should
 // ask", the AR's own is "the AR asks". Every outcome is a word as well as a colour; only
-// "Differs" and "Not on the AR" wear the warning colour. Everything else is plain slate:
+// "Differs" and "Not in AR" wear the warning colour. Everything else is plain slate:
 // not a problem. An SIV not seen leaves the bar's count and the full list once its due
-// date has passed; the sheet goes on showing it.
+// date has passed; the sheet goes on showing it. The same thing gets the same words
+// everywhere: a bill on the AR with no SIV in the app is "not in Hub", an SIV the AR
+// never showed is "not in AR".
 
 import { formatPeso } from '../../../utils/money';
 import { toneClass } from '../../../utils/statusBadges';
@@ -24,27 +26,43 @@ export function arAmount(cents) {
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+// An amount difference smaller than this, either way, counts as matching: 1.00 peso, in
+// centavos (the AR's rounding of a BO credit can leave a centavo). The server's copy is
+// SMALL_GAP in server/src/lib/partnerKonnectCheck.js; keep the two in step.
+export const SMALL_GAP = 100;
+
+/** True for an amount difference (centavos) the check calls a difference. */
+export const gapDiffers = (gap) => Number.isFinite(gap) && Math.abs(gap) >= SMALL_GAP;
+
 export const OUTCOME = {
   matches:      { label: 'Matches',                    tone: 'green' },
   differs:      { label: 'Differs',                    tone: 'amber' },
   cant_compare: { label: "Can't compare yet",          tone: 'slate' },
-  not_seen:     { label: 'Not on the AR',              tone: 'amber' },
+  not_seen:     { label: 'Not in AR',                  tone: 'amber' },
   not_checked:  { label: 'Not checked',                tone: 'slate' },
-  not_entered:  { label: 'Not entered',                tone: 'slate' },
+  not_entered:  { label: 'Not in Hub',                 tone: 'slate' },
   others:       { label: 'Others',                     tone: 'slate' },
 };
 
 export const outcomeLabel = (outcome) => OUTCOME[outcome]?.label || '';
 export const outcomeTone = (outcome) => toneClass(OUTCOME[outcome]?.tone || 'slate');
 
+/** The outcomes in the Check filter's order (the first option, "All SIVs", is none). */
+export const CHECK_OUTCOMES = ['differs', 'matches', 'not_seen', 'cant_compare', 'not_checked'];
+
+/** "All SIVs": the first option of each filter on the sheet. */
+export const ALL_SIVS = 'All SIVs';
+
 // Paying, as the AR's locked checkboxes show it (server/src/lib/partnerKonnectPayment.js).
-// What the AR shows, not a reminder: no due dates, no "pay now". The colours follow an
-// order's own: open in blue (Pending), on its way in amber (In Transit), done in green
-// (Delivered). A bill whose state is not known gets no label at all.
+// What the AR shows, not a reminder: no due dates, no "pay now". A greyed-out checkbox
+// on a bill not yet shown as paid is "Previously ticked": paid already, or ticked for a
+// payment still to be made — the app reads only that the box is greyed out, never who
+// ticked it. The colours follow an order's own: open in blue (Pending), ticked in amber
+// (In Transit), done in green (Delivered). A bill whose state is not known gets no label.
 export const PAYMENT = {
-  to_pay: { label: 'Still to pay',       tone: 'blue' },
-  on_way: { label: 'Payment on its way', tone: 'amber' },
-  paid:   { label: 'Paid',               tone: 'green' },
+  to_pay: { label: 'Still to pay',      tone: 'blue' },
+  on_way: { label: 'Previously ticked', tone: 'amber' },
+  paid:   { label: 'Paid',              tone: 'green' },
 };
 
 /** The payment states in the filter's order. */
@@ -102,7 +120,7 @@ const NOT_CHECKED = {
   not_read_while_open: "The AR wasn't read while this bill was open.",
 };
 
-// Under every "Not on the AR": the app holds no payments, so it cannot tell a bill
+// Under every "Not in AR": the app holds no payments, so it cannot tell a bill
 // already paid, which leaves the statement, from one that is missing.
 const NOT_SEEN_MAYBE_PAID = 'If this bill was already paid, the AR has cleared it.';
 
@@ -114,10 +132,10 @@ const NO_TOTAL = {
   maybe_only_remainder: "This may be only what is left of the bill after an offset. The Offsetting Summary wasn't read whole.",
 };
 
-/** Under a "Not entered" bill whose lines may include what an offset left. */
+/** Under a "Not in Hub" bill whose lines may include what an offset left. */
 export const NOT_ENTERED_MAYBE_REMAINDER = "One of these lines may be what an offset left of the bill. The Offsetting Summary wasn't read whole.";
 
-/** Under a "Not entered" Delivery No. that shows only what an offset left of a bill. */
+/** Under a "Not in Hub" Delivery No. that shows only what an offset left of a bill. */
 export const NOT_ENTERED_ONLY_REMAINDER = "This is what is left of a bill after an offset, not a bill to enter. The amount is what is left, not the bill's total.";
 
 /**
@@ -214,8 +232,8 @@ export function checkedWords(counts) {
 export function otherCounts(counts) {
   const c = counts || {};
   return [
-    ['not_entered', c.not_entered, `${c.not_entered} not entered`],
-    ['not_seen', c.not_seen, `${c.not_seen} not seen`],
+    ['not_entered', c.not_entered, `${c.not_entered} not in Hub`],
+    ['not_seen', c.not_seen, `${c.not_seen} not in AR`],
     ['cant_compare', c.cant_compare, `${c.cant_compare} can't compare yet`],
     ['others', c.others, plural(c.others, 'other')],
   ].filter(([, n]) => n > 0).map(([kind, , label]) => ({ kind, label }));
