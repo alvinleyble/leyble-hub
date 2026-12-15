@@ -1,6 +1,6 @@
 # Paper Photos: Shrunk After 7 Days, Removed After 14
 
-**Status:** Settled (2026-12-14). Supersedes the photo part of [ADR 0022](0022-archived-sivs-and-shrunk-paper-photos.md); its 60-day archive stands.  
+**Status:** Settled (2026-12-14). Supersedes the photo part of [ADR 0022](0022-archived-sivs-and-shrunk-paper-photos.md); its 60-day archive stands. Replaced by [ADR 0026](0026-paper-photos-in-r2-and-to-enter.md) for every photo kept in R2: it holds only on a server with no R2 settings.  
 **Origin:** The owner, 2026-12-14: "honestly, the photos can be shrunk after 7 days, deleted after 14 days. we keep the papers real papers on site anyway." Asked whether a photo whose paper is not entered yet is an exception: "put the same days limit on a photo whose paper isnt entered yet, 14 days."  
 **Code:** the rule in [`server/src/lib/photoDays.js`](../../server/src/lib/photoDays.js) ⇄ [`client/src/utils/photoDays.js`](../../client/src/utils/photoDays.js) (kept in step, [`server/test/paper-photo-days.test.js`](../../server/test/paper-photo-days.test.js) runs both), the daily job in [`server/src/lib/paperPhotoShrink.js`](../../server/src/lib/paperPhotoShrink.js), migration [`068_paper_photo_removed.sql`](../../server/db/migrations/068_paper_photo_removed.sql), the device's own copies in [`client/src/offline/photoExpiry.js`](../../client/src/offline/photoExpiry.js)  
 **See also:** [CONTEXT.md, "Archived"](../../CONTEXT.md)

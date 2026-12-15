@@ -410,7 +410,10 @@ export default function TruckloadPanel({
                         </button>
                         {isOpen && (
                           <div className="border-t border-slate-300">
-                            {photos.sivs.get(paperNumberKey(d.delivery_no))?.length > 0 ? (
+                            {/* This device's copy, while it has one; once its 14 days are over, the
+                                server's (kept for years in R2, ADR 0026), which says itself if it went too. */}
+                            {photos.sivs.get(paperNumberKey(d.delivery_no))?.some((p) => !p.removedDay)
+                              || (photos.sivs.get(paperNumberKey(d.delivery_no))?.length > 0 && (d._unsynced || !/^\d+$/.test(String(d.id || '')))) ? (
                               <div className="px-4 pt-4">
                                 <PaperPhotoStrip photos={photos.sivs.get(paperNumberKey(d.delivery_no))} name={`SIV ${d.delivery_no}`} testId="siv-photos" />
                               </div>

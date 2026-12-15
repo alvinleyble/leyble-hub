@@ -106,6 +106,10 @@ _Avoid_: silent partial completion, a blocking list of every skipped order
 Many papers, often from several trucks, photographed in one go after the fact rather than as each truck arrives.
 _Avoid_: batch, bulk upload
 
+**To enter**:
+The list, on every device, of the sets of paper photos taken with "+ New SIV" → Camera or Gallery and not yet entered, grouped by the day they were taken. A set is read and reviewed on whichever device opens it, and only that device can Confirm it until another takes it over.
+_Avoid_: inbox, queue, unfinished, drafts
+
 **Daily reading**:
 The server's own reading of the AR, once each weekday between 4 pm and 6 pm Manila time, with the AR login kept on the server; distinct from a reading a person makes by signing in to the AR from the app's AR screen.
 _Avoid_: sync, auto-login, scrape, background reading
@@ -127,5 +131,5 @@ The one action that enters every clean SIV of a set of papers into stock and int
 _Avoid_: submit, save all, post
 
 **Archived**:
-An SIV past 60 days after the truck came: off Incoming Supplies' first screen and reached through a filter. Nothing about it is deleted, and it still counts everywhere else. Archiving decides nothing about its photos: every paper photo is shrunk 7 days and removed 14 days after the day it was added (ADR 0023); the real papers are kept on site.
+An SIV past 60 days after the truck came: off Incoming Supplies' first screen and reached through a filter. Nothing about it is deleted, and it still counts everywhere else. Archiving decides nothing about its photos: kept in R2, a paper photo is kept at full size for years (ADR 0026); kept in the database, it is shrunk 7 days and removed 14 days after the day it was added (ADR 0023). The real papers are kept on site.
 _Avoid_: deleted, hidden, old, expired

@@ -1,6 +1,6 @@
 // Paper photos kept 14 days (ADR 0023) — the device's half: a waiting paper goes with its
-// photos on the day after its oldest photo's fourteenth day and Incoming says how many in
-// one line; a waiting paper's card says the day its photo is kept until; a photo removed
+// photos on the day after its oldest photo's fourteenth day and "To enter" says how many in
+// one line (unless the server keeps photos for years, ADR 0026); a waiting paper's card says the day its photo is kept until; a photo removed
 // shows one plain line, never a broken picture, from the device's copy or the server's;
 // and a removed photo is never sent to the server or its second reader again. Every
 // number and paper here is invented (fixtures/syntheticPapers).
@@ -10,7 +10,7 @@ import { render, React, act } from './render.mjs';
 import { api } from '../src/api/client.js';
 import { ToastProvider } from '../src/components/ui/Toast.jsx';
 import { __resetMemoryBackend, nativeStore } from '../src/offline/nativeStore.js';
-import { SECOND_READER_OFF_KEY } from '../src/offline/keys.js';
+import { PHOTOS_KEPT_FOR_YEARS_KEY, SECOND_READER_OFF_KEY } from '../src/offline/keys.js';
 import { __clearOutbox } from '../src/offline/outbox.js';
 import { __resetIssuance } from '../src/offline/station.js';
 import { __clearBackOfficeCache } from '../src/offline/backOfficeCache.js';
@@ -26,6 +26,7 @@ import { manilaDay } from '../src/utils/sivArchive.js';
 import { TRUCK, paperRead, sivPages } from './fixtures/syntheticPapers.mjs';
 
 const IncomingPage = (await import('../src/pages/incoming/IncomingPage.jsx')).default;
+const ToEnterPage = (await import('../src/pages/incoming/ToEnterPage.jsx')).default;
 const { PaperPhotoStrip, ServerPaperPhoto } = await import('../src/pages/incoming/photo/PaperPhotos.jsx');
 const { SivReviewCard } = await import('../src/pages/incoming/photo/ReviewPaperCard.jsx');
 const { reviewState } = await import('../src/pages/incoming/photo/photoSession.js');
@@ -110,7 +111,7 @@ test('an entered paper\'s photos are not waiting: they are kept with the paper, 
 
 // ── Applying it on the device ────────────────────────────────────────────────
 
-test('day 15: the waiting papers go with their photos, their files and the server\'s copies too; Incoming says how many', async () => {
+test('day 15: the waiting papers go with their photos, their files and the server\'s copies too; To enter says how many', async () => {
   const [a1, a2] = sivDocs(TRUCK.sivA);
   const s = await saveSession(setOf([page(a1, DAY0), page(a2, DAY0)]));
   const paths = s.pages.map((p) => p.photo.path);
@@ -129,13 +130,13 @@ test('day 15: the waiting papers go with their photos, their files and the serve
   assert.deepEqual(serverDiscards, [{ ids: s.pages.map((p) => p.id), keep: [] }], 'the server\'s copies thrown away as for a set thrown away');
   assert.deepEqual(await expireOldPhotos({ now: DAY15 }), { kept: 0, waiting: 0 }, 'never twice');
 
-  // Incoming Supplies: the one line, and OK takes it away. No Continue: nothing is left.
-  const r = render(React.createElement(ToastProvider, null, React.createElement(IncomingPage, { now: DAY15 })));
+  // To enter: the one line, and OK takes it away. No set to open: nothing is left.
+  const r = render(React.createElement(ToastProvider, null, React.createElement(ToEnterPage, { now: DAY15 })));
   await settle(80);
   const notice = $(r.container, 'photofill-removed-notice');
   assert.ok(notice);
   assert.equal($(notice, 'photofill-removed').textContent, '2 photos not entered within 14 days were removed.');
-  assert.equal($(r.container, 'photofill-continue'), null);
+  assert.equal($(r.container, 'toenter-open'), null);
   await act(async () => { $(notice, 'photofill-removed-ok').click(); });
   await settle(40);
   assert.equal($(r.container, 'photofill-removed-notice'), null);
@@ -143,18 +144,40 @@ test('day 15: the waiting papers go with their photos, their files and the serve
   r.unmount();
 });
 
-test('Incoming runs the 14 days itself, and a set still waiting says the day its photos are kept until', async () => {
+test('To enter runs the 14 days itself, and a set still waiting says the day its photos are kept until', async () => {
   const [a1] = sivDocs(TRUCK.sivA);
   const [b1] = sivDocs(TRUCK.sivB);
   // SIV A from Nov 1 goes on Nov 16; SIV B from Nov 8 stays, kept until Nov 22.
   await saveSession(setOf([page(a1, DAY0), page(b1, manila('2026-11-08'))]));
-  const r = render(React.createElement(ToastProvider, null, React.createElement(IncomingPage, { now: DAY15 })));
+  const r = render(React.createElement(ToastProvider, null, React.createElement(ToEnterPage, { now: DAY15 })));
   await settle(80);
-  assert.ok($(r.container, 'photofill-continue'), 'the rest of the set is still there to continue');
-  assert.equal($(r.container, 'photofill-kept-until').textContent, 'Photos kept until Nov 22');
-  assert.equal($(r.container, 'photofill-removed').textContent, '1 photo not entered within 14 days was removed.');
-  assert.match($(r.container, 'photofill-unfinished').textContent, /1 photo · 1 paper read/);
+  const card = $(r.container, 'toenter-set');
+  assert.ok($(card, 'toenter-open'), 'the rest of the set is still there to open');
+  assert.equal($(card, 'photofill-kept-until').textContent, 'Photos kept until Nov 22');
+  assert.equal($(card, 'photofill-removed').textContent, '1 photo not entered within 14 days was removed.');
+  assert.equal($(card, 'toenter-set-count').textContent, '1 photo');
+  assert.equal($(card, 'toenter-set-status').textContent, 'Open here');
   assert.equal(filesRemoved.length, 1);
+  r.unmount();
+  // Incoming Supplies counts it on its button.
+  const inc = render(React.createElement(ToastProvider, null, React.createElement(IncomingPage, { now: DAY15 })));
+  await settle(80);
+  assert.equal($(inc.container, 'incoming-to-enter').textContent, 'To enter (1)');
+  assert.equal($(inc.container, 'photofill-unfinished'), null, 'no list of sets on Incoming itself');
+  inc.unmount();
+});
+
+test('a server that keeps photos for years (R2): a waiting paper is never removed, and no "kept until" is shown', async () => {
+  await nativeStore.setJson(PHOTOS_KEPT_FOR_YEARS_KEY, true);
+  const [a1] = sivDocs(TRUCK.sivA);
+  const s = await saveSession(setOf([page(a1, DAY0)]));
+  assert.deepEqual(await expireOldPhotos({ now: new Date(manila('2027-06-01')) }), { kept: 0, waiting: 0 });
+  assert.equal((await loadSession(s.id)).pages.length, 1, 'still there months later');
+  assert.deepEqual(filesRemoved, []);
+  const r = render(React.createElement(ToastProvider, null, React.createElement(ToEnterPage, { now: DAY15 })));
+  await settle(80);
+  assert.ok($(r.container, 'toenter-set'));
+  assert.equal($(r.container, 'photofill-kept-until'), null);
   r.unmount();
 });
 

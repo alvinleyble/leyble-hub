@@ -5,6 +5,7 @@ import {
 } from '../pages/incoming/photo/photoSession.js';
 import { removePhoto } from '../pages/incoming/photo/textReader.js';
 import { isRemoveDue } from '../utils/photoDays.js';
+import { photosKeptForYears } from './photoSets.js';
 
 // This device's photos of papers, kept 14 days after the day each was added — the same
 // limit as the server's copy (ADR 0023, utils/photoDays.js). The real papers are kept on
@@ -25,6 +26,11 @@ import { isRemoveDue } from '../utils/photoDays.js';
 //
 // The device does not shrink its copies at 7 days: only the server does. No reminder and
 // no notification is ever raised about any of this.
+//
+// A server that keeps its photos for years (R2, ADR 0026 — "To enter" says so) keeps a
+// waiting paper's photos too: then a waiting paper is never removed here, and only this
+// device's own copies of entered papers go after 14 days (the truckload then shows the
+// server's copy, PaperPhotos.jsx).
 
 const io = { removeFile: removePhoto, discardServer: discardServerPhotos };
 /** Tests only: stand-ins for the photo files and the server. */
@@ -64,6 +70,7 @@ async function expire(now) {
   }
 
   let waiting = 0;
+  if (await photosKeptForYears().catch(() => false)) return { kept, waiting };
   for (const s of await listSessions()) {
     if (s._done || open.has(s.id)) continue;
     const ids = expiringPageIds(s, now);

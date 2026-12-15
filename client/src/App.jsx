@@ -15,6 +15,7 @@ import OrdersPage from './pages/orders/OrdersPage';
 import OrderDetailPage from './pages/orders/OrderDetailPage';
 import IncomingPage from './pages/incoming/IncomingPage';
 import ArticlesPage from './pages/incoming/ArticlesPage';
+import ToEnterPage from './pages/incoming/ToEnterPage';
 import TicketsPage from './pages/tickets/TicketsPage';
 import AuditPage from './pages/audit/AuditPage';
 import SettingsPage from './pages/SettingsPage';
@@ -83,6 +84,7 @@ export function pageRoutes() {
       <Route path="/customers/*"  element={<CustomersPage />} />
       <Route path="/incoming"     element={<IncomingPage />} />
       <Route path="/incoming/articles" element={<ArticlesPage />} />
+      <Route path="/incoming/to-enter" element={<ToEnterPage />} />
       {/* Never mounted in a shipped build (config/features.js): /personnel falls to "*". */}
       {PERSONNEL_SCREEN && (
         <Route path="/personnel/*" element={<EverythingRoute><PersonnelPage /></EverythingRoute>} />

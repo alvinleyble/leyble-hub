@@ -38,6 +38,9 @@ import { isRemoveDue } from '../utils/photoDays.js';
 //                     again by itself; the person can ask again (retrySecondReadings).
 //
 // `photo_id` is the server's id for the page's photo; Confirm sends the ids with each SIV.
+// A page downloaded from a "To enter" set (offline/photoSets.js) is on the server
+// already: it carries its `photo_id`, is never sent again, and its reading request says
+// which paper the page is (the server kept it unread, as a 'page').
 
 export const RETRY_AFTER_MS = 2 * 60 * 1000;
 // Longer than the server waits for its reader (90 s, tried twice): a reading is slow by
@@ -97,16 +100,20 @@ export async function forgetSecondReadings(pageIds) {
 
 /**
  * A set thrown away (or a photo removed): its photos the server kept and that belong to
- * no SIV go too. Best effort and never queued — a photo left behind when this cannot
- * reach the server is harmless and is listed as such in the PR. The server keeps a
- * photo linked to an SIV whatever this asks.
+ * no SIV go too. Best effort and never queued here — a set's close carries the same list
+ * and is kept until the server has it (offline/photoSets.js). The server keeps a photo
+ * linked to an SIV whatever this asks.
  * @param {string[]} pageIds   the pages going away
  * @param {string[]} keepIds   pages that stay (a photo shared with one is not sent away)
+ * @param {object[]} [pages]   the pages themselves: one downloaded from "To enter" knows
+ *                             its photo's id with no record here
  */
-export async function discardServerPhotos(pageIds, keepIds = []) {
+export async function discardServerPhotos(pageIds, keepIds = [], pages = []) {
   const all = await loadSecondReadings();
-  const kept = new Set(keepIds.map((id) => all.get(id)?.photo_id).filter(Boolean));
-  const ids = [...new Set(pageIds.map((id) => all.get(id)?.photo_id).filter((id) => id && !kept.has(id)))];
+  const own = new Map((pages || []).filter((p) => p?.photo_id).map((p) => [p.id, p.photo_id]));
+  const idOf = (id) => all.get(id)?.photo_id || own.get(id) || null;
+  const kept = new Set(keepIds.map(idOf).filter(Boolean));
+  const ids = [...new Set(pageIds.map(idOf).filter((id) => id && !kept.has(id)))];
   await forgetSecondReadings(pageIds);
   for (const id of ids) api.del(`/incoming/photos/${id}`).catch(() => {});
 }
@@ -198,9 +205,11 @@ async function sendPage(session, page, record) {
   // A load manifest page: its photo is kept, and its reading is asked for after the SIV
   // pages' (askManifestReading), carrying the device's own.
   if (page.kind !== 'siv') return { ...r, state: 'waiting', why: null, next_at: null, device_reading: manifestDeviceReading(page.placed) };
+  const counter = page.placed?.header?.page || page.placed?.page || null;
   try {
     const out = await io.request(`/incoming/photos/${r.photo_id}/reading`, {
-      method: 'POST', body: JSON.stringify({}), timeoutMs: READING_TIMEOUT_MS,
+      // Which paper it is, for a page the server kept unread ("To enter").
+      method: 'POST', body: JSON.stringify({ kind: 'siv', page_n: counter?.n ?? null, page_of: counter?.of ?? null }), timeoutMs: READING_TIMEOUT_MS,
     });
     if (out?.reading) return { ...r, state: 'done', reading: out.reading, why: null, next_at: null };
     const why = out?.no_reading || 'unusable';
@@ -245,7 +254,12 @@ export function runSecondReadings() {
 async function askManifestReading(record) {
   try {
     const out = await io.request(`/incoming/photos/${record.photo_id}/reading`, {
-      method: 'POST', body: JSON.stringify({ device_reading: record.device_reading || null }), timeoutMs: READING_TIMEOUT_MS,
+      method: 'POST',
+      body: JSON.stringify({
+        kind: 'manifest', device_reading: record.device_reading || null,
+        page_n: record.device_reading?.page?.n ?? null, page_of: record.device_reading?.page?.of ?? null,
+      }),
+      timeoutMs: READING_TIMEOUT_MS,
     });
     if (!out?.reading && out?.no_reading === 'unreachable') {
       return { ...record, state: 'waiting', why: 'unreachable', next_at: Date.now() + RETRY_AFTER_MS };
@@ -261,7 +275,9 @@ async function askManifestReading(record) {
 }
 
 const due = (held) => !(held?.next_at && held.next_at > Date.now());
-const newRecord = (session, page) => ({ page_id: page.id, session_id: session.id, page_kind: page.kind, state: 'waiting', photo_id: null });
+const newRecord = (session, page) => ({
+  page_id: page.id, session_id: session.id, page_kind: page.kind, state: 'waiting', photo_id: page.photo_id || null,
+});
 
 /**
  * A set entered whole: its pages' records go, except a kept load manifest page whose
