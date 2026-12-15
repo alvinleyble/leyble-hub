@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useShowEverything } from '../../config/showEverything';
 import OfflineBanner from '../../components/ui/OfflineBanner';
 import Spinner from '../../components/ui/Spinner';
 import PriceChart from '../../components/priceHistory/PriceChart.jsx';
@@ -9,18 +8,16 @@ import { productHistory } from '../../utils/priceHistory.js';
 
 // "Price history" on a product in Inventory: Coca-Cola's MSRP and Discounted MSRP from
 // the SIVs entered under this product, beside Our price — the product's own listed
-// price, exactly as listed. Shown only while Settings' "Show everything" is on; off, the
-// panel is exactly what it was.
+// price, exactly as listed. Part of Incoming Supplies, so shown whichever way Settings'
+// "Show everything" is set, like the rest of Incoming.
 //
 // Readable without a connection from the copy this device held the last time this
 // product's history was opened (behind the banner naming its age).
 
 export default function ProductPriceHistory({ productId, listedPrice }) {
-  const { showEverything } = useShowEverything();
   const [state, setState] = useState({ loading: true, data: null, fromCache: false, cachedAt: null, failed: false });
 
   useEffect(() => {
-    if (!showEverything) return undefined;
     let live = true;
     setState((s) => ({ ...s, loading: !s.data }));
     loadProductPriceHistory(productId)
@@ -28,11 +25,10 @@ export default function ProductPriceHistory({ productId, listedPrice }) {
       .catch(() => { if (live) setState({ loading: false, data: null, fromCache: false, cachedAt: null, failed: true }); });
     return () => { live = false; };
     // A saved change to Our price reloads it, so the new step shows at once.
-  }, [productId, listedPrice, showEverything]);
+  }, [productId, listedPrice]);
 
   const history = useMemo(() => (state.data ? productHistory(state.data) : null), [state.data]);
 
-  if (!showEverything) return null;
 
   return (
     <section className="px-6 py-5 border-b border-slate-400" data-testid="product-price-history">

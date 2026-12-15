@@ -81,8 +81,8 @@ export function pageRoutes() {
       <Route path="/orders/:id"    element={<OrderDetailPage />} />
       <Route path="/inventory"    element={<InventoryPage />} />
       <Route path="/customers/*"  element={<CustomersPage />} />
-      <Route path="/incoming"     element={<EverythingRoute><IncomingPage /></EverythingRoute>} />
-      <Route path="/incoming/articles" element={<EverythingRoute><ArticlesPage /></EverythingRoute>} />
+      <Route path="/incoming"     element={<IncomingPage />} />
+      <Route path="/incoming/articles" element={<ArticlesPage />} />
       {/* Never mounted in a shipped build (config/features.js): /personnel falls to "*". */}
       {PERSONNEL_SCREEN && (
         <Route path="/personnel/*" element={<EverythingRoute><PersonnelPage /></EverythingRoute>} />

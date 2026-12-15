@@ -1,7 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { api } from '../api/client.js';
 import { loadWithCache, AR_DAILY_CACHE } from './backOfficeCache.js';
-import { useShowEverything } from '../config/showEverything.js';
 
 // The daily reading (ADR 0021): the server's own reading of the AR each weekday. This
 // module holds the server's last answer about it — on or off, whether a login is saved
@@ -104,15 +103,10 @@ export function arDailyAttention(status) {
   return { day: status.failure?.day || null, kind: status.failure?.kind || null, stopped: status.stopped || null };
 }
 
-/**
- * What needs attention for the Needs Attention details and the status light, or null.
- * Hidden — and nothing asked of the server — while Settings' "Show everything" is off,
- * like the rest of Incoming Supplies.
- */
+/** What needs attention for the Needs Attention details and the status light, or null. */
 export function useArDailyFailure() {
-  const { showEverything } = useShowEverything();
-  const { status } = useArDaily({ enabled: showEverything });
-  return showEverything ? arDailyAttention(status) : null;
+  const { status } = useArDaily();
+  return arDailyAttention(status);
 }
 
 // ── Words ────────────────────────────────────────────────────────────────────

@@ -16,7 +16,6 @@ import { PaymentPill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
 import { NOT_ON_THIS_DEVICE, PaperPhotoStrip, ServerPaperPhoto, usePaperPhotos } from './photo/PaperPhotos.jsx';
 import DeliveryFormModal from './DeliveryFormModal';
 import { DeleteForGoodDialog, TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
-import { useShowEverything } from '../../config/showEverything';
 import { manifestLine } from '../../utils/truckloadCheck.js';
 import {
   MANIFEST_LINE, MARKS, historyLabel, manifestLineWords, plural, statusLabel, statusTone, truckloadNumber,
@@ -34,12 +33,10 @@ export function Pill({ tone, children, testId }) {
 
 /**
  * The papers check's one line on the truckload: "Load manifest · All papers in", or the
- * article and the cases short. Nothing at all with no manifest read, and none while
- * Settings' "Show everything" is off (Incoming Supplies is hidden then).
+ * article and the cases short. Nothing at all with no manifest read.
  */
 export function ManifestLine({ line }) {
-  const { showEverything } = useShowEverything();
-  if (!line || !showEverything) return null;
+  if (!line) return null;
   const tone = line.all_in ? MANIFEST_LINE.allIn.tone : MANIFEST_LINE.gaps.tone;
   return (
     <p className="text-base text-slate-700 mt-1 break-words" data-testid="truckload-manifest-line"

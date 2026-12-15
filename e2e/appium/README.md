@@ -25,7 +25,7 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   applies or a substitution was made), and opening an item shows its detail view. Use any of
   these as the template for a new test.
 - `tests/trimmed-default.test.mjs` — the trimmed app a fresh install starts in (Settings'
-  "Show everything" off): four tabs, Settings alone in the menu, no In Transit / Delivered /
+  "Show everything" off): five tabs, Incoming among them, Settings alone in the menu, no In Transit / Delivered /
   Closed on Outgoing, no stock counts on Inventory, a hidden screen's route landing on
   Outgoing; then the switch on brings it all back and off trims it again.
 - `tests/concurrency.test.mjs` — two-device ADR 0019 coverage: one device saves an order

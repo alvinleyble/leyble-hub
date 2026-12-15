@@ -47,6 +47,9 @@ finding it. Nothing showed them what an update brought. The tablet is now the ma
    opens. When it is turned on, the showcase opens once, the first time Incoming is
    visible on that device for that person. The rule is general: each showcase carries
    the condition under which its feature is visible.
+   *Amended 2026-12-16:* Incoming Supplies is now shown with the switch off too, so the
+   first showcase's condition is always met and it opens on every device. The rule
+   itself stands for any later showcase of a feature behind the switch.
 
 What follows, decided by firstmate and read back to the owner:
 
@@ -114,6 +117,6 @@ What follows, decided by firstmate and read back to the owner:
   account, so a new showcase needs a new id or no one is shown it.
 - A clip is a picture of the app as it was recorded: when a showcased screen changes, the
   clip goes stale until it is recorded again. The script makes that one command.
-- The on-device (Appium) helpers close the popup wherever they turn "Show everything" on
-  or sign an account in with it on (`closeWhatsNew` in `e2e/appium/helpers/auth.js`), so
-  no existing test meets it.
+- The on-device (Appium) helpers close the popup wherever they sign an account in or
+  switch to one (`closeWhatsNew` in `e2e/appium/helpers/auth.js`), so no existing test
+  meets it.

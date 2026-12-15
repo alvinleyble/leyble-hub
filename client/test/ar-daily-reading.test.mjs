@@ -1,7 +1,8 @@
 // The AR daily reading on the device (offline/arDaily.js): Settings' "AR daily reading"
 // row in each of its states, the typed login sent once and kept nowhere, the failed
-// day's line in the Needs Attention details (and the status light), all hidden while
-// "Show everything" is off — and the reading body the server saves, the phone's own.
+// day's line in the Needs Attention details (and the status light), all shown whichever
+// way "Show everything" is set, like the rest of Incoming Supplies — and the reading body
+// the server saves, the phone's own.
 // Every login and value here is made up.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -264,19 +265,15 @@ test('after a refused stop, Settings offers Remove, and Remove clears the Needs 
   assert.equal(q(light, 'status-light').dataset.tone, 'green', 'the line is gone');
 });
 
-test('Settings shows the row only with Show everything on, apart from the one-tap row', async () => {
-  await setShowEverything(false);
-  let view = render(h(SettingsList, { userName: 'Josie', userId: 2, native: false }));
-  await settle();
-  assert.equal(q(view, 'settings-ar-daily'), null);
-  assert.equal(calls.filter((c) => c[1] === '/partnerkonnect/daily').length, 0, 'nothing asked of the server');
-  view.unmount();
-
-  await setShowEverything(true);
-  view = render(h(SettingsList, { userName: 'Josie', userId: 2, native: false }));
-  await settle();
-  assert.ok(q(view, 'settings-ar-daily'));
-  assert.match(q(view, 'settings-ar-daily').textContent, /^AR daily reading/);
+test('Settings shows the row with Show everything off or on', async () => {
+  for (const on of [false, true]) {
+    await setShowEverything(on);
+    const view = render(h(SettingsList, { userName: 'Josie', userId: 2, native: false }));
+    await settle();
+    assert.ok(q(view, 'settings-ar-daily'), `shown with the switch ${on ? 'on' : 'off'}`);
+    assert.match(q(view, 'settings-ar-daily').textContent, /^AR daily reading/);
+    view.unmount();
+  }
 });
 
 // ── Needs Attention: the failed day ──────────────────────────────────────────
@@ -326,15 +323,14 @@ test('stopped with no failed day on record: still said, and the light still red'
     'The daily reading has stopped (the AR did not answer the sign-in). Type the AR login again in Settings, AR daily reading');
 });
 
-test('the line is hidden, and the light unchanged, with Show everything off', async () => {
+test('the line shows, and the light turns red, with Show everything off too', async () => {
   await setShowEverything(false);
   answers.daily = () => saved({ failure: { day: '2026-12-14', kind: 'no_connection' } });
   const modal = render(h(NeedsAttentionModal, { onClose: () => {} }));
   const light = render(h(StatusLightButton));
   await settle();
-  assert.equal(q(modal, 'attention-ar-daily'), null);
-  assert.equal(q(light, 'status-light').dataset.tone, 'green');
-  assert.equal(calls.filter((c) => c[1] === '/partnerkonnect/daily').length, 0);
+  assert.equal(q(modal, 'attention-ar-daily-line').textContent, LINES.no_connection);
+  assert.equal(q(light, 'status-light').dataset.tone, 'red');
 });
 
 test('the light turns red for a failed day, and goes back once a later reading is in', async () => {

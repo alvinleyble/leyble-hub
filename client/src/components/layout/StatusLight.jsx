@@ -75,7 +75,7 @@ export function StatusLightButton() {
   const wrapRef = useRef(null);
   const { pathname } = useLocation();
   const { isOnline, waitingCount, needsAttentionCount } = useOfflineStatus();
-  // The AR daily reading's failed day or stop (only with Show everything on).
+  // The AR daily reading's failed day or stop.
   const arFailure = useArDailyFailure();
   const { checking, recentlyUpdated } = useSyncActivity();
   const { tone, label } = lightStatus({

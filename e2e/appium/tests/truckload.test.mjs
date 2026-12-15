@@ -5,7 +5,7 @@
 // leading zeros ignored) with each SIV's stock added once.
 //
 // Needs: an invented article match already remembered for TEST_ARTICLE_NO (any SIV
-// entered with it once) and the Incoming screen (Show everything). Never point this at
+// entered with it once). Never point this at
 // a shared or production database.
 import { execFileSync } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';

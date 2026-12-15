@@ -19,8 +19,8 @@ export const SHOWCASE = {
   // A new showcase needs a new id: the id is what each account is remembered to have seen.
   id: '2026-12-incoming-by-photo',
   feature: 'Incoming Supplies by photo',
-  // Incoming Supplies shows only while Settings' "Show everything" is on (decision 9).
-  isVisible: ({ showEverything }) => Boolean(showEverything),
+  // Incoming Supplies shows whichever way Settings' "Show everything" is set.
+  isVisible: () => true,
   slides: [
     {
       clip: addPapers,

@@ -27,8 +27,8 @@ export default function ShowEverythingSwitch() {
           </span>
           <span id="show-everything-detail" className="block break-words text-base text-slate-600">
             {showEverything
-              ? 'Showing every screen and step, including delivery stages, stock counts, Incoming, Tickets and Audit Log.'
-              : 'Off: only the screens used every day. Turn on to see delivery stages, stock counts, Incoming, Tickets and Audit Log.'}
+              ? 'Showing every screen and step, including delivery stages, stock counts, Tickets and Audit Log.'
+              : 'Off: only the screens used every day. Turn on to see delivery stages, stock counts, Tickets and Audit Log.'}
           </span>
         </span>
         <span className="flex shrink-0 items-center gap-2">
