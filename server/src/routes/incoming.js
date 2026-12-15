@@ -731,7 +731,8 @@ router.put('/empty-sizes/:name', async (req, res, next) => {
 //
 // Each row also carries `pk_check`: what the PartnerKonnect check found for that SIV
 // (lib/partnerKonnectCheck.js) and the time of the reading it rests on. Worked out on
-// every read, never stored. An app version from before the check ignores it.
+// every read, never stored. An app version from before the check ignores it. And
+// `reported_at`: when Report was last tapped on it (migration 070), or null.
 router.get('/sivs', async (req, res, next) => {
   try {
     const { check, sivs } = await loadPartnerKonnectCheck(db);
@@ -1233,6 +1234,69 @@ router.delete('/sivs/:id', async (req, res, next) => {
     return next(err);
   } finally {
     client.release();
+  }
+});
+
+// POST /api/v1/incoming/:id/reported — the Report button on an SIV that differs from
+// the AR was tapped (migration 070): it opened WhatsApp with the message and the photos,
+// for the person to send to Coca-Cola. The Hub cannot know whether it was sent.
+//
+// Body: optional `reported_at`, the device's time of the tap (an ISO time), which a
+// device that was offline sends later through its outbox; absent, the server's clock.
+// Never later than the server's clock. The day only moves forward: a report sent after
+// a newer one changes nothing, and so does a resend of the same one, so the outbox's
+// resends are safe without a retry key. Kept in the SIV's history when it moves.
+// → { id, reported_at, reported_by, reported_by_name }. 404 for no live SIV.
+router.post('/:id/reported', async (req, res, next) => {
+  try {
+    if (!/^\d+$/.test(String(req.params.id))) return res.status(404).json({ error: 'SIV not found' });
+    const raw = blankToNull(req.body?.reported_at);
+    if (raw !== null && Number.isNaN(Date.parse(raw))) {
+      return res.status(400).json({ error: 'reported_at must be a time' });
+    }
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows: [siv] } = await client.query(
+        `SELECT id, delivery_no, reported_at FROM supplier_deliveries
+          WHERE id = $1 AND voided_at IS NULL AND delivery_no IS NOT NULL FOR UPDATE`,
+        [req.params.id]
+      );
+      if (!siv) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'SIV not found' });
+      }
+      const { rows: [moved] } = await client.query(
+        `UPDATE supplier_deliveries
+            SET reported_at = LEAST(COALESCE($2::timestamptz, NOW()), NOW()), reported_by = $3
+          WHERE id = $1
+            AND (reported_at IS NULL OR reported_at < LEAST(COALESCE($2::timestamptz, NOW()), NOW()))
+          RETURNING id`,
+        [siv.id, raw, req.user.id]
+      );
+      if (moved) {
+        await logActivity(client, {
+          entityType: 'delivery', entityId: siv.id, action: 'reported',
+          summary: `${deliveryName(siv)} reported in WhatsApp`,
+          performedBy: req.user.id,
+        });
+      }
+      const { rows: [out] } = await client.query(
+        `SELECT sd.id, sd.reported_at, sd.reported_by, u.full_name AS reported_by_name
+           FROM supplier_deliveries sd LEFT JOIN users u ON u.id = sd.reported_by
+          WHERE sd.id = $1`,
+        [siv.id]
+      );
+      await client.query('COMMIT');
+      return res.json(out);
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    return next(err);
   }
 });
 

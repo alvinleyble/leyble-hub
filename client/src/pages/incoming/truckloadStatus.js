@@ -44,7 +44,7 @@ export const HISTORY_ACTION = {
 export const historyLabel = (action) => HISTORY_ACTION[action] || action;
 
 // The SIV's own history (piece 1), with the one action this piece adds.
-export const SIV_HISTORY_ACTION = { created: 'Entered', edited: 'Corrected', voided: 'Voided', moved: 'Moved' };
+export const SIV_HISTORY_ACTION = { created: 'Entered', edited: 'Corrected', voided: 'Voided', moved: 'Moved', reported: 'Reported' };
 
 /** "Load No 0051001" / "No Load No" — how a truckload is named: by the Load No its SIVs carry. */
 export function truckloadNumber(t) {

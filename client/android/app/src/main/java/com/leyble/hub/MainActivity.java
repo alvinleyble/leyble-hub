@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(PrinterPlugin.class);
         registerPlugin(TextReaderPlugin.class);
         registerPlugin(PartnerKonnectPlugin.class);
+        registerPlugin(WhatsAppSharePlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

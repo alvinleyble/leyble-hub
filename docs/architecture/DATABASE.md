@@ -172,7 +172,7 @@ Allocated on the first successful online sign-in of that person on that device. 
 
 > Rows are **never deleted**. When a tablet is retired, its letter stays held so the person's next device is guaranteed a fresh letter that has never been used (ADR 0017 #3).
 
-### 11. `supplier_deliveries` (008, altered by 029, 036, 039, 040)
+### 11. `supplier_deliveries` (008, altered by 029, 036, 039, 040, 070)
 Incoming stock events. `supplier_name`, `notes`, `received_at`, `created_by`. Soft-void columns
 `voided_at` / `voided_by` (029) — voiding reverses the restock and hides the row. Only a
 **voided** delivery can then be hard-deleted, on purpose, with its truckload or alone (065,
@@ -186,6 +186,9 @@ is what lets `server/src/lib/idempotency.js` cover both tables from one allowlis
 the middle keeps a delivery reference from ever being read as a customer's receipt number
 ([ADR 0015](../adr/0015-full-app-offline-accessibility-and-mutation-boundaries.md) §8,
 [ADR 0017](../adr/0017-receipt-numbers-keyed-to-user-accounts.md) #14).
+`reported_at` / `reported_by` (070): when Report was last tapped on an SIV that differs from
+the AR, and by whom — the Hub knows the button was tapped, not that the WhatsApp message was
+sent. Only ever moves forward (`POST /incoming/:id/reported`).
 
 ### 12. `supplier_delivery_items` (009, altered by 022)
 `delivery_id` (CASCADE), `product_id`, `quantity_received` NUMERIC(10,2) (022), `unit_cost`,

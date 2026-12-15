@@ -36,6 +36,14 @@
         </provider>
     </application>
 
+    <!-- The Report button on an SIV (WhatsAppSharePlugin.java) looks for WhatsApp, or
+         WhatsApp Business, to hand the message to: Android 11+ only lets an app see
+         another app it names here. -->
+    <queries>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+    </queries>
+
     <!-- Permissions -->
     <uses-permission android:name="android.permission.INTERNET" />
 

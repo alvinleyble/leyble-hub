@@ -67,6 +67,8 @@ const ACTIVITY_ACTION_LABELS = {
   device_letter_allocated: 'New Tablet',
   voided:         'Voided',
   moved:          'Moved',
+  // An SIV's difference from the AR reported in WhatsApp (migration 070).
+  reported:       'Reported',
   // A truckload's own actions (migration 054), in the words its screen uses.
   ...Object.fromEntries(Object.entries(TRUCKLOAD_HISTORY_ACTION)
     .filter(([k]) => !['created', 'edited', 'voided'].includes(k))),
