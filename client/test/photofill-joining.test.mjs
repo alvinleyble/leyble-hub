@@ -251,7 +251,7 @@ test('a blocked Confirm says what it waits on; a half SIV names its missing page
   const waitingSecond = rebuild(newSet([half]), seconds([{ page_id: half.id, page_kind: 'siv', state: 'waiting' }]));
   assert.deepEqual(confirmWaitsOn(reviewState(waitingSecond, { truckloads: [] })), ['SIV 800000101: waiting for its second reading.']);
   const stopped = rebuild(newSet([half]), seconds([{ page_id: half.id, page_kind: 'siv', state: 'stopped', why: 'limit' }]));
-  assert.deepEqual(confirmWaitsOn(reviewState(stopped, { truckloads: [] })), ['SIV 800000101: its second reading stopped. Tap “Try again” on it.']);
+  assert.deepEqual(confirmWaitsOn(reviewState(stopped, { truckloads: [] })), ['SIV 800000101: its second reading stopped. Tap “Try again”, or “Go on without the second reading”.']);
 
   // Several waiting: the stopped reading first, then the missing page, then the rest.
   const b1 = page(sivDocs(TRUCK.sivB)[0]);
@@ -433,7 +433,7 @@ test('on screen: a second reading that stopped is named as stopped, not as waiti
   assert.equal(view.$('review-second-waiting').dataset.state, 'stopped');
   assert.match(view.$('photofill-summary').textContent, /The second reading of 1 SIV stopped\./);
   assert.doesNotMatch(view.$('photofill-summary').textContent, /Waiting/);
-  assert.equal(view.$('photofill-waits-on').textContent, 'SIV 800000102: its second reading stopped. Tap “Try again” on it.');
+  assert.equal(view.$('photofill-waits-on').textContent, 'SIV 800000102: its second reading stopped. Tap “Try again”, or “Go on without the second reading”.');
   assert.ok(view.$('photofill-confirm').disabled);
   view.unmount();
 });

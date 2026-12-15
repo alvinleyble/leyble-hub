@@ -62,7 +62,10 @@ export function sivFigures(spec) {
  * The pages of one SIV.
  * @param {object} spec  { delivery_no, order_no, load_no, date:'MM/DD/YYYY', terms,
  *   items:[{ article, desc, cases, price, disc }], empties:[{ code, desc, del, ret, net, deposit }],
- *   rule:'plain'|'one_percent', pages:1|2, printed:{ total?, products?, ... } (overrides) }
+ *   rule:'plain'|'one_percent', pages:1|2, printed:{ total?, products?, ... } (overrides; a
+ *   printed figure set to null is printed blank),
+ *   emptiesBlock: true  (print the EMPTIES block even with no row, as the paper does),
+ *   summaryRow: px between the TRANSACTION SUMMARY lines (default ROW) }
  * @returns {Array<paper>}  one paper per page
  */
 export function sivPages(spec) {
@@ -120,7 +123,7 @@ export function sivPages(spec) {
     txt(t, peso(printed.products), W - 100, y, { anchor: 'end' });
     y += ROW * 2;
 
-    if (f.empties.length) {
+    if (f.empties.length || spec.emptiesBlock) {
       txt(t, 'EMPTIES', 400, y, { bold: true });
       txt(t, 'DEL', 900, y, { anchor: 'end', bold: true });
       txt(t, 'RET', 1020, y, { anchor: 'end', bold: true });
@@ -140,22 +143,23 @@ export function sivPages(spec) {
       }
       y += 10;
       txt(t, 'TOTAL EMPTIES', 90, y, { bold: true });
-      txt(t, `>>${printed.empties_count}<<`, 1140, y, { anchor: 'end' });
-      txt(t, `>${peso(printed.empties_amount)}<`, W - 100, y, { anchor: 'end' });
+      if (printed.empties_count !== null) txt(t, `>>${printed.empties_count}<<`, 1140, y, { anchor: 'end' });
+      if (printed.empties_amount !== null) txt(t, `>${peso(printed.empties_amount)}<`, W - 100, y, { anchor: 'end' });
       y += ROW * 2;
     }
 
     txt(t, 'TRANSACTION SUMMARY', 90, y, { bold: true });
     y += ROW + 10;
+    const sRow = spec.summaryRow || ROW;
     txt(t, 'Products', 1050, y);
     txt(t, peso(printed.products), W - 100, y, { anchor: 'end', id: 'products' });
-    y += ROW;
+    y += sRow;
     txt(t, 'Discount', 1050, y);
     txt(t, peso(-printed.discount), W - 100, y, { anchor: 'end' });
-    y += ROW;
+    y += sRow;
     txt(t, 'Containers', 1050, y);
-    txt(t, peso(printed.containers), W - 100, y, { anchor: 'end' });
-    y += ROW;
+    if (printed.containers !== null) txt(t, peso(printed.containers), W - 100, y, { anchor: 'end', id: 'containers' });
+    y += sRow;
     txt(t, 'Total', 1050, y, { bold: true });
     txt(t, peso(printed.total), W - 100, y, { anchor: 'end', bold: true, id: 'total' });
     y += ROW * 2;

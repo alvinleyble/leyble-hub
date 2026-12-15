@@ -60,7 +60,9 @@ export function arStanding(v, { arCheck = null, truckDay = null } = {}) {
   if (would === null || would === undefined) return { kind: 'differs', ar: bill.total, would: null, gap: null };
   if (would !== bill.total) return { kind: 'differs', ar: bill.total, would, gap: bill.total - would };
   const why = arReturnsOn(form) ? 'ar-returns'
-    : v.paper.second?.state !== 'both' ? 'second'
+    // A page of a two-reading SIV the person went on without (secondFor's `one`)
+    // stands on one reading too.
+    : (v.paper.second?.state !== 'both' || v.paper.second?.one) ? 'second'
       : productWaiting(form) ? 'product' : null;
   return why ? { kind: 'matchesOnly', why, ar: bill.total, would, gap: 0 } : { kind: 'agrees', ar: bill.total, would, gap: 0 };
 }

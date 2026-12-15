@@ -19,8 +19,8 @@ import { applyEmptiesDeposits } from '../sivForm.js';
 import { TruckloadDayDialog, fmtDay } from '../TruckloadDialogs.jsx';
 import { plural, truckloadNumber } from '../truckloadStatus.js';
 import {
-  addPhotos, answerDay, applyAnswers, canFinish, confirmSession, confirmWaitsOn, enteredWhere, finished, matchQuestions,
-  newSession, pagesToDiscard, setTally,
+  addPhotos, answerDay, applyAnswers, canFinish, confirmSession, confirmWaitsOn, enteredWhere, finished, goOnWithoutSecond, matchQuestions,
+  newSession, pagesToDiscard, setTally, wentOnWithout,
   paperKeptUntil, readWaiting, rebuild, removePage, resumeSession, reviewState,
 } from './photoSession.js';
 import { chooseValue } from './reviewMarks.js';
@@ -195,12 +195,14 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   }, [secondsKnown, loaded, update]);
   const readPages = (session?.pages || []).filter((p) => p.state === 'read').map((p) => p.id).join(',');
   useEffect(() => { if (readPages) runSecondReadings().catch(() => {}); }, [readPages]);
-  // Opening the screen asks again for the pages whose second reading stopped, once.
+  // Opening the screen asks again for the pages whose second reading stopped, once —
+  // never one the person chose to go on without (they tap Try again for that).
   const retriedOnOpen = useRef(false);
   useEffect(() => {
     if (retriedOnOpen.current || !session || !seconds) return;
     retriedOnOpen.current = true;
-    const stopped = session.pages.filter((p) => seconds.records.get(p.id)?.state === 'stopped').map((p) => p.id);
+    const without = wentOnWithout(session);
+    const stopped = session.pages.filter((p) => seconds.records.get(p.id)?.state === 'stopped' && !without.has(p.id)).map((p) => p.id);
     if (stopped.length) retrySecondReadings(stopped).catch(() => {});
   }, [session, seconds]);
 
@@ -480,7 +482,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                      photosRemoved={v.paper.pageIds.every((id) => pages.find((p) => p.id === id)?.removed_at)}
                      sizes={sizes} onSizes={setSizes} deposits={deposits} truckDay={dayOfPaper(v.paper)} arCheck={arCheck}
                      onChoose={(fieldId, value) => onPaper(v.paper.id)((p) => chooseValue(p, fieldId, value))}
-                     onRetry={() => retrySecondReadings(v.paper.pageIds).catch(() => {})} />
+                     onRetry={() => retrySecondReadings(v.paper.pageIds).catch(() => {})}
+                     onGoOn={() => update((s) => rebuild(goOnWithoutSecond(s, v.paper.pageIds, secondsRef.current?.records), secondsRef.current))} />
     );
   };
 

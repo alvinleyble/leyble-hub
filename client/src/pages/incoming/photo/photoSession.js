@@ -191,7 +191,8 @@ function setPage(session, id, patch) {
  */
 export function rebuild(session, seconds = null) {
   const heads = seconds ? secondHeads(seconds.records, session.secondHeads) : (session.secondHeads || null);
-  const { papers, setAside, repeats } = buildReviewPapers(session.pages, session.papers, seconds, { heads });
+  const { papers, setAside, repeats } = buildReviewPapers(session.pages, session.papers, seconds,
+    { heads, oneReading: session.oneReading || null });
   return { ...session, papers, setAside, repeats, ...(heads ? { secondHeads: heads } : {}) };
 }
 
@@ -206,6 +207,22 @@ export const reading = (session) => session.pages.some((p) => p.state === 'waiti
 
 // The second reading's states that keep a paper waiting (secondRead.js secondFor).
 export const SECOND_WAITS = new Set(['waiting', 'stopped']);
+
+/**
+ * The person chose to go on without a second reading that stopped: those pages stand on
+ * the tablet's own reading (secondRead.js secondFor, state 'one'), the choice is kept
+ * with the set — so opening it again does not ask the second reader again by itself —
+ * and Try again stays there. A usable reading arriving later is used as usual.
+ * @param {string[]} pageIds   the paper's pages
+ * @param {Map} [records]      the second readings: only a page whose reading stopped is chosen
+ */
+export function goOnWithoutSecond(session, pageIds, records = null) {
+  const stopped = pageIds.filter((id) => !records || records.get(id)?.state === 'stopped');
+  return { ...session, oneReading: [...new Set([...(session.oneReading || []), ...stopped])] };
+}
+
+/** The pages whose stopped second reading the person went on without. */
+export const wentOnWithout = (session) => new Set(session?.oneReading || []);
 
 // ── The review ──────────────────────────────────────────────────────────────
 
@@ -760,7 +777,7 @@ export function confirmWaitsOn(state) {
     if (v.clean) continue;
     const name = sivName(v.paper);
     const st = v.paper.second?.state;
-    if (st === 'stopped') { out.push(`${name}: its second reading stopped. Tap “Try again” on it.`); continue; }
+    if (st === 'stopped') { out.push(`${name}: its second reading stopped. Tap “Try again”, or “Go on without the second reading”.`); continue; }
     if (st === 'waiting') { out.push(`${name}: waiting for its second reading.`); continue; }
     const missing = v.blocking.find((m) => m.id === 'pages:missing');
     const pages = missingPages(v.paper.pages || []);

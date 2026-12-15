@@ -13,7 +13,8 @@
 // Total cases, Products, Discount, the EMPTIES totals) ride beside the form as `printed`,
 // so the review screen can check them and the person can correct them.
 
-import { paperNumberKey } from '../../../utils/sivTotals.js';
+import { paperNumberKey, toCentavos } from '../../../utils/sivTotals.js';
+import { isCutOff } from '../../../utils/paperFigures.js';
 import { centsText, figureText } from './readText.js';
 import { sivDateToIso } from './sivRead.js';
 import { fullRowsFromLines, sivToFormState, withFullRows, DEFAULT_SUPPLIER } from '../sivForm.js';
@@ -232,6 +233,8 @@ export function joinSivPages(group) {
     discount: figureText(summary.discount),
     empties_count: first(pl.map((p) => p.empties?.total_count)),
     empties_amount: figureText(first(pl.map((p) => p.empties?.total_amount))),
+    // A page whose EMPTIES block the tablet saw with nothing in it (sivRead.js).
+    ...(pl.some((p) => p.empties?.shown_empty) ? { empties_shown_empty: true } : {}),
   };
   // What the paper should have had, for marking a blank. Header on every SIV; the
   // table's values where the table was found; the summary where it was found.
@@ -343,6 +346,27 @@ export function joinManifestPages(group) {
 }
 
 const blank = (v) => v === null || v === undefined || String(v).trim() === '';
+const centsOf = (v) => { try { return toCentavos(v); } catch { return undefined; } };
+
+/**
+ * What one reading of an SIV's pages says of its EMPTIES block:
+ *   'rows'   it read a row, or a total that is not zero
+ *   'none'   no page has an EMPTIES block (the second reader says this of any page
+ *            with no row: it does not tell a block with no row from none)
+ *   'empty'  a block with no row whose total reads zero (">>0<<", ">0.00<"), or whose
+ *            layout shows it empty (sivRead.js `shown_empty`)
+ *   null     a block with no row and nothing read in its total: it cannot say
+ */
+export function emptiesSay(joined) {
+  if (joined.siv.empties.length) return 'rows';
+  const { empties_amount: amount, empties_count: count } = joined.printed;
+  const amountCents = blank(amount) || isCutOff(amount) ? null : centsOf(amount);
+  const countN = blank(count) ? null : Number(count);
+  if ((!blank(amount) && (isCutOff(amount) || amountCents !== 0)) || (countN !== null && countN !== 0)) return 'rows';
+  if (!joined.found.empties) return 'none';
+  if (amountCents === 0 || countN === 0 || joined.printed.empties_shown_empty) return 'empty';
+  return null;
+}
 
 /**
  * A joined SIV → the review screen's paper: the form state (through sivToFormState, the
@@ -353,25 +377,34 @@ export function sivReviewPaper(group, { id, second = null, isKnownArticle = null
   // With the second reader's reading in, the two are put together (secondRead.js);
   // without one the paper is the tablet's reading alone, exactly as before.
   let joined = joinSivPages(group);
+  const tabletSays = emptiesSay(joined);
+  let secondSays = null;
   let differ = [];
   let concluded = [];
   let impossible = [];
+  let agreed = [];
   const pages = missingPages(group.pages || []);
   const allPages = pages.known && !pages.missing.length;
   if (second?.state === 'both') {
-    const merged = mergeJoined(joined, joinSivPages({ ...group, placed: second.placed }),
-      { allPages: !(pages.known && pages.missing.length), isKnownArticle });
+    const other = joinSivPages({ ...group, placed: second.placed });
+    secondSays = emptiesSay(other);
+    const merged = mergeJoined(joined, other, { allPages: !(pages.known && pages.missing.length), isKnownArticle });
     joined = merged;
     differ = merged.differ;
     concluded = merged.concluded;
     impossible = merged.impossible;
+    agreed = merged.agreed;
   }
   const { siv, printed, expected, found } = joined;
-  // Every page is here by its "Page n of n" and none has an EMPTIES block: nothing was
-  // charged for containers, so Containers is 0 (sivForm.js containersOf). With a page
-  // missing nothing is concluded — the EMPTIES block may be on it.
-  const noEmptiesBlock = allPages && found.items && !found.empties && !siv.empties.length;
-  const form = sivToFormState(noEmptiesBlock ? { ...siv, no_empties_block: true } : siv);
+  // Every page is here by its "Page n of n", and none has an EMPTIES block, or its
+  // EMPTIES block has no row and its total reads zero (or prints nothing): nothing was
+  // charged for containers, so Containers is 0 (sivForm.js containersOf). Each reading
+  // must say so. With a page missing nothing is concluded — the rows may be on it.
+  const noEmpties = (says) => says === 'none' || says === 'empty';
+  const noEmptiesBlock = allPages && found.items && !siv.empties.length
+    && noEmpties(tabletSays) && (secondSays === null || noEmpties(secondSays));
+  const form = sivToFormState(noEmptiesBlock
+    ? { ...siv, no_empties_block: tabletSays === 'none' && secondSays !== 'empty' ? true : 'empty' } : siv);
   // sivToFormState gives a blank first line when the paper had none; keep the lists
   // aligned with what was read.
   const readLines = siv.lines.length;
@@ -448,7 +481,18 @@ export function sivReviewPaper(group, { id, second = null, isKnownArticle = null
     fieldId: x.scope === 'line' ? (form.lines[x.index] ? `line:${form.lines[x.index]._key}:${x.field}` : null) : x.field,
     value: x.value, other: x.other,
   })).filter((x) => x.fieldId);
-  paper.second = { state: second?.state || 'off', why: second?.why || null };
+  // Taken together because exactly one way of taking them makes every printed sum agree
+  // (secondRead.js): each with the reading it came from, by the review screen's field id.
+  const fieldIdOf = (a) => {
+    if (a.scope === 'line' || a.scope === 'pline') return form.lines[a.index] ? `line:${form.lines[a.index]._key}:${a.field}` : null;
+    if (a.scope === 'empties') return form.empties[a.index] ? `empties:${form.empties[a.index]._key}:${a.field}` : null;
+    return a.field;
+  };
+  paper.agreed = agreed.map((a) => ({ fieldId: fieldIdOf(a), value: String(a.value), from: a.from })).filter((a) => a.fieldId);
+  paper.second = {
+    state: second?.state || 'off', why: second?.why || null,
+    ...(second?.one ? { one: true } : {}), ...(second?.retrying ? { retrying: true } : {}),
+  };
   // The rows written by hand in the RETURNS box, as the second reader read them, or null
   // when no reading read the box. Only ever suggested (returnsSuggest.js): nothing goes
   // under Returns until a person taps "Use these returns".
@@ -518,8 +562,12 @@ function carryEdits(before, fresh) {
  *                               so of two real-looking article numbers a known one fills the box }.
  *                             Left out, a paper already built is kept as it is and a new
  *                             one stands on the tablet's reading alone until they are given.
+ * @param {object} [opts]
+ * @param {string[]} [opts.oneReading]  pages whose stopped second reading the person went
+ *                             on without (photoSession.js goOnWithoutSecond)
  */
-export function buildReviewPapers(pages, previous = [], seconds = null, { heads = null } = {}) {
+export function buildReviewPapers(pages, previous = [], seconds = null, { heads = null, oneReading: chosen = null } = {}) {
+  const oneReading = chosen?.length ? new Set(chosen) : null;
   // An entered SIV is never rebuilt, and its pages never move: they are not joined again.
   const prevSivs = previous.filter((p) => p.kind === 'siv');
   const entered = prevSivs.filter((p) => p.entered);
@@ -533,9 +581,9 @@ export function buildReviewPapers(pages, previous = [], seconds = null, { heads 
   const known = seconds?.known instanceof Map && seconds.known.size ? seconds.known : null;
   const isKnownArticle = known ? (v) => known.has(paperNumberKey(v)) : null;
   for (const g of sivs) {
-    const second = seconds ? secondFor(g, seconds.records, { serverOff: seconds.serverOff }) : null;
+    const second = seconds ? secondFor(g, seconds.records, { serverOff: seconds.serverOff, oneReading }) : null;
     // The known articles count once they are in: a paper built before is rebuilt with them.
-    const sig = second ? `${second.state}:${g.pageIds.map((id) => seconds.records.get(id)?.at || '-').join(',')}${known ? ':k' : ''}` : 'off';
+    const sig = second ? `${second.state}${second.one ? '1' : ''}:${g.pageIds.map((id) => seconds.records.get(id)?.at || '-').join(',')}${known ? ':k' : ''}` : 'off';
     const same = prevByPages.get(g.pageIds.join('|'));
     if (same && (!seconds || (same.secondSig || 'off') === sig) && sameApart(same.apart, g.apart)) { papers.push(same); continue; }
     const fresh = sivReviewPaper(g, { second, isKnownArticle });
