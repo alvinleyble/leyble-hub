@@ -44,6 +44,17 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    // The staging app (ANDROID_APPLICATION_ID com.leyble.hub.staging, set by
+    // deploy-play-staging.yml) sits beside the real one on the same tablet, so it wears a
+    // black-and-white copy of the launcher icon (src/staging/res). The build types' own
+    // resources outrank main's, so the grey icons replace the colour ones only in that
+    // build; with no application id set, the app keeps its colour icon.
+    if ((System.getenv("ANDROID_APPLICATION_ID") ?: "").endsWith(".staging")) {
+        sourceSets {
+            debug.res.srcDirs += 'src/staging/res'
+            release.res.srcDirs += 'src/staging/res'
+        }
+    }
     buildTypes {
         debug {
             buildConfigField "String", "PK_TEST_LOGIN_ORIGIN", "\"${System.getenv('PK_TEST_LOGIN_ORIGIN') ?: ''}\""
