@@ -75,14 +75,48 @@ async function listSivs(runner) {
   }));
 }
 
+// The rows as read of the readings either side of each of the store's own payments' first
+// sighting (lib/partnerKonnectPayment.js's "The bills a payment covers"): for every line
+// taking money off on the statement as last read, the reading that first showed it and
+// the last reading that counts before that one. A handful of readings, and only the
+// fields that rule reads, whatever the number of readings kept.
+const PAYMENT_READING_ROWS = `
+  WITH latest AS (
+    SELECT id FROM partnerkonnect_readings WHERE outcome = 'read' ORDER BY read_at DESC, id DESC LIMIT 1
+  ), firsts AS (
+    SELECT DISTINCT r.id, r.read_at
+      FROM partnerkonnect_documents d
+      JOIN latest ON d.last_seen_reading_id = latest.id
+      JOIN partnerkonnect_readings r ON r.id = d.first_seen_reading_id
+     WHERE d.invoice_amount < 0
+  ), wanted AS (
+    SELECT id FROM firsts
+    UNION
+    SELECT b.id FROM firsts f CROSS JOIN LATERAL (
+      SELECT p.id FROM partnerkonnect_readings p
+       WHERE p.outcome = 'read' AND p.document_count > 0 AND p.read_at < f.read_at
+       ORDER BY p.read_at DESC, p.id DESC LIMIT 1
+    ) b
+  )
+  SELECT r.id,
+         (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                   'kind', e->'kind', 'document_no', e->'document_no', 'assignment_no', e->'assignment_no',
+                   'reference_no', e->'reference_no', 'invoice_amount', e->'invoice_amount',
+                   'amount_paid', e->'amount_paid', 'offsetting_amount', e->'offsetting_amount',
+                   'open_amount', e->'open_amount', 'locked', e->'locked')), '[]'::jsonb)
+            FROM jsonb_array_elements(r.rows) e
+           WHERE e->>'kind' = 'document') AS rows
+    FROM partnerkonnect_readings r JOIN wanted w ON w.id = r.id`;
+
 /** Every kept PartnerKonnect document, offsetting record and successful reading. */
 async function loadPartnerKonnectKept(runner) {
-  const [{ rows: documents }, { rows: offsetting }, { rows: readings }] = await Promise.all([
+  const [{ rows: documents }, { rows: offsetting }, { rows: readings }, { rows: readingRows }] = await Promise.all([
     runner.query(
       `SELECT document_no, to_char(doc_date, 'YYYY-MM-DD') AS doc_date, reference_no, assignment_no,
               delivery_no, to_char(due_date, 'YYYY-MM-DD') AS due_date, invoice_amount::text AS invoice_amount,
               amount_paid::text AS amount_paid, offsetting_amount::text AS offsetting_amount,
-              open_amount::text AS open_amount, checkbox_locked, first_seen_at, last_seen_reading_id, last_seen_at
+              open_amount::text AS open_amount, checkbox_locked, first_seen_at, first_seen_reading_id,
+              last_seen_reading_id, last_seen_at
          FROM partnerkonnect_documents`
     ),
     runner.query('SELECT adjustment_no, clearing_document_no, ara_remarks FROM partnerkonnect_offsetting_records'),
@@ -91,8 +125,9 @@ async function loadPartnerKonnectKept(runner) {
               to_char(statement_as_of, 'YYYY-MM-DD') AS statement_as_of
          FROM partnerkonnect_readings WHERE outcome = 'read'`
     ),
+    runner.query(PAYMENT_READING_ROWS),
   ]);
-  return { documents, offsetting, readings };
+  return { documents, offsetting, readings, readingRows };
 }
 
 /**

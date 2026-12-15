@@ -3,8 +3,9 @@ import NavIcon from '../../../components/layout/NavIcon';
 import OfflineBanner from '../../../components/ui/OfflineBanner';
 import { fmtDay } from '../TruckloadDialogs.jsx';
 import {
-  NOT_ENTERED_MAYBE_REMAINDER, NOT_ENTERED_ONLY_REMAINDER, billsAndTotal, checkedWords, gapWords, outcomeDetails,
-  outcomeLabel, outcomeTone, paymentLabel, paymentTone, peso, plural, readWhen, reasonWords,
+  NOT_ENTERED_MAYBE_REMAINDER, NOT_ENTERED_ONLY_REMAINDER, billsAndTotal, cantTieWords, checkedWords, gapWords,
+  outcomeDetails, outcomeLabel, outcomeTone, paymentDifferenceWords, paymentLabel, paymentTone, peso, plural,
+  readWhen, reasonWords,
 } from './checkWords.js';
 
 // The full list behind the bar on the AR screen: every bill on the statement
@@ -26,10 +27,105 @@ export function PaymentPill({ state, className = '', ...props }) {
   return <span className={`${PILL} ${paymentTone(state)} ${className}`} {...props}>{paymentLabel(state)}</span>;
 }
 
+// One line of a payment's figures: words on the left, an amount that never wraps on the right.
+function Figure({ label, value, strong = false, testId }) {
+  return (
+    <span className="flex items-baseline justify-between gap-3">
+      <span className="text-base text-slate-800">{label}</span>
+      <span className={`text-base tabular-nums whitespace-nowrap text-slate-900 ${strong ? 'font-bold' : ''}`} data-testid={testId}>
+        {value}
+      </span>
+    </span>
+  );
+}
+
+const billName = (l) => (l.delivery_no ? `Delivery No. ${l.delivery_no}` : `Document No. ${l.document_no}`);
+
+// What a covered bill shows on the AR now, when it is no longer the line it was.
+function nowWords(l) {
+  if (l.now === 'replaced' && l.by) return `No longer on the AR. In its place: ${l.by.document_no}, ${peso(l.by.amount)}.`;
+  if (l.now !== 'left') return null;
+  const now = l.same_delivery_now || [];
+  if (!now.length) return 'No longer on the AR.';
+  return `No longer on the AR. Under the same Delivery No. the AR now shows ${now
+    .map((d) => `${d.document_no}, ${peso(d.amount)}`).join('; ')}.`;
+}
+
+/**
+ * The bills a payment covers, as the readings either side of its first sighting show it
+ * (server/src/lib/partnerKonnectPayment.js, paymentBills): each bill with the amount it
+ * showed when it was marked, their total, and the difference from the payment; then,
+ * when the AR has changed those bills since, what they show now. Or, where the readings
+ * cannot say, that the app cannot tell, and why.
+ */
+function PaymentBills({ payment }) {
+  const b = payment.bills;
+  if (!b) return null;
+  if (!b.known) {
+    return <span className="block text-base text-slate-800" data-testid="pk-payment-cant-tie">{cantTieWords(b)}</span>;
+  }
+  const changed = b.now_total !== null && b.now_total !== undefined && b.now_total !== b.total;
+  const left = b.lines.some((l) => l.now === 'left');
+  return (
+    <span className="mt-1 flex flex-col gap-1 rounded-lg border border-slate-300 bg-slate-50 p-3" data-testid="pk-payment-bills">
+      <span className="text-sm text-slate-700">
+        Bills marked for this payment, between the readings of {fmtDay(b.from_read_at)} and {fmtDay(b.to_read_at)}
+      </span>
+      {b.lines.map((l) => (
+        <span key={l.document_no} className="flex flex-col" data-testid="pk-payment-bill">
+          <Figure label={billName(l)} value={peso(l.amount)} />
+          {nowWords(l) && <span className="text-sm text-slate-700" data-testid="pk-payment-bill-now">{nowWords(l)}</span>}
+        </span>
+      ))}
+      <span className="border-t border-slate-300" />
+      <Figure label={b.lines.length === 1 ? 'This bill' : `These ${plural(b.lines.length, 'bill')}`} value={peso(b.total)} strong testId="pk-payment-bills-total" />
+      <span className="text-base font-semibold text-slate-900" data-testid="pk-payment-difference">
+        {paymentDifferenceWords(b.difference, { what: b.lines.length === 1 ? 'this bill' : 'these bills' })}
+      </span>
+      {changed && (
+        <>
+          <Figure label="The same bills on the AR now" value={peso(b.now_total)} testId="pk-payment-now-total" />
+          <span className="text-base text-slate-900" data-testid="pk-payment-now-difference">
+            {paymentDifferenceWords(b.now_difference, { what: 'the same bills on the AR now' })}
+            {b.difference === 0 ? ' When they were marked, they came to the payment exactly.' : ''}
+          </span>
+        </>
+      )}
+      {left && (
+        <span className="text-base text-slate-800" data-testid="pk-payment-left">
+          A bill here is no longer on the AR and the app cannot tell what took its place, so it does not add up what these bills show now.
+        </span>
+      )}
+    </span>
+  );
+}
+
+// The payments the app cannot tie to bills, against the bills marked as being paid now:
+// shown once, under the last of those payments.
+function UntiedPayments({ untied }) {
+  if (!untied) return null;
+  const many = untied.payments.length > 1;
+  const who = many ? `Payments ${untied.payments.join(' and ')} together` : `Payment ${untied.payments[0]}`;
+  const what = untied.others_tied ? 'the bills marked as being paid now that no other payment covers' : 'the bills marked as being paid now';
+  return (
+    <span className="mt-1 flex flex-col gap-1 rounded-lg border border-slate-300 bg-slate-50 p-3" data-testid="pk-payments-untied">
+      <Figure
+        label={untied.others_tied ? 'Marked as being paid now, not under another payment' : 'Marked as being paid now'}
+        value={billsAndTotal(untied.marked_now)}
+      />
+      <Figure label={many ? `Payments ${untied.payments.join(' and ')}` : `Payment ${untied.payments[0]}`} value={peso(untied.total)} />
+      <span className="text-base font-semibold text-slate-900" data-testid="pk-payments-untied-difference">
+        {paymentDifferenceWords(untied.difference, { what, who, many })}
+      </span>
+    </span>
+  );
+}
+
 /**
  * How many bills are still to pay and their total, how many have a payment on its way and
  * theirs, as of the statement the reading saw, and the store's own payment documents still
- * open on it. Words for what the AR shows; nothing here is a reminder.
+ * open on it, each with the bills it covers where the readings say. Words for what the AR
+ * shows; nothing here is a reminder.
  */
 export function PaymentSummary({ payments, asOf, compact = false }) {
   if (!payments) return null;
@@ -55,9 +151,16 @@ export function PaymentSummary({ payments, asOf, compact = false }) {
         <b className="tabular-nums whitespace-nowrap">{billsAndTotal(payments.on_way)}</b>
       </span>
       {!compact && docs.map((d) => (
-        <span key={d.document_no} className="text-base text-slate-800" data-testid="pk-payments-document">
-          Payment {d.document_no} of {peso(d.amount)}{d.doc_date ? `, dated ${fmtDay(d.doc_date)}` : ''}:{' '}
-          <PaymentPill state={d.state} />
+        <span key={d.document_no} className="mt-1 flex flex-col gap-1" data-testid="pk-payment">
+          <span className="text-base text-slate-800" data-testid="pk-payments-document">
+            Payment {d.document_no} of <span className="whitespace-nowrap">{peso(d.amount)}</span>
+            {d.doc_date ? `, dated ${fmtDay(d.doc_date)}` : ''}:{' '}
+            <PaymentPill state={d.state} />
+          </span>
+          <PaymentBills payment={d} />
+          {payments.untied && payments.untied.payments[payments.untied.payments.length - 1] === d.document_no && (
+            <UntiedPayments untied={payments.untied} />
+          )}
         </span>
       ))}
     </span>

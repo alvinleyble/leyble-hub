@@ -1573,7 +1573,14 @@ describe('GET /partnerkonnect/check and each SIV\'s outcome on GET /incoming/siv
       to_pay: { count: 1, total: 2181616 },
       on_way: { count: 1, total: 2225357 },
       paid: 1,
-      payment_documents: [{ document_no: docNo(9), doc_date: '2026-12-03', amount: 2725357, state: 'on_way' }],
+      payment_documents: [{
+        document_no: docNo(9), doc_date: '2026-12-03', amount: 2725357, state: 'on_way',
+        // The reading before this one read no checkbox.
+        bills: { known: false, why: 'not_read' },
+      }],
+      untied: {
+        payments: [docNo(9)], total: 2725357, marked_now: { count: 1, total: 2225357 }, others_tied: false, difference: 500000,
+      },
     });
     assert.deepEqual(check.bills.not_entered.find((b) => b.delivery_no === dn(8)).payment, { state: 'paid', amount: null });
 
@@ -1581,6 +1588,48 @@ describe('GET /partnerkonnect/check and each SIV\'s outcome on GET /incoming/siv
     assert.deepEqual(sivs.find((s) => s.id === toPay.id).pk_check.payment, { state: 'to_pay', amount: 2181616 });
     assert.deepEqual(sivs.find((s) => s.id === onWay.id).pk_check.payment, { state: 'on_way', amount: 2225357 });
     assert.equal(sivs.find((s) => s.id === onWay.id).pk_check.outcome, 'differs', 'the check\'s own outcome is unchanged');
+  });
+
+  it('a payment lists the bills marked for it, from the readings either side of it, and keeps them when the AR replaces one', async () => {
+    const pay = line(20, '7000999', '-15,000.00', { ref: `PAY${stamp}2`, locked: true });
+    await saveReading([
+      line(21, `0${dn(21)}`, '10,000.00', { locked: false }),
+      line(22, `0${dn(22)}`, '5,000.00', { locked: false }),
+      line(23, `0${dn(23)}`, '7,000.00', { locked: false }),
+    ], '2098-01-05T06:41:00.000Z');
+    await saveReading([
+      line(21, `0${dn(21)}`, '10,000.00', { locked: true, open: '.00' }),
+      line(22, `0${dn(22)}`, '5,000.00', { locked: true }),
+      line(23, `0${dn(23)}`, '7,000.00', { locked: false }),
+      pay,
+    ], '2098-01-06T06:41:00.000Z');
+
+    let check = await (await call('/partnerkonnect/check')).json();
+    let mine = check.payments.payment_documents.find((d) => d.document_no === docNo(20));
+    assert.equal(mine.amount, 1500000);
+    assert.equal(mine.bills.known, true);
+    assert.deepEqual(mine.bills.lines.map((l) => [l.delivery_no, l.amount, l.now]),
+      [[dn(21), 1000000, 'here'], [dn(22), 500000, 'here']]);
+    assert.equal(mine.bills.difference, 0);
+
+    // The AR takes the second bill off and puts a smaller line under a new Document No. in its place.
+    await saveReading([
+      line(21, `0${dn(21)}`, '10,000.00', { locked: true, open: '.00' }),
+      line(24, `0${dn(22)}`, '4,000.00', { locked: true }),
+      line(23, `0${dn(23)}`, '7,000.00', { locked: false }),
+      pay,
+    ], '2098-01-07T06:41:00.000Z');
+    check = await (await call('/partnerkonnect/check')).json();
+    mine = check.payments.payment_documents.find((d) => d.document_no === docNo(20));
+    assert.deepEqual(mine.bills.lines.map((l) => l.delivery_no), [dn(21), dn(22)], 'the same bills, kept');
+    const replaced = mine.bills.lines[1];
+    assert.equal(replaced.now, 'replaced');
+    assert.deepEqual(replaced.by, { document_no: docNo(24), amount: 400000 });
+    assert.equal(mine.bills.total, 1500000);
+    assert.equal(mine.bills.now_total, 1400000);
+    assert.equal(mine.bills.now_difference, 100000, 'the payment is larger than the bills as the AR shows them now');
+    assert.deepEqual(check.payments.on_way, { count: 2, total: 1400000 });
+    assert.equal(check.payments.untied, null);
   });
 
   it('a few queries whatever the number of SIVs', async () => {
@@ -1595,8 +1644,9 @@ describe('GET /partnerkonnect/check and each SIV\'s outcome on GET /incoming/siv
       n = 0;
       await call('/partnerkonnect/check');
       assert.equal(n, first);
-      // + 1, in parallel with the rest: how often the truck's first-guess day was right.
-      assert.ok(n <= 9, `${n} queries (the sign-in check, the SIVs and their parts, the kept documents, records and readings, the guesses)`);
+      // + 1, in parallel with the rest: how often the truck's first-guess day was right;
+      // + 1, in parallel too: the rows of the readings either side of each payment.
+      assert.ok(n <= 10, `${n} queries (the sign-in check, the SIVs and their parts, the kept documents, records and readings, the readings' rows, the guesses)`);
     } finally {
       db.query = realQuery;
     }

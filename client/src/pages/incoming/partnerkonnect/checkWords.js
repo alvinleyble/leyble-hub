@@ -56,6 +56,35 @@ export const paymentTone = (state) => toneClass(PAYMENT[state]?.tone || 'slate')
 /** "3 bills · ₱45,000.00" */
 export const billsAndTotal = ({ count = 0, total = 0 } = {}) => `${plural(count, 'bill')} · ${peso(total)}`;
 
+// The bills a payment covers (server/src/lib/partnerKonnectPayment.js, paymentBills):
+// why the app cannot tell, when it cannot. What the readings show, never a guess.
+const CANT_TIE = {
+  first_reading: 'it was already on the AR at the first reading the app has.',
+  not_read: 'the readings either side of the day it first showed did not read which bills were marked.',
+  came_marked: 'a bill first showed on the AR already marked, in the same reading as this payment.',
+  none_marked: 'no bill became marked between the reading before and the one that first showed this payment.',
+};
+
+/** "The app cannot tell which bills this payment covers: …" */
+export function cantTieWords(bills) {
+  const start = 'The app cannot tell which bills this payment covers: ';
+  if (bills?.why === 'with_other_payment') {
+    const others = bills.with || [];
+    const named = others.length === 1 ? `Payment ${others[0]}` : `Payments ${listed(others)}`;
+    return `${start}${named} first showed on the AR in the same reading, and the AR does not say which bills each one is for.`;
+  }
+  return `${start}${CANT_TIE[bills?.why] || 'the readings do not say.'}`;
+}
+
+/**
+ * The difference between a payment and some bills, in words: "The payment is ₱500.00
+ * more than these bills." `what` names the bills; `who` the payment(s).
+ */
+export function paymentDifferenceWords(difference, { what = 'these bills', who = 'The payment', many = false } = {}) {
+  if (!difference) return `${who} ${many ? 'come' : 'comes'} to the same as ${what}.`;
+  return `${who} ${many ? 'are' : 'is'} ${peso(Math.abs(difference))} ${difference > 0 ? 'more' : 'less'} than ${what}.`;
+}
+
 // What the app's amount still needs (sivSummary's `missing`).
 export const NEEDS = {
   printed_total: 'Needs the printed Total',
