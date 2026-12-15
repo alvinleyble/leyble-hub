@@ -16,10 +16,11 @@ import { loadSivList, mergeSivRows } from '../../offline/sivList.js';
 import { subscribeOutbox } from '../../offline/outbox.js';
 import { laterTime, queuedSivReports } from '../../offline/sivReports.js';
 import { loadArticleMatches, loadArticleSuggestions } from '../../offline/articleMatches.js';
-import { paperNumberKey } from '../../utils/sivTotals.js';
+import { makeFindDuplicate } from './findDuplicate.js';
 import TruckloadPanel from './TruckloadPanel.jsx';
 import DeliveryFormModal from './DeliveryFormModal.jsx';
 import PhotoFillScreen from './photo/PhotoFillScreen.jsx';
+import PhotoTakeScreen from './photo/PhotoTakeScreen.jsx';
 import PartnerKonnectScreen from './partnerkonnect/PartnerKonnectScreen.jsx';
 import SivSheet, {
   SheetPager, dayOf, filterLines, isArchivedLine, isVoidedLine, paginateSheet, sheetLines,
@@ -27,13 +28,12 @@ import SivSheet, {
 import {
   ALL_SIVS, CHECK_OUTCOMES, PAYMENT_STATES, outcomeLabel, paymentLabel,
 } from './partnerkonnect/checkWords.js';
-import { listSessions, removeSession, subscribePhotoSessions } from '../../offline/paperPhotos.js';
+import { subscribePhotoSessions } from '../../offline/paperPhotos.js';
 import { expireOldPhotos } from '../../offline/photoExpiry.js';
-import { onlyRemovedNotice, sessionKeptUntil } from './photo/photoSession.js';
-import { keptUntilText } from './photo/PaperPhotos.jsx';
+import { loadToEnter, runPhotoSets, subscribePhotoSets } from '../../offline/photoSets.js';
+import { useSignedInUser } from '../../context/AuthContext.jsx';
 import { loadPartnerKonnectCheck } from '../../offline/partnerKonnectCheck.js';
 import { fmtDay } from './TruckloadDialogs.jsx';
-import { plural } from './truckloadStatus.js';
 
 // Incoming Supplies opens on the sheet: one line per SIV, arranged as the AR's Payment
 // page is (SivSheet.jsx). A line opens its SIV's truckload. There is no step to start a
@@ -52,6 +52,7 @@ import { plural } from './truckloadStatus.js';
 export default function IncomingPage({ now: nowProp } = {}) {
   const { addToast } = useToast();
   const navigate = useNavigate();
+  const user = useSignedInUser();
 
   const [truckloads, setTruckloads] = useState([]);
   const [sivRows, setSivRows]       = useState([]);
@@ -81,10 +82,12 @@ export default function IncomingPage({ now: nowProp } = {}) {
   // (Map: SIV id → time). The server's `reported_at` takes over once they sync.
   const [reportsWaiting, setReportsWaiting] = useState(() => new Map());
   const [reportsJustMade, setReportsJustMade] = useState(() => new Map());
-  // Papers by photo: the screen open ({ sessionId?, target?, start? }), and the unfinished
-  // photo sessions on this device, which wait here until they are confirmed.
+  // Papers by photo, inside a truckload: the screen open ({ target }).
   const [photoFill, setPhotoFill] = useState(null);
-  const [sessions, setSessions]   = useState([]);
+  // "+ New SIV" → Camera or Gallery: the photo screen open ('camera' | 'pick'). Its
+  // photos go to "To enter" (offline/photoSets.js), which counts what waits there.
+  const [photoTake, setPhotoTake] = useState(null);
+  const [toEnter, setToEnter]     = useState(null);
   // Counts the times the photo screen closed, so a truckload open under it reads its
   // papers again and shows the ones just added.
   const [photosClosed, setPhotosClosed] = useState(0);
@@ -140,25 +143,32 @@ export default function IncomingPage({ now: nowProp } = {}) {
     return subscribeOutbox(() => { loadQueued(); });
   }, [loadQueued]);
 
-  // A photo is kept 14 days after it was added, here as on the server (ADR 0023): the
-  // ones past it go first, a waiting paper with its photos, then the sets are listed.
+  // A photo is kept 14 days after it was added, here as on the server (ADR 0023) — or
+  // for years, when the server keeps them in R2 (ADR 0026): the ones past it go first,
+  // then "To enter" is counted. Every unfinished set of this device is in it.
   const expirePhotos = useCallback(
     () => expireOldPhotos({ now: nowProp || new Date() }).catch(() => {}),
     [nowProp],
   );
+  const countToEnter = useCallback(
+    () => loadToEnter().then((out) => setToEnter(out.sets.length)).catch(() => {}),
+    [],
+  );
   useEffect(() => {
-    const loadSessions = () => listSessions().then(setSessions).catch(() => {});
-    expirePhotos().then(loadSessions);
-    return subscribePhotoSessions(loadSessions);
-  }, [expirePhotos]);
+    expirePhotos().then(countToEnter);
+    runPhotoSets().catch(() => {});
+    const offSets = subscribePhotoSets(countToEnter);
+    const offSessions = subscribePhotoSessions(countToEnter);
+    return () => { offSets(); offSessions(); };
+  }, [expirePhotos, countToEnter]);
 
-  useRefreshListener(() => Promise.all([load({ silent: true }), loadQueued(), expirePhotos()]));
+  useRefreshListener(() => Promise.all([load({ silent: true }), loadQueued(), expirePhotos().then(countToEnter)]));
 
   // A paper entered blind leaves the outbox when it syncs, taking its waiting line with
   // it; the server's copy has to replace it then, not on the next manual refresh — or
   // the SIV just entered vanishes from the sheet. Same for coming back online.
   useEffect(() => {
-    const refresh = () => { load({ silent: true }); loadQueued(); };
+    const refresh = () => { load({ silent: true }); loadQueued(); countToEnter(); };
     if (typeof window === 'undefined') return undefined;
     window.addEventListener('online', refresh);
     window.addEventListener('leyble:drain-complete', refresh);
@@ -166,7 +176,7 @@ export default function IncomingPage({ now: nowProp } = {}) {
       window.removeEventListener('online', refresh);
       window.removeEventListener('leyble:drain-complete', refresh);
     };
-  }, [load, loadQueued]);
+  }, [load, loadQueued, countToEnter]);
 
   const all = useMemo(() => mergeTruckloads(truckloads, queued), [truckloads, queued]);
 
@@ -217,23 +227,7 @@ export default function IncomingPage({ now: nowProp } = {}) {
 
   // The live SIV already holding a Delivery No, as far as this device can see. The
   // server is the final word.
-  const findDuplicate = (exceptId) => (key) => {
-    if (!key) return null;
-    for (const t of all) {
-      if (t.status === 'voided') continue;
-      const hit = (t.sivs || []).find((s) => String(s.id) !== String(exceptId)
-        && (s.delivery_no_key || paperNumberKey(s.delivery_no)) === key);
-      // When it was entered and which truck it is on, for the paper left out because of it.
-      if (hit) {
-        return {
-          ...hit,
-          _entered: hit.created_at ? fmtDay(hit.created_at) : null,
-          _where: hit._unsynced || t._local ? 'waiting to sync on this device' : `on the truck of ${fmtDay(t.received_at)}`,
-        };
-      }
-    }
-    return null;
-  };
+  const findDuplicate = useMemo(() => makeFindDuplicate(all), [all]);
 
   const activeFilters = [
     archived && { key: 'archived', label: 'Archived', onRemove: () => setArchived(false) },
@@ -249,18 +243,23 @@ export default function IncomingPage({ now: nowProp } = {}) {
   return (
     <Page>
       {/* One main button, "+ New SIV": Camera and Gallery open the photo screen straight
-          into taking a photo or choosing photos; Type opens the typing form. */}
+          into taking a photo or choosing photos — they go to "To enter", read nowhere
+          yet; Type opens the typing form. */}
       <PageHeader title="Incoming Supplies">
         <NewSivButton
-          onCamera={() => setPhotoFill({ start: 'camera' })}
-          onGallery={() => setPhotoFill({ start: 'pick' })}
+          onCamera={() => setPhotoTake('camera')}
+          onGallery={() => setPhotoTake('pick')}
           onType={() => setTyping(true)}
         />
       </PageHeader>
 
-      {/* The AR, inside the app; and the list of Coca-Cola articles: latest MSRP per
-          article, and the pairs. */}
+      {/* "To enter": the photo sets waiting on every device; the AR, inside the app; and
+          the list of Coca-Cola articles: latest MSRP per article, and the pairs. */}
       <div className={`${SECTION_GAP} flex flex-col gap-3 sm:flex-row sm:flex-wrap`}>
+        <Button variant={toEnter ? 'primary' : 'secondary'} className="w-full sm:w-auto" onClick={() => navigate('/incoming/to-enter')}
+                data-testid="incoming-to-enter">
+          To enter{toEnter == null ? '' : ` (${toEnter})`}
+        </Button>
         <Button variant="secondary" className="w-full sm:w-auto" onClick={() => setPartnerKonnect(true)} data-testid="partnerkonnect-open">
           Check AR
         </Button>
@@ -269,47 +268,6 @@ export default function IncomingPage({ now: nowProp } = {}) {
         </Button>
       </div>
       <ArNotEnteredLine check={arCheck} />
-
-      {sessions.length > 0 && (
-        <div className={`${SECTION_GAP} space-y-2`} data-testid="photofill-unfinished">
-          {sessions.map((s) => {
-            const removed = s.removed?.count ? <RemovedWaitingLine n={s.removed.count} /> : null;
-            // Everything left of the set went after its fourteen days: only the line.
-            if (onlyRemovedNotice(s)) {
-              return (
-                <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl border border-slate-300 bg-white"
-                     data-testid="photofill-removed-notice">
-                  <div className="min-w-0">
-                    <p className="text-base font-semibold text-slate-900">Papers by photo</p>
-                    {removed}
-                  </div>
-                  <Button variant="secondary" onClick={() => removeSession(s.id).catch(() => {})} data-testid="photofill-removed-ok">
-                    OK
-                  </Button>
-                </div>
-              );
-            }
-            const photos = (s.pages || []).filter((p) => !p.removed_at).length;
-            const read = (s.papers || []).length;
-            const until = sessionKeptUntil(s);
-            return (
-              <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl border border-blue-300 bg-blue-50">
-                <div className="min-w-0">
-                  <p className="text-base text-blue-950">
-                    <span className="font-semibold">Papers by photo, not entered yet</span>
-                    {' · '}{plural(photos, 'photo')}{read ? ` · ${plural(read, 'paper')} read` : ''} · started {fmtDay(s.created_at)}
-                  </p>
-                  {until && <p className="text-sm text-slate-700" data-testid="photofill-kept-until">{keptUntilText(until, 2)}</p>}
-                  {removed}
-                </div>
-                <Button variant="secondary" onClick={() => setPhotoFill({ sessionId: s.id })} data-testid="photofill-continue">
-                  Continue
-                </Button>
-              </div>
-            );
-          })}
-        </div>
-      )}
 
       {fromCache && <OfflineBanner cachedAt={cachedAt} />}
 
@@ -433,24 +391,22 @@ export default function IncomingPage({ now: nowProp } = {}) {
           key={photoFill.sessionId || 'new'}
           sessionId={photoFill.sessionId || null}
           target={photoFill.target || null}
-          start={photoFill.start || null}
           truckloads={all}
           findDuplicate={findDuplicate}
           arCheck={arCheck}
-          onClose={() => { setPhotoFill(null); setPhotosClosed((n) => n + 1); reloadAll(); }}
+          onClose={() => { setPhotoFill(null); setPhotosClosed((n) => n + 1); reloadAll(); countToEnter(); }}
           onChanged={reloadAll}
         />
       )}
-    </Page>
-  );
-}
 
-/** How many photos of a set went because their papers were not entered within 14 days. */
-export function RemovedWaitingLine({ n }) {
-  return (
-    <p className="text-base text-slate-800" data-testid="photofill-removed">
-      {n === 1 ? '1 photo' : `${n} photos`} not entered within 14 days {n === 1 ? 'was' : 'were'} removed.
-    </p>
+      {photoTake && (
+        <PhotoTakeScreen
+          start={photoTake}
+          byName={user?.full_name || null}
+          onClose={() => { setPhotoTake(null); countToEnter(); }}
+        />
+      )}
+    </Page>
   );
 }
 

@@ -351,7 +351,8 @@ test('the match question is asked on this screen before Confirm; then Confirm en
   view.click(go);
   await until(() => view.$('photofill-result'));
 
-  const posts = sent.filter((s) => s.method === 'POST');
+  // The set itself goes to "To enter" too (offline/photoSets.js), held by this device.
+  const posts = sent.filter((s) => s.method === 'POST' && !s.path.startsWith('/incoming/photo-sets'));
   assert.deepEqual(posts.map((s) => s.path), ['/incoming', '/incoming'], 'two SIVs; no load manifest, no confirming of papers');
   const b = posts.find((s) => s.body.delivery_no === '800000102').body;
   assert.equal(b.truckload_id, 41);

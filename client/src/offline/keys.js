@@ -181,6 +181,15 @@ export const PAPER_PHOTO_PREFIX = `${NS}paperphoto.`;
 export const SECOND_READING_PREFIX = `${NS}secondread.`;
 // What the server last said: its second reader is off (true) or reads (false).
 export const SECOND_READER_OFF_KEY = `${NS}secondReaderOff`;
+// "To enter" (offline/photoSets.js, migration 071): one key per photo set this device
+// still has work for — photos taken here not yet on the server, a set it holds open, a
+// close not yet sent. The photo files stay where the TextReader bridge put them.
+export const PHOTO_SET_PREFIX = `${NS}photoset.`;
+// This device's own key for holding a set open (never a person: one per install).
+export const PHOTO_SET_DEVICE_KEY = `${NS}photoSetDevice`;
+// What the server last said: its photos are kept for years (R2, ADR 0026), so a waiting
+// paper's photos are not removed here after 14 days.
+export const PHOTOS_KEPT_FOR_YEARS_KEY = `${NS}photosKeptForYears`;
 
 // ── PartnerKonnect (Incoming) — readings that could not reach the server yet ──
 //

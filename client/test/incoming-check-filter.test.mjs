@@ -190,16 +190,18 @@ test('"+ New SIV" opens Camera, Gallery and Type; Type opens the typing form; th
 
 test('"+ New SIV" → Camera or Gallery opens the photo screen and goes straight to the camera or the chooser', async () => {
   rows = [];
-  for (const [choice, button] of [['new-siv-camera', 'photofill-take'], ['new-siv-gallery', 'photofill-pick']]) {
+  for (const [choice, button] of [['new-siv-camera', 'phototake-take'], ['new-siv-gallery', 'phototake-pick']]) {
     const r = mount();
     await settle(80);
     await act(async () => { $(r.container, 'new-siv').click(); });
     await act(async () => { $(r.container, choice).click(); });
     await settle(120);
-    assert.ok($(r.container, 'photofill-screen'), `${choice}: the photo screen`);
+    // Only taken here: the photos go to "To enter", read on whichever device opens them.
+    assert.ok($(r.container, 'phototake-screen'), `${choice}: the photo screen`);
+    assert.equal($(r.container, 'photofill-screen'), null, `${choice}: nothing is read here`);
     assert.ok($(r.container, button), `${choice}: its own button is there to use again`);
-    // jsdom has no reader: the screen tried to start, and says photos are read on a device.
-    assert.match(r.container.textContent, /Photos are read in the app on a device\./, `${choice}: it went straight in`);
+    // jsdom has no camera: the screen tried to start, and says photos are taken on a device.
+    assert.match(r.container.textContent, /Photos are taken in the app on a device\./, `${choice}: it went straight in`);
     r.unmount();
   }
 });

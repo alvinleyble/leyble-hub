@@ -6,9 +6,11 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 // nothing anywhere. (The photo itself also goes to the server afterwards, for the second
 // reader — offline/secondReadings.js — and the tablet's reading never waits on it.)
 //
-// The bridge does four things and nothing else:
+// The bridge does five things and nothing else:
 //   takePhoto()        the camera, in the app → one photo, or { cancelled: true }
 //   pickPhotos()       photos already on the device, several at once → { photos: [...] }
+//   savePhoto({ data }) a photo downloaded from the server ("To enter", base64 bytes),
+//                      written byte for byte into the app's own storage → { photo }
 //   read({ path })     read one photo at the size it was taken; if its lines lie
 //                      sideways or upside-down, turn it and read again
 //                      → { w, h, turn, ms, lines: [{ text, box, angle, elements }] }
@@ -24,7 +26,7 @@ const native = registerPlugin('TextReader');
 
 let override = null;
 
-/** Tests only: a stand-in reader with the same four methods. Pass null to reset. */
+/** Tests only: a stand-in reader with the same five methods. Pass null to reset. */
 export function __setTextReader(fake) { override = fake; }
 
 const reader = () => override || native;
@@ -66,6 +68,13 @@ export async function takePhoto() {
 export async function pickPhotos() {
   const out = await reader().pickPhotos();
   return out?.photos || [];
+}
+
+/** A photo's bytes (base64) into the app's own storage, as a photo like the camera's. */
+export async function savePhoto(base64) {
+  const out = await reader().savePhoto({ data: base64 });
+  if (!out?.photo?.path) throw new Error('The photo could not be saved on this device.');
+  return out.photo;
 }
 
 export async function readPhoto(path) {

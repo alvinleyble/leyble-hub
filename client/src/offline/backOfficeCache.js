@@ -64,6 +64,9 @@ export const PK_CHECK_CACHE = 'pkCheck';
 // The daily reading's last answer (offline/arDaily.js): whether it is on, that a login is
 // saved and when, and the latest failed day. Never the login itself.
 export const AR_DAILY_CACHE = 'arDaily';
+// "To enter" (offline/photoSets.js): the photo sets waiting to be entered, as the server
+// last listed them. Ids and names only, never a photo.
+export const PHOTO_SETS_CACHE = 'photoSets';
 
 // Row caps per cached list. Deliberately generous enough that an outage never runs
 // off the end of what the owner would plausibly scroll, and small enough that the

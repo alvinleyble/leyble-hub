@@ -25,9 +25,12 @@ import {
 } from './photoSession.js';
 import { chooseValue } from './reviewMarks.js';
 import {
-  discardServerPhotos, loadSeconds, retrySecondReadings, runSecondReadings, settleSecondReadings, subscribeSecondReadings,
+  discardServerPhotos, loadSeconds, retrySecondReadings, runSecondReadings, subscribeSecondReadings,
 } from '../../../offline/secondReadings.js';
-import { isSmallPhoto, pickPhotos, photoSrc, readerAvailable, removePhoto, screenTurn, takePhoto } from './textReader.js';
+import {
+  closeSessionSet, dropLostSession, photosKeptForYears, runPhotoSets, sessionOffScreen, sessionOnScreen, stillHeld,
+} from '../../../offline/photoSets.js';
+import { isSmallPhoto, pickPhotos, photoSrc, readerAvailable, screenTurn, takePhoto } from './textReader.js';
 import { SivReviewCard } from './ReviewPaperCard.jsx';
 import PhotoViewer from './PhotoViewer.jsx';
 import { RemovedPhotos } from './PaperPhotos.jsx';
@@ -38,8 +41,9 @@ import { AgreedGroup } from './ArStandingLine.jsx';
 import { expireOldPhotos, holdOpenSession } from '../../../offline/photoExpiry.js';
 import { manilaDay } from '../../../utils/sivArchive.js';
 
-// Papers by photo: take or choose photos of every page, in any order — one truck's, or a
-// whole dump of them; each is read on the device; then ONE review screen lists each SIV
+// Papers by photo: a set of photos — opened from "To enter" (offline/photoSets.js), or
+// taken here inside a truckload — every page in any order, one truck's or a whole dump
+// of them; each is read on the device; then ONE review screen lists each SIV
 // as read, every doubt marked. The day each truck came is never asked (its SIVs' printed
 // date minus one); only a truck nobody could date is marked, alone. Confirm enters every
 // clean SIV, each into the truckload of its Load No; the rest stay here for the same
@@ -106,10 +110,17 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   // The second readings of the pages: { records, serverOff } (offline/secondReadings.js).
   const [seconds, setSeconds] = useState(null);
   const secondsRef = useRef(null);
+  // The server keeps photos for years (R2, ADR 0026): no "Photo kept until" on a card.
+  const [keptForYears, setKeptForYears] = useState(false);
+  useEffect(() => { photosKeptForYears().then(setKeptForYears).catch(() => {}); }, []);
 
   // ── The session: held in a ref so the reading loop always works on the latest ──
+  // Every session this screen has had open: its set stays open while the screen is.
+  const onScreen = useRef(new Set());
+  useEffect(() => () => sessionOffScreen([...onScreen.current]), []);
   const persist = useCallback((s, { now = false } = {}) => {
     clearTimeout(saveTimer.current);
+    if (s?.id && !onScreen.current.has(s.id)) { onScreen.current.add(s.id); sessionOnScreen(s.id); }
     // A session thrown away or entered is never saved again.
     if (!s || s._done) return Promise.resolve(s);
     // Nothing is kept for a session with no photo: leaving it costs nothing, and one kept
@@ -319,6 +330,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       if (!photos.length) return;
       if (replacing) await dropPage(replacing);
       await update((s) => addPhotos(s, photos, source), { now: true });
+      // The new photos join this set in "To enter" too.
+      runPhotoSets().catch(() => {});
     } catch (err) {
       addToast(err?.message || 'No photo was added.', 'error');
     } finally {
@@ -329,9 +342,11 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   addFromRef.current = addFrom;
 
   const dropPage = async (pageId) => {
+    const pagesBefore = ref.current?.pages || [];
     const next = await removePage(ref.current, pageId, secondsRef.current);
     await update(() => next, { now: true });
-    discardServerPhotos([pageId], next.pages.map((p) => p.id)).catch(() => {});
+    discardServerPhotos([pageId], next.pages.map((p) => p.id), pagesBefore).catch(() => {});
+    runPhotoSets().catch(() => {});
   };
 
   // Every change a person makes on a card goes through these: none moves a card.
@@ -404,6 +419,19 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     if (!st.canConfirm) return;
     setBusy(true);
     try {
+      // One device holds a set (offline/photoSets.js): one taken over by another device,
+      // or entered there already, is never confirmed here too.
+      const hold = await stillHeld(s);
+      if (!hold.ok) {
+        clearTimeout(saveTimer.current);
+        ref.current = { ...s, _done: true };
+        await dropLostSession(s);
+        addToast(hold.lost
+          ? `${hold.lost.by_name || 'Another device'} took these photos over. Nothing was entered here.`
+          : 'These photos were already entered or thrown away.', 'error');
+        onClose();
+        return;
+      }
       const profileKey = await api.getActiveProfile();
       const out = await confirmSession(s, st, {
         profileKey,
@@ -449,23 +477,16 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   // linked to an SIV whatever it is asked). Safe while a photo is still being read: the
   // session is marked done first, so the reading loop finds its page gone and stops, and
   // nothing saves it again.
-  const closeSet = async (s) => {
+  // The set leaves "To enter" with it (closeSessionSet), on the server once it is reached.
+  const closeSet = async (s, how = 'entered') => {
     clearTimeout(saveTimer.current);
-    const dropped = pagesToDiscard(s);
-    const droppedIds = dropped.map((pg) => pg.id);
+    const droppedIds = pagesToDiscard(s).map((pg) => pg.id);
     ref.current = { ...s, pages: s.pages.filter((pg) => !droppedIds.includes(pg.id)), _done: true };
-    for (const pg of dropped) await removePhoto(pg.photo?.path);
-    await removeSession(s.id);
-    await discardServerPhotos(droppedIds, s.pages.map((pg) => pg.id).filter((id) => !droppedIds.includes(id)))
-      .catch(() => {});
-    // A load manifest page whose reading is not asked for yet keeps its record, on its
-    // own, until it is: the line on its truckload rests on it.
-    await settleSecondReadings(s).catch(() => {});
-    runSecondReadings().catch(() => {});
+    await closeSessionSet(s, how);
   };
 
   const discardAll = async () => {
-    await closeSet(ref.current);
+    await closeSet(ref.current, 'thrown');
     onClose();
   };
 
@@ -517,7 +538,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       <SivReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
                      productById={productById} onAnswer={() => askMatches(false)} onChangeMatch={changeMatch}
                      onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)} smallPhoto={smallPhotoOf(v.paper)}
-                     keptUntil={v.paper.entered ? null : paperKeptUntil(session, v.paper)}
+                     keptUntil={v.paper.entered || keptForYears ? null : paperKeptUntil(session, v.paper)}
                      photosRemoved={v.paper.pageIds.every((id) => pages.find((p) => p.id === id)?.removed_at)}
                      sizes={sizes} onSizes={(next) => { holdPlaces(); setSizes(next); }} deposits={deposits} truckDay={dayOfPaper(v.paper)} arCheck={arCheck}
                      onChoose={(fieldId, value) => onPaper(v.paper.id)((p) => chooseValue(p, fieldId, value))}

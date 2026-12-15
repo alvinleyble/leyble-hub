@@ -241,15 +241,20 @@ Retry keys for order **mutations** and for product **creates**. Migration 039's 
 
 Index `request_keys_entity_idx (entity_type, entity_id, created_at DESC)`; RLS enabled with zero policies, per [ADR 0018](../adr/0018-supabase-rls-lockdown.md). The row commits and rolls back with the write it guards, so a refused or stale write releases its key. Nothing prunes the table yet — a retention sweep is a later migration's job.
 
-### 19. `paper_photos` + `paper_photo_bytes` (059, altered by 062, 063, 068)
+### 19. `paper_photos` + `paper_photo_bytes` (059, altered by 062, 063, 068, 071)
 Photos of the supplier's papers (SIV and load manifest pages), one row per distinct photo
-(`sha256` unique). `kind` ∈ `('siv','manifest')`, `page_n`/`page_of`, `delivery_id` (the SIV)
-or `truckload_id` (a load manifest page), both NULL until Confirm links them, `created_at` (the
-day the photo was added). The bytes live in `paper_photo_bytes (photo_id PK, bytes BYTEA)`,
-read and written only through [`server/src/lib/paperPhotoStore.js`](../../server/src/lib/paperPhotoStore.js).
+(`sha256` unique). `kind` ∈ `('siv','manifest','page')` — `page` (071) is a photo taken for
+"To enter" and not read yet; it becomes `siv` or `manifest` when read or linked. `page_n`/`page_of`,
+`delivery_id` (the SIV) or `truckload_id` (a load manifest page), both NULL until Confirm links
+them, `created_at` (the day the photo was added). The bytes are read and written only through
+[`server/src/lib/paperPhotoStore.js`](../../server/src/lib/paperPhotoStore.js): `store_key` (071)
+names the photo's object in Cloudflare R2 (`paper-photos/<sha256>`); `NULL` means the bytes live in
+`paper_photo_bytes (photo_id PK, bytes BYTEA)`. With R2 set up, the photos still in the database
+are moved there one at a time ([`paperPhotoMove.js`](../../server/src/lib/paperPhotoMove.js)).
 Never in a list or in what a device downloads to work offline.
 
-Kept 14 days ([ADR 0023](../adr/0023-paper-photos-kept-14-days.md), the daily job in
+A photo in R2 is kept at full size for years ([ADR 0026](../adr/0026-paper-photos-in-r2-and-to-enter.md)).
+A photo in the database is kept 14 days ([ADR 0023](../adr/0023-paper-photos-kept-14-days.md), the daily job in
 [`server/src/lib/paperPhotoShrink.js`](../../server/src/lib/paperPhotoShrink.js), counted from
 `created_at` in Manila time, the same for every photo whether its paper is entered or not):
 - **Shrunk after 7 days** (062): `shrink_state` ∈ `('shrunk','small','unreadable')`, `shrink_day`,
@@ -264,6 +269,14 @@ Kept 14 days ([ADR 0023](../adr/0023-paper-photos-kept-14-days.md), the daily jo
 `second_reader_calls` (059) — one row per call to the second reader, its cost and, when it
 read the page, the reading; `photo_id` → `paper_photos` `ON DELETE SET NULL`, and a removed
 photo keeps its row, so its answers stay linked.
+
+### 20. `paper_photo_sets` + `paper_photo_set_pages` (071)
+The sets of photos waiting in "To enter" ([ADR 0026](../adr/0026-paper-photos-in-r2-and-to-enter.md)).
+`paper_photo_sets`: `client_key` (unique, the device's own id for the set, so a resend is the same
+set), `taken_at`, `created_by`; `holder_device`/`holder_by`/`held_at` (the one device that opened
+it); `closed_at`/`closed_how` (`entered`/`thrown`)/`closed_by` — an open set has `closed_at NULL`.
+`paper_photo_set_pages (set_id, photo_id, page_order, added_at)`, primary key `(set_id, photo_id)`,
+both `ON DELETE CASCADE`. RLS on, no policies.
 
 ---
 

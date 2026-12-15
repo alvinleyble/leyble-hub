@@ -1,13 +1,21 @@
 // Photos of the supplier's papers, kept on the server (migration 059): the photo rows,
 // keeping a photo once however often it is sent, and linking photos to the SIV and the
-// truckload they belong to. The bytes themselves go through paperPhotoStore.js.
+// truckload they belong to. The bytes themselves go through paperPhotoStore.js (the
+// database, or R2: ADR 0026).
+//
+// A photo's kind is the paper it shows: 'siv' or 'manifest' once a device has read it,
+// 'page' while it waits in "To enter" unread (migration 071, lib/photoSets.js). The
+// device that reads a 'page' says which it is (keepPhoto again, the second reading, or
+// Confirm's link).
 
 const crypto = require('crypto');
 const store = require('./paperPhotoStore');
 
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 const TOO_LARGE = 'This photo is larger than 10 MB, so it was not kept. Take it again, or choose a smaller one.';
-const KINDS = new Set(['siv', 'manifest']);
+// What an upload may say a photo is; what the second reader reads.
+const KINDS = new Set(['siv', 'manifest', 'page']);
+const READ_KINDS = new Set(['siv', 'manifest']);
 const MAX_LINKED = 50;
 
 const sha256 = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
@@ -18,8 +26,21 @@ const smallInt = (v) => {
 };
 
 /**
+ * A photo kept unread ('page') learns which paper it is. A photo already read keeps its
+ * kind; a page number already kept stays.
+ */
+async function learnKind(q, photoId, { kind, pageN = null, pageOf = null }) {
+  if (!READ_KINDS.has(kind)) return;
+  await q.query(
+    `UPDATE paper_photos SET kind = $2, page_n = COALESCE(page_n, $3), page_of = COALESCE(page_of, $4)
+      WHERE id = $1 AND kind = 'page'`,
+    [photoId, kind, smallInt(pageN), smallInt(pageOf)]);
+}
+
+/**
  * Keep a photo. The same bytes sent twice are kept once: the second time answers with
- * the photo already kept — or, when that one was removed 14 days after it was added
+ * the photo already kept (and, sent as an SIV or manifest page, tells a 'page' kept
+ * unread which it is) — or, when that one was removed 14 days after it was added
  * (migration 068), says so (`removed`): it is not kept again.
  * @returns {Promise<{ id, created, removed? }>}
  */
@@ -27,7 +48,10 @@ async function keepPhoto(pool, { buffer, mimeType, kind, pageN, pageOf, userId }
   const sha = sha256(buffer);
   const found = await pool.query('SELECT id, removed_at FROM paper_photos WHERE sha256 = $1', [sha]);
   if (found.rows[0]?.removed_at) return { id: found.rows[0].id, created: false, removed: true };
-  if (found.rows[0]) return { id: found.rows[0].id, created: false };
+  if (found.rows[0]) {
+    await learnKind(pool, found.rows[0].id, { kind, pageN, pageOf });
+    return { id: found.rows[0].id, created: false };
+  }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -69,7 +93,8 @@ function photoIdList(value) {
 /**
  * Link photos at Confirm, inside the SIV's own transaction, in one statement: its own
  * pages to the SIV, a load manifest's pages to its truckload. A photo already linked
- * keeps its link (an SIV sent again, or the same photo in a later set).
+ * keeps its link (an SIV sent again, or the same photo in a later set). A photo still
+ * kept as an unread 'page' (a set from "To enter") becomes the paper it was linked as.
  */
 async function linkPhotos(client, { deliveryId, truckloadId, photoIds = [], manifestPhotoIds = [] }) {
   const siv = photoIdList(photoIds);
@@ -79,6 +104,8 @@ async function linkPhotos(client, { deliveryId, truckloadId, photoIds = [], mani
     `UPDATE paper_photos p
         SET delivery_id  = CASE WHEN p.id = ANY($1::int[]) THEN $3::int ELSE p.delivery_id END,
             truckload_id = CASE WHEN p.id = ANY($2::int[]) THEN $4::int ELSE p.truckload_id END,
+            kind         = CASE WHEN p.kind <> 'page' THEN p.kind
+                                WHEN p.id = ANY($1::int[]) THEN 'siv' ELSE 'manifest' END,
             linked_at    = NOW()
       WHERE p.delivery_id IS NULL AND p.truckload_id IS NULL
         AND (p.id = ANY($1::int[]) OR (p.id = ANY($2::int[]) AND $4::int IS NOT NULL))`,
@@ -118,5 +145,5 @@ async function discardUnlinked(pool, photoId) {
 }
 
 module.exports = {
-  MAX_PHOTO_BYTES, TOO_LARGE, KINDS, sha256, keepPhoto, photoIdList, linkPhotos, photosOfDelivery, discardUnlinked,
+  MAX_PHOTO_BYTES, TOO_LARGE, KINDS, READ_KINDS, sha256, keepPhoto, learnKind, photoIdList, linkPhotos, photosOfDelivery, discardUnlinked,
 };
