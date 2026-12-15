@@ -408,8 +408,8 @@ test('the first screen is the sheet: every SIV and a waiting one, oldest first, 
   await settle(80);
   assert.equal($(r.container, 'siv-list-open'), null, 'no List by SIV button: the sheet is the first screen');
   assert.equal($(r.container, 'truckload-row'), null, 'and no list of truckloads');
-  assert.equal($(r.container, 'partnerkonnect-open').textContent.trim(), 'AR');
-  assert.ok($(r.container, 'truckload-photo') && $(r.container, 'siv-type') && $(r.container, 'incoming-articles'));
+  assert.equal($(r.container, 'partnerkonnect-open').textContent.trim(), 'Check AR');
+  assert.ok($(r.container, 'new-siv') && $(r.container, 'incoming-articles'));
 
   const rows = () => $$(r.container, 'siv-list-row').filter((x) => x.tagName === 'TR');
   assert.deepEqual(rows().map((x) => x.dataset.deliveryNo), ['801000222', '801000111', '801000333'],

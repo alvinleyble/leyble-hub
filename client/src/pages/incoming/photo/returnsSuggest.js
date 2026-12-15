@@ -35,6 +35,7 @@
 import { paperNumberKey, toCentavos } from '../../../utils/sivTotals.js';
 import { sizeKey, sizeList } from '../../../offline/emptySizes.js';
 import { emptyFullRow, emptyReturnedRow, filledLines, filledReturned, formAmount, withFullRows } from '../sivForm.js';
+import { gapDiffers } from '../partnerkonnect/checkWords.js';
 
 const cents = (v) => { try { return toCentavos(v); } catch { return undefined; } };
 const blank = (v) => v === null || v === undefined || String(v).trim() === '';
@@ -218,7 +219,7 @@ export function suggestReturns(paper, { sizes = new Map(), arCheck = null, truck
       else {
         const would = amountOf(withSuggested(form, rows, 'paper'), truckDay);
         if (would === null || would === undefined) check = { state: 'unknown', ar: ar.total, would: null, gap: null };
-        else check = { state: would === ar.total ? 'matches' : 'differs', ar: ar.total, would, gap: ar.total - would };
+        else check = { state: gapDiffers(ar.total - would) ? 'differs' : 'matches', ar: ar.total, would, gap: ar.total - would };
       }
     }
     return { source: 'paper', rows, ar, check, arGap: null };

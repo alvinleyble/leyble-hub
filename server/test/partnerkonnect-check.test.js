@@ -3,7 +3,7 @@
 // Every Delivery No., document number, date and amount here is invented.
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { comparePartnerKonnect, addBusinessDays, manilaDay } = require('../src/lib/partnerKonnectCheck');
+const { comparePartnerKonnect, addBusinessDays, manilaDay, SMALL_GAP } = require('../src/lib/partnerKonnectCheck');
 
 // ── Invented inputs ───────────────────────────────────────────────────────────
 
@@ -512,7 +512,7 @@ describe('a bill line no record names, when the Offsetting Summary was not read 
     };
     const held = run({ ...inputs, readings: readings('first_page') });
     assert.deepEqual(held.counts, {
-      bills: 3, checked: 2, matches: 1, differs: 1, cant_compare: 1, not_entered: 0, others: 0, not_seen: 0,
+      bills: 3, checked: 2, matches: 1, differs: 1, cant_compare: 1, not_entered: 0, not_entered_other: 0, others: 0, not_seen: 0,
     });
     assert.deepEqual(held.pesos, { pk_asks: 1520000, should_ask: 1500000, gap: 20000 });
     assert.deepEqual(held.bills.cant_compare.map((b) => b.delivery_no), ['819000613']);
@@ -1019,10 +1019,14 @@ describe('what an offset left of a bill and a credit leave together, and a new l
 
 describe('an SIV with no lines', () => {
   it('a reading inside the time it should be there: "Not seen on PartnerKonnect"', () => {
-    // Truck Tuesday 1 Dec → expected from Friday 4 Dec to the due date, 8 Dec.
+    // Truck Tuesday 1 Dec → expected from Friday 4 Dec to the due date, 8 Dec. The AR was
+    // already being read before that (3 Dec), so the bill cannot have come and gone unseen.
     const r = only(run({
       sivs: [siv({ dn: '819000120', truck: '2026-12-01', due: '2026-12-08' })],
-      readings: [{ id: 5, read_at: '2026-12-07T02:00:00Z', outcome: 'read', document_count: 3 }],
+      readings: [
+        { id: 4, read_at: '2026-12-03T02:00:00Z', outcome: 'read', document_count: 3 },
+        { id: 5, read_at: '2026-12-07T02:00:00Z', outcome: 'read', document_count: 3 },
+      ],
     }));
     assert.equal(r.outcome, 'not_seen');
     assert.equal(r.reading_at, '2026-12-07T02:00:00.000Z');
@@ -1111,7 +1115,10 @@ describe('an SIV with no lines', () => {
     const out = run({
       sivs: [siv({ dn: '819000156', truck: '2026-12-01', due: '2026-12-08', amount: 984000 })],
       documents: [doc({ no: '5900000165', dn: '819000165', date: '2026-12-01', amt: '9840.00' })],
-      readings: [{ id: 2, read_at: '2026-12-07T06:41:00Z', outcome: 'read', document_count: 1 }],
+      readings: [
+        { id: 1, read_at: '2026-12-03T06:41:00Z', outcome: 'read', document_count: 1 },
+        { id: 2, read_at: '2026-12-07T06:41:00Z', outcome: 'read', document_count: 1 },
+      ],
     });
     const r = out.sivs[0];
     assert.equal(r.outcome, 'not_seen');
@@ -1130,41 +1137,68 @@ describe('an SIV with no lines', () => {
   });
 
   describe('a bill that may have been paid, and cleared, before any reading saw it', () => {
-    // Truck 1 Dec on 30-day terms: due 31 Dec. PartnerKonnect is first read on 20 Dec,
-    // with other lines on it and not this bill.
+    // Truck 1 Dec on 30-day terms: due 31 Dec. It should be on the AR from 4 Dec, but
+    // PartnerKonnect is first read on 20 Dec, with other lines on it and not this bill.
     const inputs = {
       sivs: [siv({ dn: '819000900', truck: '2026-12-01', due: '2026-12-31' })],
       readings: [{ id: 30, read_at: '2026-12-20T02:00:00Z', outcome: 'read', document_count: 5 }],
     };
 
-    it('up to its due date: in the bar\'s count and the list\'s group', () => {
-      for (const today of ['2026-12-20', '2026-12-31']) {
+    it('"Not checked": the AR was not read while it could be open, and the SIV is marked so', () => {
+      for (const today of ['2026-12-20', '2026-12-31', '2027-01-01']) {
         const out = run({ ...inputs, today });
-        assert.equal(only(out).outcome, 'not_seen');
-        assert.equal(out.counts.not_seen, 1, today);
-        assert.deepEqual(out.bills.not_seen.map((b) => b.delivery_no), ['819000900'], today);
+        const r = only(out);
+        assert.equal(r.outcome, 'not_checked', today);
+        assert.equal(r.why, 'not_read_while_open');
+        assert.equal(r.before_first_reading, true, 'listed with the paid SIVs on the sheet');
+        assert.equal(r.expected_from, '2026-12-04');
+        assert.equal(out.counts.not_seen, 0, 'never in the bar\'s count');
+        assert.deepEqual(out.bills.not_seen, [], 'nor the list\'s group');
       }
     });
 
-    it('from the day after its due date: out of the count and the group, and still "Not seen" on the SIV itself', () => {
-      for (const today of ['2027-01-01', '2027-03-01']) {
-        const out = run({ ...inputs, today });
-        const r = only(out);
-        assert.equal(r.outcome, 'not_seen', 'List by SIV goes on saying so');
-        assert.equal(r.reading_at, '2026-12-20T02:00:00.000Z', 'with the reading it rests on');
-        assert.equal(out.counts.not_seen, 0, today);
-        assert.deepEqual(out.bills.not_seen, [], today);
-      }
+    it('the AR read from the day it should be there: still "Not seen", not marked', () => {
+      const out = run({
+        ...inputs,
+        today: '2026-12-20',
+        readings: [{ id: 29, read_at: '2026-12-04T02:00:00Z', outcome: 'read', document_count: 5 }, ...inputs.readings],
+      });
+      const r = only(out);
+      assert.equal(r.outcome, 'not_seen');
+      assert.equal(r.before_first_reading, undefined);
+      assert.equal(out.counts.not_seen, 1);
+    });
+
+    it('a truck dated before the first reading whose bill should be there from that day: not marked', () => {
+      // Truck Tue 8 Dec, first read Fri 11 Dec: it should be there from 11 Dec itself.
+      const r = only(run({
+        sivs: [siv({ dn: '819000905', truck: '2026-12-08', due: '2026-12-23' })],
+        readings: [{ id: 31, read_at: '2026-12-11T02:00:00Z', outcome: 'read', document_count: 5 }],
+        today: '2026-12-12',
+      }));
+      assert.equal(r.outcome, 'not_seen');
+    });
+
+    it('a reading with no lines is no first reading', () => {
+      const r = only(run({
+        ...inputs,
+        today: '2026-12-20',
+        readings: [{ id: 28, read_at: '2026-12-02T02:00:00Z', outcome: 'read', document_count: 0 }, ...inputs.readings],
+      }));
+      assert.equal(r.before_first_reading, true);
     });
 
     it('the bar with one not yet due and one past its due date counts only the first', () => {
-      // Read on 7 Dec, today 11 Dec: one bill was due on the 8th, the other is due on the 31st.
+      // Read on 3 and 7 Dec, today 11 Dec: one bill was due on the 8th, the other is due on the 31st.
       const out = run({
         sivs: [
           siv({ dn: '819000901', truck: '2026-12-01', due: '2026-12-08' }),
           siv({ dn: '819000902', truck: '2026-12-01', due: '2026-12-31' }),
         ],
-        readings: [{ id: 30, read_at: '2026-12-07T02:00:00Z', outcome: 'read', document_count: 5 }],
+        readings: [
+          { id: 29, read_at: '2026-12-03T02:00:00Z', outcome: 'read', document_count: 5 },
+          { id: 30, read_at: '2026-12-07T02:00:00Z', outcome: 'read', document_count: 5 },
+        ],
       });
       assert.deepEqual(out.sivs.map((s) => s.outcome), ['not_seen', 'not_seen']);
       assert.equal(out.counts.not_seen, 1);
@@ -1175,7 +1209,10 @@ describe('an SIV with no lines', () => {
       const out = run({
         sivs: [siv({ dn: '819000903', truck: '2026-12-01', due: '2026-12-08', amount: 984000 })],
         documents: [doc({ no: '5900000904', dn: '819000904', date: '2026-12-01', amt: '9840.00' })],
-        readings: [{ id: 2, read_at: '2026-12-07T06:41:00Z', outcome: 'read', document_count: 1 }],
+        readings: [
+          { id: 1, read_at: '2026-12-03T06:41:00Z', outcome: 'read', document_count: 1 },
+          { id: 2, read_at: '2026-12-07T06:41:00Z', outcome: 'read', document_count: 1 },
+        ],
       });
       assert.deepEqual(out.bills.not_seen, [], 'due 8 Dec, today 11 Dec');
       assert.deepEqual(out.sivs[0].maybe, ['819000904']);
@@ -1302,7 +1339,7 @@ describe('the bar', () => {
       ],
     });
     assert.deepEqual(out.counts, {
-      bills: 4, checked: 2, matches: 1, differs: 1, cant_compare: 1, not_entered: 1, others: 1, not_seen: 1,
+      bills: 4, checked: 2, matches: 1, differs: 1, cant_compare: 1, not_entered: 1, not_entered_other: 0, others: 1, not_seen: 1,
     });
     assert.deepEqual(out.pesos, { pk_asks: 1520000, should_ask: 1500000, gap: 20000 });
     assert.deepEqual(out.bills.matches.map((b) => b.delivery_no), ['819000201']);
@@ -1363,7 +1400,7 @@ describe('the bar', () => {
       ],
     });
     assert.deepEqual(out.counts, {
-      bills: 2, checked: 0, matches: 0, differs: 0, cant_compare: 0, not_entered: 2, others: 0, not_seen: 0,
+      bills: 2, checked: 0, matches: 0, differs: 0, cant_compare: 0, not_entered: 2, not_entered_other: 0, others: 0, not_seen: 0,
     });
     assert.equal(out.pesos, null, 'no peso line with nothing checked');
     assert.deepEqual(out.sivs, []);
@@ -1374,6 +1411,90 @@ describe('the bar', () => {
     assert.equal(out.statement, null);
     assert.equal(out.sivs[0].why, 'not_read_while_open');
     assert.equal(out.counts.bills, 0);
+  });
+});
+
+// ── Under 1.00 peso is Matches ───────────────────────────────────────────────
+
+describe('an amount difference under 1.00 peso', () => {
+  const one = (amt, o = {}) => only(run({
+    sivs: [siv({ dn: '819000801', amount: 2454507, due: '2026-12-08', ...o.siv })],
+    documents: [doc({ no: '5900000801', dn: '819000801', amt, due: o.due ?? '2026-12-08' })],
+  }));
+
+  it('a centavo either way: Matches, with the real gap still given', () => {
+    const less = one('24545.06');
+    assert.equal(less.outcome, 'matches');
+    assert.equal(less.amount_differs, false);
+    assert.equal(less.gap, -1, 'the gap is kept, to the centavo');
+    assert.equal(less.reason, null);
+    const more = one('24546.06');
+    assert.equal(more.outcome, 'matches', '0.99 more still matches');
+    assert.equal(more.gap, 99);
+  });
+
+  it('1.00 peso or more: Differs', () => {
+    for (const amt of ['24546.07', '24544.07']) {
+      const r = one(amt);
+      assert.equal(r.outcome, 'differs', amt);
+      assert.equal(r.amount_differs, true);
+    }
+    assert.equal(SMALL_GAP, 100, 'the threshold is 1.00 peso, in centavos');
+  });
+
+  it('a due date that differs still differs, whatever the amount', () => {
+    const r = one('24545.06', { due: '2026-12-10' });
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.amount_differs, false);
+    assert.equal(r.due_differs, true);
+  });
+
+  it('the bar counts it with the matches; the pesos keep the real gap', () => {
+    const out = run({
+      sivs: [siv({ dn: '819000801', amount: 2454507 })],
+      documents: [doc({ no: '5900000801', dn: '819000801', amt: '24545.06' })],
+    });
+    assert.equal(out.counts.matches, 1);
+    assert.equal(out.counts.differs, 0);
+    assert.deepEqual(out.bills.matches.map((b) => b.delivery_no), ['819000801']);
+    assert.equal(out.pesos.gap, -1);
+  });
+});
+
+// ── "Not in Hub": only the bills still open to pay are counted ───────────────
+
+describe('bills with no SIV: counted only when still open to pay', () => {
+  // Each line as the AR showed it in the latest reading: its checkbox and open amount.
+  const paying = (o, pay) => ({ ...doc(o), ...pay });
+  const out = run({
+    documents: [
+      paying({ no: '5900000811', dn: '819000811', amt: '38295.00' }, { checkbox_locked: false, open_amount: '38295.00' }),
+      paying({ no: '5900000812', dn: '819000812', amt: '20000.00' }, { checkbox_locked: true, open_amount: '0.00' }),
+      paying({ no: '5900000813', dn: '819000813', amt: '15000.00' }, { checkbox_locked: true, open_amount: '0.00', amount_paid: '15000.00' }),
+      paying({ no: '1400000814', dn: '819000814', amt: '-173.44' }, { checkbox_locked: false, open_amount: '-173.44' }),
+    ],
+  });
+  const row = (dn) => out.bills.not_entered.find((b) => b.delivery_no === dn);
+
+  it('still to pay is counted; previously ticked, paid and a credit are listed, not counted', () => {
+    assert.equal(row('819000811').open_to_pay, true);
+    assert.equal(row('819000812').open_to_pay, false, 'previously ticked');
+    assert.equal(row('819000813').open_to_pay, false, 'paid');
+    assert.equal(row('819000814').open_to_pay, false, 'a credit');
+    assert.equal(out.counts.not_entered, 1);
+    assert.equal(out.counts.not_entered_other, 3);
+    assert.equal(out.bills.not_entered.length, 4, 'all four are still listed');
+  });
+
+  it('where the paying state is not known (no checkbox read), a positive total is counted and a credit is not', () => {
+    const unknown = run({
+      documents: [
+        doc({ no: '5900000821', dn: '819000821', amt: '9840.00' }),
+        doc({ no: '1400000822', dn: '819000822', amt: '-240.00' }),
+      ],
+    });
+    assert.equal(unknown.counts.not_entered, 1);
+    assert.equal(unknown.counts.not_entered_other, 1);
   });
 });
 
@@ -1507,7 +1628,7 @@ describe('GET /partnerkonnect/check and each SIV\'s outcome on GET /incoming/siv
     const check = await res.json();
     assert.equal(check.statement.reading_id, reading.id, 'the latest reading is the statement as last read');
     assert.deepEqual(check.counts, {
-      bills: 3, checked: 2, matches: 1, differs: 1, cant_compare: 0, not_entered: 1, others: 1,
+      bills: 3, checked: 2, matches: 1, differs: 1, cant_compare: 0, not_entered: 1, not_entered_other: 0, others: 1,
       not_seen: check.counts.not_seen,
     });
     assert.deepEqual(check.pesos, { pk_asks: 2181616 + 2225357, should_ask: 2181616 * 2, gap: 43741 });

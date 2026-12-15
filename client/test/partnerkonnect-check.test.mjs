@@ -45,7 +45,7 @@ test('the bar: the checked bills, their pesos, the other counts and the time of 
   assert.match(pesos, /The AR should ask ₱82,786\.37/);
   assert.equal($(r.container, 'pk-check-gap').textContent, '₱4,550.00 more than it should');
   assert.deepEqual([...$(r.container, 'pk-check-others').children].map((c) => c.textContent),
-    ['2 not entered', '1 not seen', "1 can't compare yet", '2 others']);
+    ['2 not in Hub', '1 not in AR', "1 can't compare yet", '2 others']);
   const [notEntered, notSeen, cant, others] = [...$(r.container, 'pk-check-others').children];
   assert.match(notSeen.className, WARNING, 'not seen may use the warning colour');
   for (const quiet of [notEntered, cant, others]) assert.doesNotMatch(quiet.className, WARNING, `${quiet.textContent} is plain`);
@@ -58,7 +58,7 @@ test('the bar with nothing checked: "Checked 0 of 8 bills" and no peso line', ()
   const r = render(React.createElement(PartnerKonnectCheckBar, { check: CHECK_NOTHING_ENTERED, onOpen: () => {} }));
   assert.equal($(r.container, 'pk-check-counts').textContent, 'Checked 0 of 8 bills');
   assert.equal($(r.container, 'pk-check-pesos'), null);
-  assert.deepEqual([...$(r.container, 'pk-check-others').children].map((c) => c.textContent), ['8 not entered', '2 others']);
+  assert.deepEqual([...$(r.container, 'pk-check-others').children].map((c) => c.textContent), ['8 not in Hub', '2 others']);
   r.unmount();
 });
 
@@ -118,7 +118,7 @@ test('the full list: Differs, Not seen, Can\'t compare yet, Matches, then Not en
 
   // The folded groups are closed, quiet, and open on a tap.
   assert.equal($(r.container, 'pk-check-not-entered-rows'), null);
-  assert.equal($(r.container, 'pk-check-not-entered-toggle').textContent, 'Not entered · 2');
+  assert.equal($(r.container, 'pk-check-not-entered-toggle').textContent, 'Not in Hub · 2');
   assert.doesNotMatch($(r.container, 'pk-check-not-entered-toggle').className, WARNING);
   r.click($(r.container, 'pk-check-not-entered-toggle'));
   const rows = $$(r.container, 'pk-check-not-entered-row');
@@ -489,7 +489,7 @@ test('the sheet: the AR\'s columns in the AR\'s order and words, written as the 
   assert.doesNotMatch(r.container.textContent, /PartnerKonnect/);
 
   assert.equal(outcome(r.row('819000111')), 'Matches');
-  assert.equal(outcome(r.row('819000156')), 'Not on the AR');
+  assert.equal(outcome(r.row('819000156')), 'Not in AR');
   assert.match(r.row('819000156').textContent, /If this bill was already paid, the AR has cleared it\./);
   assert.equal($(r.row('819000156'), 'siv-list-ar-amount').textContent, '—', 'nothing on the AR for it');
   assert.equal(outcome(r.row('819000188')), "Can't compare yet");
@@ -589,7 +589,7 @@ test('the sheet: "Not checked" says what is in the way, and never "wasn\'t read"
     assert.doesNotMatch(card(dn).textContent, /wasn't read/);
     assert.doesNotMatch($(card(dn), 'siv-list-pk-outcome').className, WARNING, 'shown plainly, not as a problem');
   }
-  assert.equal(outcome(card('819000630')), 'Not on the AR');
+  assert.equal(outcome(card('819000630')), 'Not in AR');
   r.unmount();
 });
 
@@ -615,7 +615,7 @@ const NOT_SEEN_INPUTS = {
 test('"Not on the AR" past its due date leaves the bar\'s count and the full list', () => {
   const check = checkOf(NOT_SEEN_INPUTS);
   const bar = render(React.createElement(PartnerKonnectCheckBar, { check, onOpen: () => {} }));
-  assert.deepEqual([...$(bar.container, 'pk-check-others').children].map((c) => c.textContent), ['1 not seen']);
+  assert.deepEqual([...$(bar.container, 'pk-check-others').children].map((c) => c.textContent), ['1 not in AR']);
   bar.unmount();
   const list = render(React.createElement(PartnerKonnectCheckList, { check, onBack: () => {} }));
   const group = $(list.container, 'pk-check-not-seen');
@@ -628,7 +628,7 @@ test('"Not on the AR" past its due date leaves the bar\'s count and the full lis
 test('the sheet goes on showing "Not on the AR" past the due date, with the line about a paid bill', () => {
   const r = sheet(sivRows(NOT_SEEN_INPUTS));
   for (const dn of ['819000710', '819000720']) {
-    assert.equal(outcome(r.card(dn)), 'Not on the AR', dn);
+    assert.equal(outcome(r.card(dn)), 'Not in AR', dn);
     assert.match($(r.card(dn), 'siv-list-pk').textContent, /If this bill was already paid, the AR has cleared it\./, dn);
   }
   r.unmount();
@@ -670,12 +670,12 @@ test('the first screen\'s line: the AR check\'s own "not entered" count and the 
   assert.equal(CHECK.counts.not_entered, 2);
   let r = line(CHECK);
   const el = $(r.container, 'incoming-ar-not-entered');
-  assert.match(el.textContent, /^2 bills on the AR have no papers yet · reading of Dec 11, 2026$/);
+  assert.match(el.textContent, /^2 bills on the AR not in Hub · reading of Dec 11, 2026$/);
   assert.doesNotMatch(el.textContent, /₱|due|now|must|please/i, 'count and date only');
   assert.doesNotMatch(el.className, /font-(semibold|bold)|amber|red/, 'quiet');
   r.unmount();
   r = line({ ...CHECK, counts: { ...CHECK.counts, not_entered: 1 } });
-  assert.match($(r.container, 'incoming-ar-not-entered').textContent, /^1 bill on the AR has no papers yet/);
+  assert.match($(r.container, 'incoming-ar-not-entered').textContent, /^1 bill on the AR not in Hub/);
   r.unmount();
   for (const [why, check] of [
     ['before any reading', checkOf({ readings: [] })],
@@ -696,6 +696,6 @@ test('the first screen shows the line from the check it reads, under the AR butt
   const el = $(r.container, 'incoming-ar-not-entered');
   assert.ok(el, 'the line is there');
   assert.ok($(r.container, 'partnerkonnect-open').compareDocumentPosition(el) & 4, 'after the AR button');
-  assert.equal(r.container.textContent.match(/no papers yet/g).length, 1, 'stated once');
+  assert.equal(r.container.textContent.match(/not in Hub/g).length, 1, 'stated once');
   r.unmount();
 });

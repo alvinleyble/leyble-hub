@@ -90,8 +90,17 @@ test('the three standings: agrees, differs (by how much and which way), not on t
   assert.equal(less.text, 'Differs from the AR by ₱100.00: the AR asks ₱3,400.00, less than this works out (₱3,500.00).');
   assert.match(less.note, /Confirm still enters it/);
   assert.match(standingWords(viewOf(st, '800000503').ar).text, /by ₱25\.50: the AR asks ₱3,525\.50, more than/);
-  assert.equal(standingWords(viewOf(st, '800000504').ar).text, 'Not on the AR yet.');
+  assert.equal(standingWords(viewOf(st, '800000504').ar).text, 'Not in AR yet.');
   assert.equal(standingWords(viewOf(st, '800000504').ar).tone, 'slate', 'not a fault');
+});
+
+test('under 1.00 peso apart agrees, as the AR check calls it Matches; 1.00 peso apart differs', () => {
+  const s = setOf([['800000505'], ['800000506'], ['800000507']]);
+  const st = reviewState(s, { arCheck: AR({ 800000505: BARE - 1, 800000506: BARE + 99, 800000507: BARE - 100 }) });
+  assert.deepEqual(viewOf(st, '800000505').ar, { kind: 'agrees', ar: BARE - 1, would: BARE, gap: -1 });
+  assert.equal(viewOf(st, '800000506').ar.kind, 'agrees');
+  assert.equal(standingWords(viewOf(st, '800000505').ar).text, 'Matches the AR (₱3,499.99).');
+  assert.deepEqual(viewOf(st, '800000507').ar, { kind: 'differs', ar: BARE - 100, would: BARE, gap: -100 });
 });
 
 test('a paper with something to check keeps its marks, whatever the AR says', () => {
@@ -349,7 +358,7 @@ test('on screen: the cards in order, the agreeing ones under one heading, the su
   const faces = view.$$('review-ar-standing');
   assert.deepEqual(faces.map((f) => f.dataset.standing), ['differs', 'absent'], 'a card to check keeps only its marks');
   assert.match(faces[0].textContent, /Differs from the AR by ₱50\.00: the AR asks ₱3,550\.00, more than this works out/);
-  assert.match(faces[1].textContent, /Not on the AR yet\./);
+  assert.match(faces[1].textContent, /Not in AR yet\./);
   // The agreeing ones, the one whose Returns the app used among them.
   assert.match(view.$('photofill-agreed').textContent, /Match the AR · 4 SIVs/);
   assert.match(view.$('photofill-agreed-count').textContent, /All 4 match the AR, read by both readers\. Nothing to check on them\./);

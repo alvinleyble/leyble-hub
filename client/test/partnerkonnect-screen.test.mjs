@@ -512,7 +512,7 @@ test('an SIV opened from the check: no papers by photo there, and once corrected
   view.click(view.byLabel('Close truckload'));
   await settle();
 
-  assert.equal(q(view, 'partnerkonnect-open').textContent.trim(), 'AR', 'the button names the portal AR');
+  assert.equal(q(view, 'partnerkonnect-open').textContent.trim(), 'Check AR', 'the button: Check AR');
   view.click(q(view, 'partnerkonnect-open'));
   await settle();
   assert.equal(document.querySelector('#pk-title').textContent, 'AR', 'and so does its screen');

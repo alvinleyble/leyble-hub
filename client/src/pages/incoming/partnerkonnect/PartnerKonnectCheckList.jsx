@@ -3,17 +3,21 @@ import NavIcon from '../../../components/layout/NavIcon';
 import OfflineBanner from '../../../components/ui/OfflineBanner';
 import { fmtDay } from '../TruckloadDialogs.jsx';
 import {
-  NOT_ENTERED_MAYBE_REMAINDER, NOT_ENTERED_ONLY_REMAINDER, billsAndTotal, cantTieWords, checkedWords, gapWords,
+  NOT_ENTERED_MAYBE_REMAINDER, NOT_ENTERED_ONLY_REMAINDER, billsAndTotal, cantTieWords, checkedWords, gapDiffers, gapWords,
   outcomeDetails, outcomeLabel, outcomeTone, paymentDifferenceWords, paymentLabel, paymentTone, peso, plural,
   readWhen, reasonWords,
 } from './checkWords.js';
 
 // The full list behind the bar on the AR screen: every bill on the statement
-// as last read, in this order — Differs, Not on the AR (SIVs not yet past
-// their due date), Can't compare yet, Matches, then Not entered and Others folded
-// closed. Tapping a bill that differs or can't be compared yet opens the app's working,
+// as last read, in this order — Differs, Not in AR (SIVs not yet past their due date),
+// Can't compare yet, Matches, then three folded closed: Not in Hub (bills still open to
+// pay with no SIV in the app: the bar's count), Nothing to pay (bills with no SIV that
+// are already ticked or paid, and credits: listed, not counted) and Others. Tapping a bill that differs or can't be compared yet opens the app's working,
 // the reason where one fits exactly, and a way to open that SIV. Round 1's view of the
 // lines as read stays one link away.
+
+/** The folded list of bills with no SIV that ask nothing now: ticked, paid, or credits. */
+export const NOTHING_TO_PAY = 'Nothing to pay';
 
 const PILL = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-sm font-semibold border whitespace-nowrap';
 
@@ -21,7 +25,7 @@ export function OutcomePill({ outcome, className = '', ...props }) {
   return <span className={`${PILL} ${outcomeTone(outcome)} ${className}`} {...props}>{outcomeLabel(outcome)}</span>;
 }
 
-/** Still to pay, Payment on its way or Paid; nothing for a state not known. */
+/** Still to pay, Previously ticked or Paid; nothing for a state not known. */
 export function PaymentPill({ state, className = '', ...props }) {
   if (!paymentLabel(state)) return null;
   return <span className={`${PILL} ${paymentTone(state)} ${className}`} {...props}>{paymentLabel(state)}</span>;
@@ -122,7 +126,7 @@ function UntiedPayments({ untied }) {
 }
 
 /**
- * How many bills are still to pay and their total, how many have a payment on its way and
+ * How many bills are still to pay and their total, how many are previously ticked and
  * theirs, as of the statement the reading saw, and the store's own payment documents still
  * open on it, each with the bills it covers where the readings say. Words for what the AR
  * shows; nothing here is a reminder.
@@ -400,6 +404,9 @@ export default function PartnerKonnectCheckList({
   const bills = check?.bills || {};
   const counts = check?.counts || {};
   const st = check?.statement;
+  // A copy held from an older server carries no `open_to_pay`: every one is then counted.
+  const toEnter = (bills.not_entered || []).filter((b) => b.open_to_pay !== false);
+  const nothingToPay = (bills.not_entered || []).filter((b) => b.open_to_pay === false);
   return (
     <div className="absolute inset-0 z-10 flex flex-col bg-slate-100" data-testid="pk-check-list">
       <div className="flex items-center gap-2 border-b border-slate-300 bg-white px-2 sm:px-4 py-2 shrink-0">
@@ -428,7 +435,7 @@ export default function PartnerKonnectCheckList({
               <p className="flex flex-wrap gap-x-3 text-base text-slate-800">
                 <span className="whitespace-nowrap">The AR asks <b className="tabular-nums">{peso(check.pesos.pk_asks)}</b></span>
                 <span className="whitespace-nowrap">The AR should ask <b className="tabular-nums">{peso(check.pesos.should_ask)}</b></span>
-                <b className={`whitespace-nowrap ${check.pesos.gap ? 'text-amber-900' : 'text-green-800'}`}>{gapWords(check.pesos.gap)}</b>
+                <b className={`whitespace-nowrap ${gapDiffers(check.pesos.gap) ? 'text-amber-900' : 'text-green-800'}`}>{gapWords(check.pesos.gap)}</b>
               </p>
             )}
             <div className="mt-2">
@@ -470,9 +477,13 @@ export default function PartnerKonnectCheckList({
           <Group title="Matches" count={bills.matches?.length} outcome="matches" testId="pk-check-matches">
             {bills.matches.map((b) => <BillRow key={b.siv_id} bill={b} onOpenSiv={onOpenSiv} />)}
           </Group>
-          <Folded title="Not entered" count={bills.not_entered?.length} testId="pk-check-not-entered"
-                  note="On the AR, with no SIV for its Delivery No. in the app. Counted, not checked.">
-            {(bills.not_entered || []).map((b) => <NotEnteredRow key={b.delivery_no} bill={b} />)}
+          <Folded title={outcomeLabel('not_entered')} count={toEnter.length} testId="pk-check-not-entered"
+                  note="Still to pay on the AR, with no SIV in the app. Counted, not checked.">
+            {toEnter.map((b) => <NotEnteredRow key={b.delivery_no} bill={b} />)}
+          </Folded>
+          <Folded title={NOTHING_TO_PAY} count={nothingToPay.length} testId="pk-check-nothing-to-pay"
+                  note="No SIV in the app, but already ticked or paid, or a credit. Not counted.">
+            {nothingToPay.map((b) => <NotEnteredRow key={b.delivery_no} bill={b} />)}
           </Folded>
           <Folded title="Others" count={bills.others?.length} testId="pk-check-others-group"
                   note="Not from an SIV, as the AR labels them. Nothing is compared.">

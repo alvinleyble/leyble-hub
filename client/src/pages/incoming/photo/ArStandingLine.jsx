@@ -11,7 +11,7 @@ import { fmtDay } from '../TruckloadDialogs.jsx';
 
 const peso = (c) => formatPeso(c / 100);
 
-export const NOT_ON_AR_TEXT = 'Not on the AR yet.';
+export const NOT_ON_AR_TEXT = 'Not in AR yet.';
 export const MATCHES_AR_TEXT = 'Matches the AR';
 export const NO_LONGER_MATCHES_TEXT = 'No longer matches the AR';
 

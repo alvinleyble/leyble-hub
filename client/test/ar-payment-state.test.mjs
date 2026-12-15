@@ -51,7 +51,7 @@ const ids = (lines) => lines.map((l) => l.row.id);
 
 // ── Grouping, pages and totals ────────────────────────────────────────────────
 
-// 30 still to pay, 3 not on the AR yet, 5 with a payment on its way and 45 paid, their
+// 30 still to pay, 3 not on the AR yet, 5 previously ticked and 45 paid, their
 // trucks spread over the last 50 days.
 const MANY = [
   ...Array.from({ length: 30 }, (_, i) => row(i + 1, 'to_pay', ago(1 + (i % 50)))),
@@ -60,7 +60,7 @@ const MANY = [
   ...Array.from({ length: 45 }, (_, i) => row(101 + i, 'paid', ago(1 + i))),
 ];
 
-test('page 1: everything not paid yet, then everything with a payment on its way, in date order, never cut', () => {
+test('page 1: everything not paid yet, then everything previously ticked, in date order, never cut', () => {
   const lines = linesOf(MANY);
   const p1 = paginateSheet(lines, 1);
   assert.equal(p1.lines.length, 38, 'all 33 not paid yet and all 5 on their way, though more than a page of 20');
@@ -89,7 +89,7 @@ test('each total covers its whole group, whichever page is shown', () => {
   const lines = linesOf(MANY);
   const p1 = paginateSheet(lines, 1);
   assert.deepEqual(p1.totals.map((t) => t.label), [
-    'Total still to pay, the 30 SIVs on the AR', 'Total with payment on its way, the 5 SIVs on the AR',
+    'Total still to pay, the 30 SIVs on the AR', 'Total previously ticked, the 5 SIVs on the AR',
   ], 'the 3 not on the AR yet have no figure on the AR, so they are not counted, as today');
   const sum = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => 100000 + from + i).reduce((a, b) => a + b, 0);
   assert.equal(p1.totals[0].total.ours, sum(1, 30));
@@ -171,12 +171,12 @@ test('each SIV on the AR wears one label, beside its check; none when not known 
   rows = [row(1, 'to_pay', ago(5)), row(2, 'on_way', ago(4)), row(3, null, ago(3)), row(4, undefined, ago(2)), row(5, 'paid', ago(1))];
   const r = mount();
   await settle(80);
-  assert.deepEqual(labelsOf(r), ['Still to pay', null, null, 'Payment on its way'], 'page 1: not paid yet, then on its way');
+  assert.deepEqual(labelsOf(r), ['Still to pay', null, null, 'Previously ticked'], 'page 1: not paid yet, then previously ticked');
   assert.equal(tableRows(r)[0].querySelector('[data-testid="siv-list-pk-outcome"]').textContent, 'Matches', 'the check is still there');
   const pill = tableRows(r)[0].querySelector('[data-testid="siv-list-payment"]');
   assert.match(pill.className, /blue/);
   assert.deepEqual($$(r.container, 'siv-list-total-label').map((x) => x.textContent).slice(0, 2), [
-    'Total still to pay, the 2 SIVs on the AR', 'Total with payment on its way, the 1 SIV on the AR',
+    'Total still to pay, the 2 SIVs on the AR', 'Total previously ticked, the 1 SIV on the AR',
   ], 'not paid yet counts the SIV on the AR whose state is not known, by today\'s rule');
   assert.equal($(r.container, 'siv-list-page').textContent, 'Page 1 of 2');
   await act(async () => { $(r.container, 'siv-list-next').click(); });
@@ -195,19 +195,19 @@ test('each SIV on the AR wears one label, beside its check; none when not known 
   r.unmount();
 });
 
-test('the filter: Still to pay, Payment on its way, Paid, beside the others; the default view is unchanged', async () => {
+test('the filter: Still to pay, Previously ticked, Paid, beside the others; the default view is unchanged', async () => {
   rows = [row(1, 'to_pay', ago(5)), row(2, 'on_way', ago(4)), row(3, 'paid', ago(3)), row(4, undefined, ago(2))];
   const r = mount();
   await settle(80);
   const filter = $(r.container, 'siv-list-payment-filter');
-  assert.deepEqual([...filter.options].map((o) => o.textContent), ['Every SIV', 'Still to pay', 'Payment on its way', 'Paid']);
+  assert.deepEqual([...filter.options].map((o) => o.textContent), ['All SIVs', 'Still to pay', 'Previously ticked', 'Paid']);
   assert.equal(filter.value, '');
   assert.deepEqual(tableRows(r).map((x) => Number(x.dataset.deliveryNo.slice(-2))), [1, 4, 2], 'every SIV but the paid one, on page 1');
   await choose(filter, 'on_way');
   await settle();
   assert.deepEqual(tableRows(r).map((x) => x.dataset.deliveryNo), ['702000002']);
   const chips = [...r.container.querySelectorAll('[aria-label="Active filters"] button')].map((b) => b.textContent);
-  assert.deepEqual(chips, ['Payment on its way']);
+  assert.deepEqual(chips, ['Previously ticked']);
   r.unmount();
 });
 
@@ -261,7 +261,7 @@ test('the summary on the bar and atop the check: bills still to pay and on their
   // Still to pay: 819000111 (₱14,560.00), 819000144 (₱8,450.00), 819000165 (₱9,840.00),
   // 819000177 (₱6,240.00, its credit left out), 819000188 (₱12,480.00), 819000199 (₱31,250.00).
   assert.equal(toPay, 'Still to pay6 bills · ₱82,820.00');
-  assert.equal($(bar.container, 'pk-payments-on-way').textContent, 'Payment on its way1 bill · ₱21,816.16');
+  assert.equal($(bar.container, 'pk-payments-on-way').textContent, 'Previously ticked1 bill · ₱21,816.16');
   assert.match($(bar.container, 'pk-payments-as-of').textContent, /On the statement as of Dec 11, 2026/);
   assert.equal($(bar.container, 'pk-payments-document'), null, 'the bar stays short');
   bar.unmount();
@@ -269,7 +269,7 @@ test('the summary on the bar and atop the check: bills still to pay and on their
   const list = render(React.createElement(PartnerKonnectCheckList, { check: PAYING, onBack: () => {} }));
   assert.ok($(list.container, 'pk-payments'));
   const doc = $(list.container, 'pk-payments-document').textContent;
-  assert.match(doc, /^Payment 1900000903 of ₱50,000\.00, dated Dec 5, 2026: Payment on its way$/,
+  assert.match(doc, /^Payment 1900000903 of ₱50,000\.00, dated Dec 5, 2026: Previously ticked$/,
     'the store\'s payment, still open, never in either total');
   list.unmount();
 });
@@ -278,7 +278,7 @@ test('the check list: the same label per Delivery No., not-entered bills include
   const r = render(React.createElement(PartnerKonnectCheckList, { check: PAYING, onBack: () => {} }));
   const label = (dn) => r.container.querySelector(`[data-testid="pk-check-bill"][data-delivery-no="${dn}"] [data-testid="pk-check-payment"]`)?.textContent || null;
   assert.equal(label('819000111'), 'Still to pay');
-  assert.equal(label('819000122'), 'Payment on its way');
+  assert.equal(label('819000122'), 'Previously ticked');
   assert.equal(label('819000133'), 'Paid');
   await act(async () => { $(r.container, 'pk-check-not-entered-toggle').click(); });
   const notEntered = $$(r.container, 'pk-check-not-entered-row').map((x) => x.querySelector('[data-testid="pk-check-payment"]')?.textContent);
