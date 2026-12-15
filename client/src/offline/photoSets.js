@@ -206,12 +206,28 @@ async function mirrorSessions() {
     if (!held || JSON.stringify(next.photos) !== JSON.stringify(rec.photos) || held.session_id !== s.id) await saveRecord(next);
   }
   // A set held here whose session went without a close — its last photo removed, or
-  // only the line about removed photos left: nothing in it is left to enter.
+  // only the line about removed photos left: nothing in it is left to enter. Never while
+  // its screen is still open: removing the last photo there and choosing others is one
+  // go, and the set must stay open for it.
   for (const rec of await listRecords()) {
-    if (rec.held && rec.session_id && !rec.closing && !bySessionKey.has(rec.key)) {
+    if (rec.held && rec.session_id && !rec.closing && !bySessionKey.has(rec.key) && !openOnScreen.has(rec.session_id)) {
       await saveRecord({ ...rec, session_id: null, closing: { how: 'thrown', discard: [] } });
     }
   }
+}
+
+// The read sessions open on a screen of this device right now (PhotoFillScreen).
+const openOnScreen = new Set();
+
+/** A read session is open on screen: its set is not closed under it, even with no photo left. */
+export function sessionOnScreen(id) {
+  if (id) openOnScreen.add(id);
+}
+
+/** Its screen closed: a session left with no photo now closes its set as thrown away. */
+export function sessionOffScreen(ids) {
+  for (const id of ids) openOnScreen.delete(id);
+  runPhotoSets().catch(() => {});
 }
 
 /** One set's trip. Answers false when the line went down (stop the pass). */

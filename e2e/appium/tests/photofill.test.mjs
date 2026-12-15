@@ -440,6 +440,7 @@ async function run() {
     await clickTestId(driver, 'nav-link-incoming');
     await waitForTestId(driver, 'incoming-to-enter');
     const startNoPaper = async () => {
+      await backToIncoming(driver);
       onlyThesePhotos([file2('refuse/2-not-a-paper.jpg')]);
       await newSivFromGallery(driver, 1);
       pages = await waitReadingDone(driver, 1, 'a page that is no paper');

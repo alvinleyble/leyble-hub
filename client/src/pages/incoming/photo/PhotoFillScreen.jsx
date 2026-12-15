@@ -27,7 +27,9 @@ import { chooseValue } from './reviewMarks.js';
 import {
   discardServerPhotos, loadSeconds, retrySecondReadings, runSecondReadings, subscribeSecondReadings,
 } from '../../../offline/secondReadings.js';
-import { closeSessionSet, dropLostSession, photosKeptForYears, runPhotoSets, stillHeld } from '../../../offline/photoSets.js';
+import {
+  closeSessionSet, dropLostSession, photosKeptForYears, runPhotoSets, sessionOffScreen, sessionOnScreen, stillHeld,
+} from '../../../offline/photoSets.js';
 import { isSmallPhoto, pickPhotos, photoSrc, readerAvailable, screenTurn, takePhoto } from './textReader.js';
 import { SivReviewCard } from './ReviewPaperCard.jsx';
 import PhotoViewer from './PhotoViewer.jsx';
@@ -113,8 +115,12 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   useEffect(() => { photosKeptForYears().then(setKeptForYears).catch(() => {}); }, []);
 
   // ── The session: held in a ref so the reading loop always works on the latest ──
+  // Every session this screen has had open: its set stays open while the screen is.
+  const onScreen = useRef(new Set());
+  useEffect(() => () => sessionOffScreen([...onScreen.current]), []);
   const persist = useCallback((s, { now = false } = {}) => {
     clearTimeout(saveTimer.current);
+    if (s?.id && !onScreen.current.has(s.id)) { onScreen.current.add(s.id); sessionOnScreen(s.id); }
     // A session thrown away or entered is never saved again.
     if (!s || s._done) return Promise.resolve(s);
     // Nothing is kept for a session with no photo: leaving it costs nothing, and one kept

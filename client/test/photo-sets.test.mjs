@@ -15,8 +15,9 @@ import { api } from '../src/api/client.js';
 import { listSessions, loadSession, saveSession } from '../src/offline/paperPhotos.js';
 import {
   __setPhotoSetIo, addTakenPhotos, closeSessionSet, finishTaking, listRecords, loadToEnter, newTakenSet,
-  openSet, runPhotoSets, stillHeld, throwAwaySet,
+  openSet, runPhotoSets, sessionOffScreen, sessionOnScreen, stillHeld, throwAwaySet,
 } from '../src/offline/photoSets.js';
+import { removeSession } from '../src/offline/paperPhotos.js';
 import { __setSecondReadingIo } from '../src/offline/secondReadings.js';
 import { newSession } from '../src/pages/incoming/photo/photoSession.js';
 import { render, React, act } from './render.mjs';
@@ -272,4 +273,21 @@ test('the To enter screen: sets by the day their photos were taken, the newest d
   assert.equal(held.querySelector('[data-testid="toenter-throw"]'), null, 'not thrown away from here while another device has it');
   assert.equal(days[0].querySelectorAll('[data-testid="toenter-thumb"]').length, 4);
   r.unmount();
+});
+
+test('the last photo removed while the set is open on screen never closes it; leaving the screen then does', async () => {
+  const set = newTakenSet();
+  await addTakenPhotos(set, [photo()]);
+  await finishTaking(set);
+  await runPhotoSets();
+  const { sessionId } = await openSet((await loadToEnter()).sets[0]);
+  sessionOnScreen(sessionId);
+  // The screen keeps nothing for a session with no photo: it is removed from storage.
+  await removeSession(sessionId);
+  await runPhotoSets();
+  assert.equal([...server.sets.values()][0].closed_at, undefined, 'still open: more photos may be chosen on the same screen');
+  sessionOffScreen([sessionId]);
+  await new Promise((r) => setTimeout(r, 20));
+  await runPhotoSets();
+  assert.equal([...server.sets.values()][0].closed_how, 'thrown', 'the screen closed with nothing in it: thrown away');
 });
