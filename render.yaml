@@ -46,3 +46,8 @@ projects:
               # (server/src/index.js) — never set this on the production service.
               - key: STAGING_CORS_EXTRA_ORIGINS
                 sync: false
+              # The store code the sign-up form asks for (ADR 0024). Set in the Render
+              # dashboard; its value is a secret and is never written here. Unset or empty,
+              # sign-up is switched off.
+              - key: SIGNUP_CODE
+                sync: false

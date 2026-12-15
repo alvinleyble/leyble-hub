@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import NavIcon from '../components/layout/NavIcon';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth, getLastKnownIdentity } from '../context/AuthContext';
 import Button from '../components/ui/Button';
 import { useToast } from '../components/ui/Toast';
@@ -9,20 +9,7 @@ import { V25_OFFLINE_CORE } from '../config/features';
 import { waitingCount } from '../offline/outbox';
 import { listSwitchableAccounts } from '../offline/accounts';
 import { takeSignedOutReason, SESSION_SUPERSEDED } from '../api/client';
-
-function isOfflineError(err) {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
-  if (!err) return false;
-  if (err.status) return false;
-  const msg = (err.message || '').toLowerCase();
-  return (
-    err.name === 'TypeError' ||
-    msg.includes('failed to fetch') ||
-    msg.includes('network') ||
-    msg.includes('load failed') ||
-    msg.includes('abort')
-  );
-}
+import { isOfflineError } from '../utils/errors';
 
 export default function LoginPage() {
   const { login, resumeOfflineSession, switchAccount } = useAuth();
@@ -239,6 +226,22 @@ export default function LoginPage() {
             Sign in
           </Button>
         </form>
+
+        {/* ADR 0024 — always shown. Whether sign-up is switched on is the server's to say
+            (SIGNUP_CODE), and the form shows its answer; the app never knows the code. */}
+        <div className="mt-6 pt-6 border-t border-slate-200">
+          <p className="text-sm text-slate-600 mb-3">New to Leyble Hub?</p>
+          <Link
+            to="/signup"
+            data-testid="login-create-account"
+            className="w-full min-h-[48px] inline-flex items-center justify-center rounded-lg px-5
+                       border border-slate-300 bg-white text-base font-semibold text-slate-800
+                       hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2
+                       focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+          >
+            Create an account
+          </Link>
+        </div>
 
         {/* Pre-ADR-0017 devices have a last-known identity but no remembered-accounts
             list yet (it is only written by a sign-in on this build). The original

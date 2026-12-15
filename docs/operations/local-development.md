@@ -49,6 +49,9 @@ Login: one account per person — `alvin@leyblestore.com`, `josie@leyblestore.co
 `luis@leyblestore.com`, all on the same password *(`ACCOUNT_PASSWORD`, default `leyble123`)*.
 Run `node server/db/setup-accounts.js` once if initializing accounts (see
 [ARCHITECTURE.md#authentication-flow](../architecture/ARCHITECTURE.md#authentication-flow)).
+To try **Create an account** on the sign-in screen, set `SIGNUP_CODE` in `server/.env` to any
+made-up value and type that value as the store code
+([ADR 0024](../adr/0024-sign-up-guarded-by-a-store-code.md)).
 There is no profile picker — signing in lands straight on the Dashboard.
 
 ## The 3-Tier Environment Model & Database Isolation
@@ -89,6 +92,7 @@ Leyble Hub operates under a strict 3-tier architecture:
 | `SEED_ADMIN_PASSWORD` | Yes | Admin password created by `node db/seed.js` |
 | `SEED_ADMIN_NAME` | No | Admin display name, default `Admin` |
 | `ACCOUNT_PASSWORD` | No | Password written to Alvin/Josie/Luis accounts by `node db/setup-accounts.js`, default `leyble123` |
+| `SIGNUP_CODE` | No | The store code the sign-up form on the sign-in screen asks for. Unset or empty, sign-up is switched off ([ADR 0024](../adr/0024-sign-up-guarded-by-a-store-code.md)). A secret: set it on the server only, never in the app or the repository |
 | `AR_LOGIN_SECRET` | No | 32+ characters; turns on the AR daily reading and seals its saved login. Unset, the daily reading is off ([ADR 0021](../adr/0021-ar-daily-reading-on-the-server.md)) |
 | `AR_TEST_ORIGINS` | No | Points the AR daily reading at the made-up site for tests; refused when `NODE_ENV=production` (see [e2e/appium/README.md](../../e2e/appium/README.md#ar-daily-reading-made-up-site-server-side)) |
 
