@@ -28,8 +28,7 @@ import { productMatches } from '../../utils/productSearch';
 // our products — "the inventory in the version of Coke's prices". Each row: the article
 // number, its description as last printed, its latest MSRP and Discounted MSRP with
 // their date, up or down since last time, and the product of ours it is paired with.
-// It is also where pairs are kept: pair, change or remove one here. Shown only while
-// Settings' "Show everything" is on (the route sits behind EverythingRoute).
+// It is also where pairs are kept: pair, change or remove one here.
 
 const productLabel = (p) => (p ? `${p.sku ? `${p.sku} · ` : ''}${p.product_name || p.name}` : '');
 

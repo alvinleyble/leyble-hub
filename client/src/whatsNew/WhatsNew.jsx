@@ -17,7 +17,7 @@ import WhatsNewModal from './WhatsNewModal';
 //   - this device's first-time download has finished (the stored state, not only the
 //     live gate, which reads "not pending" for a moment before the first sync starts);
 //   - the launch version check has answered;
-//   - the showcase's feature is visible on this device ("Show everything" for the first);
+//   - the showcase's feature is visible on this device (its own `isVisible`);
 //   - this account has not seen this showcase on this device.
 // Each of those is looked at again when it changes: app open, sign-in, an account
 // switch, and "Show everything" flipped.

@@ -1,8 +1,8 @@
 // Settings' "Show everything" switch and the trimmed app it controls.
 //
 // Off (the default on every device) the app is what the owners use: Outgoing up to
-// pending and printed, Customers, Inventory as a product and price list, Dashboard,
-// Settings. On it is the whole app as it was before the trim. The switch lives in
+// pending and printed, Incoming Supplies, Customers, Inventory as a product and price
+// list, Dashboard, Settings. On it is the whole app as it was before the trim. The switch lives in
 // native storage, so it is read blind and survives a restart; nothing about it reaches
 // the server.
 import { test, beforeEach, afterEach } from 'node:test';
@@ -137,18 +137,18 @@ const tabLabels = (view) => [...view.container.querySelectorAll('nav[aria-label=
 const menuRows = (view) => [...view.container.querySelectorAll('[data-testid="nav-menu"] nav a, [data-testid="nav-menu"] nav button')]
   .map((el) => el.textContent.trim());
 
-test('off: four tabs, and the menu holds Settings and Log out only', async () => {
+test('off: five tabs, Incoming among them, and the menu holds Settings and Log out only', async () => {
   api.get = async () => [];
   const view = mountAt('/dashboard', h(React.Fragment, null,
     h(TopTabBar, { onOpenMenu: () => {} }),
     h(AuthProvider, null, h(MenuDrawer, { open: true, onClose: () => {} }))));
   await settle();
-  assert.deepEqual(tabLabels(view), ['Dashboard', 'Outgoing', 'Inventory', 'Customers']);
+  assert.deepEqual(tabLabels(view), ['Dashboard', 'Outgoing', 'Incoming', 'Inventory', 'Customers']);
   assert.deepEqual(menuRows(view), ['Settings', 'Log out']);
   assert.equal(view.container.querySelector('a[href="/personnel"]'), null, 'no way to Personnel');
 });
 
-test('on: five tabs and the full menu — everything but Personnel, which stays hidden', async () => {
+test('on: the same five tabs and the full menu — everything but Personnel, which stays hidden', async () => {
   await setShowEverything(true);
   api.get = async () => [];
   const view = mountAt('/dashboard', h(React.Fragment, null,
@@ -169,6 +169,7 @@ test('Settings shows the switch, off, and flipping it changes the app at once', 
   api.get = async () => [];
   const view = mountAt('/settings', h(React.Fragment, null,
     h(TopTabBar, { onOpenMenu: () => {} }),
+    h(AuthProvider, null, h(MenuDrawer, { open: true, onClose: () => {} })),
     h(SettingsList, { userName: 'Josie', receiptSummary: null, native: false })));
   await settle();
 
@@ -179,20 +180,26 @@ test('Settings shows the switch, off, and flipping it changes the app at once', 
   assert.match(toggle.textContent, /Show everything/);
   assert.equal(view.container.querySelector('[data-testid="settings-show-everything-state"]').textContent, 'Off',
     'the state is said in words, not by colour alone');
-  assert.equal(tabLabels(view).length, 4);
+  assert.equal(tabLabels(view).length, 5);
+  assert.deepEqual(menuRows(view), ['Settings', 'Log out']);
   assert.doesNotMatch(toggle.textContent, /Personnel/, 'the switch does not promise Personnel');
+  assert.doesNotMatch(toggle.textContent, /Incoming/, 'Incoming is shown either way, so the switch does not promise it');
 
   view.click(toggle);
   await settle();
   assert.equal(toggle.getAttribute('aria-checked'), 'true');
   assert.equal(view.container.querySelector('[data-testid="settings-show-everything-state"]').textContent, 'On');
-  assert.equal(tabLabels(view).length, 5, 'no reinstall, no reload: the tabs come back straight away');
+  assert.deepEqual(menuRows(view), ['Tickets', 'Audit Log', 'Settings', 'Log out'],
+    'no reinstall, no reload: the hidden screens come back straight away');
+  assert.equal(tabLabels(view).length, 5, 'the tabs are the same five');
   assert.doesNotMatch(toggle.textContent, /Personnel/, 'the switch does not promise Personnel');
+  assert.doesNotMatch(toggle.textContent, /Incoming/, 'Incoming is shown either way, so the switch does not promise it');
   assert.equal(await nativeStore.getString(SHOW_EVERYTHING_KEY), 'on');
 
   view.click(toggle);
   await settle();
-  assert.equal(tabLabels(view).length, 4);
+  assert.deepEqual(menuRows(view), ['Settings', 'Log out']);
+  assert.equal(tabLabels(view).length, 5);
   assert.equal(await nativeStore.getString(SHOW_EVERYTHING_KEY), 'off');
 });
 
@@ -201,18 +208,29 @@ test('Settings shows the switch, off, and flipping it changes the app at once', 
 function hiddenRoutes() {
   return h(Routes, null,
     h(Route, { path: '/orders', element: h('p', null, 'Outgoing screen') }),
-    ...['incoming', 'tickets', 'audit'].map((p) => h(Route, {
+    ...['tickets', 'audit'].map((p) => h(Route, {
       key: p, path: `/${p}`, element: h(EverythingRoute, null, h('p', null, `Hidden ${p} screen`)),
     })));
 }
 
-for (const path of ['/incoming', '/tickets', '/audit']) {
+for (const path of ['/tickets', '/audit']) {
   test(`off: typing ${path} lands on Outgoing`, async () => {
     const view = mountAt(path, null, hiddenRoutes());
     await settle();
     assert.equal(view.where(), '/orders');
     assert.match(view.text(), /Outgoing screen/);
     assert.doesNotMatch(view.text(), /Hidden/);
+  });
+}
+
+// Incoming Supplies is one of the everyday screens: the app's real routes open it, and
+// its list of articles, with the switch off.
+for (const path of ['/incoming', '/incoming/articles']) {
+  test(`off: ${path} opens, like any everyday screen`, async () => {
+    api.get = async () => [];
+    const view = mountAt(path, null, h(AuthProvider, null, h(Routes, null, pageRoutes())));
+    await settle();
+    assert.equal(view.where(), path);
   });
 }
 

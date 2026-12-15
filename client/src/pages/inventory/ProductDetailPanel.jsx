@@ -545,7 +545,7 @@ export default function ProductDetailPanel({ productId, onClose, onSaved, cached
             </form>
             )}
 
-            {/* ── Price history: only while "Show everything" is on ── */}
+            {/* ── Price history (Incoming Supplies' Coca-Cola prices) ── */}
             <ProductPriceHistory productId={productId} listedPrice={product.base_wholesale_price} />
 
             {/* ── Audit log (stock movements left out while stock counts are hidden) ── */}

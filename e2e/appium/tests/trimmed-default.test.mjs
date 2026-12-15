@@ -1,5 +1,5 @@
 // The trimmed app every fresh install starts in: Settings' "Show everything" is off, so
-// the tabs are Dashboard, Outgoing, Inventory and Customers; the menu holds Settings
+// the tabs are Dashboard, Outgoing, Incoming, Inventory and Customers; the menu holds Settings
 // only; Outgoing stops at pending (no In Transit / Delivered / Closed); Inventory shows
 // no stock counts; and a hidden screen's route lands on Outgoing. Turning the switch on
 // brings it all back without a reinstall — all but Personnel, which is never shown (see
@@ -17,10 +17,10 @@ const testIdExists = (driver, id) => exists(driver, `[data-testid="${id}"]`);
 const bodyText = (driver) => driver.execute(() => document.body.innerText);
 
 async function assertTrimmed(driver) {
-  for (const id of ['nav-link-dashboard', 'nav-link-orders', 'nav-link-inventory', 'nav-link-customers']) {
+  for (const id of ['nav-link-dashboard', 'nav-link-orders', 'nav-link-incoming', 'nav-link-inventory', 'nav-link-customers']) {
     assert(await testIdExists(driver, id), `${id} is on screen`);
   }
-  for (const id of ['nav-link-incoming', 'nav-link-personnel', 'nav-link-tickets', 'nav-link-audit']) {
+  for (const id of ['nav-link-personnel', 'nav-link-tickets', 'nav-link-audit']) {
     assert(!(await testIdExists(driver, id)), `${id} is hidden`);
   }
   assert(await testIdExists(driver, 'nav-link-settings'), 'the menu still offers Settings');
@@ -63,7 +63,8 @@ withSession(async (driver) => {
 
   // 3. On: everything is back, no reinstall.
   await showEverything(driver);
-  assert(await testIdExists(driver, 'nav-link-incoming'), 'nav-link-incoming is back');
+  assert(await testIdExists(driver, 'nav-link-tickets'), 'Tickets is back in the menu');
+  assert(await testIdExists(driver, 'nav-link-incoming'), 'Incoming is still a tab');
   assert(!(await testIdExists(driver, 'nav-link-personnel')), 'Personnel stays hidden even with Show everything on');
   await navigateTo(driver, 'orders');
   await waitForTestId(driver, 'orders-list');

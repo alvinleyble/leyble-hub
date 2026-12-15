@@ -235,10 +235,10 @@ test('no manifest read, an older server, or a voided truckload: no line at all',
   }
 });
 
-test('hidden with Settings > Show everything off, like the rest of Incoming Supplies', async () => {
+test('shown with Settings > Show everything off too, like the rest of Incoming Supplies', async () => {
   const view = mountPanel(detailWith([sivRow(1, TRUCK.sivA)]));
   await settle();
-  assert.equal(lineEl(view), null);
+  assert.equal(lineEl(view).textContent, 'Load manifest · 900103 · 4 cases short, 900104 · 8 cases short');
   view.unmount();
 });
 
