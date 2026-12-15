@@ -2,10 +2,13 @@
 // (migration 059). Mounted ahead of /api/v1/incoming so "photos" is never read as an id.
 //
 //   POST   /                 the photo's bytes as the body (Content-Type image/…),
-//                            ?kind=siv|manifest&page_n=&page_of= → { id }. Kept once
+//                            ?kind=siv|manifest|page&page_n=&page_of= → { id }. Kept once
 //                            however often it is sent; over 10 MB is refused (413). The
 //                            same photo sent again after it was removed is not kept
-//                            again (410, code photo_removed).
+//                            again (410, code photo_removed). With &set_id=&set_order= it
+//                            goes into that "To enter" set (lib/photoSets.js), as an
+//                            unread 'page'; a set already closed is refused before the
+//                            photo is kept (409, code set_closed).
 //   POST   /:id/reading      the second reading of a kept SIV or load manifest page →
 //                            { photo_id, reading } or { photo_id, reading: null,
 //                            no_reading, error }. A photo already read is answered from
@@ -21,11 +24,14 @@
 //                            count against the same monthly limit. A photo removed 14
 //                            days after it was added (migration 068, ADR 0023) is never
 //                            sent to the reader: it answers with the reading already
-//                            kept, or no_reading 'removed'.
+//                            kept, or no_reading 'removed'. A photo kept unread from a
+//                            "To enter" set ('page') is read as the { kind, page_n,
+//                            page_of } the body names (siv or manifest), and kept so.
 //   GET    /?delivery_id=    the photos kept with one SIV: ids, page numbers, added_at,
 //                            and removed_at for a photo removed (no bytes behind it)
 //   GET    /:id              one photo's bytes; 410 (code photo_removed, removed_at) for
-//                            a removed one
+//                            a removed one. ?size=thumb: a small copy (320 px on its
+//                            longer side, made now, never kept) for lists
 //   DELETE /:id              throw away a photo that belongs to no SIV (a set thrown
 //                            away on the tablet) → { discarded }
 //
@@ -42,6 +48,10 @@ const secondReader = require('../lib/secondReader');
 const spending = require('../lib/secondReader/spending');
 const { knownArticles, knownEmptySizes } = require('../lib/secondReader/knownArticles');
 const manifestCheck = require('../lib/manifestCheck');
+const photoSets = require('../lib/photoSets');
+const sharp = require('sharp');
+
+const THUMB_SIDE = 320;
 
 const router = express.Router();
 router.use(requireAuth);
@@ -81,12 +91,20 @@ router.post('/', (req, res, next) => rawPhoto(req, res, (err) => {
   if (!Buffer.isBuffer(buffer) || !buffer.length) return res.status(400).json({ error: 'No photo was sent.' });
   if (buffer.length > photos.MAX_PHOTO_BYTES) return res.status(413).json({ code: 'too_large', error: photos.TOO_LARGE });
   if (!mimeType.startsWith('image/')) return res.status(400).json({ error: 'Only a photo can be kept.' });
-  if (!photos.KINDS.has(kind)) return res.status(400).json({ error: 'kind must be siv or manifest' });
+  if (!photos.KINDS.has(kind)) return res.status(400).json({ error: 'kind must be siv, manifest or page' });
+  const setId = req.query.set_id == null ? null : idParam(req.query.set_id);
+  if (req.query.set_id != null && !setId) return res.status(404).json({ error: 'Photo set not found', code: 'not_found' });
   try {
+    if (setId) {
+      const open = await photoSets.setForUpload(db, setId);
+      if (open.refuse === 404) return res.status(404).json({ error: 'Photo set not found', code: 'not_found' });
+      if (open.refuse) return res.status(409).json({ code: 'set_closed', error: 'These photos were already entered or thrown away.' });
+    }
     const out = await photos.keepPhoto(db, {
       buffer, mimeType, kind, pageN: req.query.page_n, pageOf: req.query.page_of, userId: req.user.id,
     });
     if (out.removed) return res.status(410).json({ code: 'photo_removed', error: PHOTO_REMOVED, id: out.id });
+    if (setId) await photoSets.addPage(db, setId, out.id, req.query.set_order);
     return res.status(out.created ? 201 : 200).json({ id: out.id });
   } catch {
     return fail(res);
@@ -98,9 +116,15 @@ router.post('/:id/reading', async (req, res) => {
   if (!id) return res.status(404).json({ error: 'Photo not found' });
   const noReading = (kind) => res.json({ photo_id: id, reading: null, no_reading: kind, error: NO_READING_WORDS[kind] });
   try {
-    const { rows: [photo] } = await db.query('SELECT id, kind, mime_type, removed_at FROM paper_photos WHERE id = $1', [id]);
-    if (!photo) return res.status(404).json({ error: 'Photo not found' });
-    if (!photos.KINDS.has(photo.kind)) return res.status(400).json({ error: 'Only an SIV or a load manifest page is read.' });
+    const { rows: [found] } = await db.query('SELECT id, kind, mime_type, removed_at FROM paper_photos WHERE id = $1', [id]);
+    if (!found) return res.status(404).json({ error: 'Photo not found' });
+    let photo = found;
+    // A page from a "To enter" set, read on the device that opened it: now it is a paper.
+    if (photo.kind === 'page' && photos.READ_KINDS.has(req.body?.kind)) {
+      await photos.learnKind(db, id, { kind: req.body.kind, pageN: req.body.page_n, pageOf: req.body.page_of });
+      photo = { ...photo, kind: req.body.kind };
+    }
+    if (!photos.READ_KINDS.has(photo.kind)) return res.status(400).json({ error: 'Only an SIV or a load manifest page is read.' });
 
     // A load manifest page carries the device's own reading of it (migration 063): kept
     // first, whatever the second reader then answers, so the papers check has it even
@@ -175,8 +199,18 @@ router.get('/:id', async (req, res) => {
     if (photo?.removed_at) return removedAnswer(res, photo.removed_at);
     const bytes = photo ? await store.getBytes(db, id) : null;
     if (!bytes) return res.status(404).json({ error: 'Photo not found' });
-    res.set('Content-Type', photo.mime_type);
     res.set('Cache-Control', 'private, max-age=86400');
+    if (req.query.size === 'thumb') {
+      // Made now and never kept: a list of a few photos, not worth storing twice.
+      const small = await sharp(bytes).rotate()
+        .resize({ width: THUMB_SIDE, height: THUMB_SIDE, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 70 }).toBuffer().catch(() => null);
+      if (small) {
+        res.set('Content-Type', 'image/jpeg');
+        return res.send(small);
+      }
+    }
+    res.set('Content-Type', photo.mime_type);
     return res.send(bytes);
   } catch {
     return fail(res);
