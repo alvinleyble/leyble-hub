@@ -33,7 +33,7 @@ import PhotoViewer from './PhotoViewer.jsx';
 import { RemovedPhotos } from './PaperPhotos.jsx';
 import PhotoCheck from './PhotoCheck.jsx';
 import { chosenCheck } from './photoCheck.js';
-import { arOnDevice, byStanding, enteredMatchingAr, takeMatchingReturns } from './arStanding.js';
+import { arOnDevice, enteredMatchingAr, placeByStanding, takeMatchingReturns } from './arStanding.js';
 import { AgreedGroup } from './ArStandingLine.jsx';
 import { expireOldPhotos, holdOpenSession } from '../../../offline/photoExpiry.js';
 import { manilaDay } from '../../../utils/sivArchive.js';
@@ -99,6 +99,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const [sizes, setSizes] = useState(new Map());
   // The remembered deposit of each code in the printed EMPTIES block (migration 066).
   const [deposits, setDeposits] = useState(new Map());
+  // How many of those two lists have loaded: the cards are sorted again as each comes in.
+  const [loadedLists, setLoadedLists] = useState(0);
   // The second readings of the pages: { records, serverOff } (offline/secondReadings.js).
   const [seconds, setSeconds] = useState(null);
   const secondsRef = useRef(null);
@@ -153,8 +155,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       .then(setProducts).catch(() => {});
     loadArticleMatches().then(setMatches).catch(() => {});
     loadArticleSuggestions().then(setSuggestions).catch(() => {});
-    loadEmptySizes().then(setSizes).catch(() => {});
-    loadEmptiesDeposits().then(setDeposits).catch(() => {});
+    loadEmptySizes().then((m) => { setSizes(m); setLoadedLists((n) => n + 1); }).catch(() => {});
+    loadEmptiesDeposits().then((m) => { setDeposits(m); setLoadedLists((n) => n + 1); }).catch(() => {});
   }, []);
   const productById = useMemo(() => new Map(products.map((p) => [String(p.id), p])), [products]);
 
@@ -250,6 +252,21 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     update((s) => takeMatchingReturns(s, reviewState(s, { truckloads, findDuplicate: dupFinder, arCheck }), { sizes, arCheck }));
   }, [session, state, sizes, arCheck, truckloads, dupFinder, update]);
 
+  // Where each card sits, sorted by its standing against the AR (placeByStanding). The
+  // list sorts itself until a person changes something on the screen — a size chosen,
+  // Returns used, a value typed, a mark accepted, a card left out — and from then each
+  // card is held in its place until something comes in: a photo read or removed, a
+  // second reading, a Confirm, a newer reading of the AR, the remembered matches, sizes
+  // or deposits loading. A size chosen that made an SIV match the AR used to send its
+  // card into the closed "Match the AR" group, and the screen showed another SIV.
+  const pagesSig = (session?.pages || []).map((p) => `${p.id}:${p.state}`).join(',');
+  const enteredSig = (session?.papers || []).filter((p) => p.entered).map((p) => p.id).join(',');
+  const arSig = arOnDevice(arCheck) ? `${arCheck.statement.reading_id ?? ''}:${arCheck.statement.read_at ?? ''}` : '';
+  const sortAgain = useMemo(() => ({}), [pagesSig, enteredSig, secondsKnown, arSig, loadedLists]); // eslint-disable-line react-hooks/exhaustive-deps
+  const placed = useRef({ when: null, held: null, holding: false });
+  // A person's change: every card stays where it is now.
+  const holdPlaces = () => { placed.current.holding = true; };
+
   if (!session || !state) {
     return (
       <div className="fixed inset-0 z-50 bg-white flex items-center justify-center"><Spinner size="lg" /></div>
@@ -303,20 +320,27 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     discardServerPhotos([pageId], next.pages.map((p) => p.id)).catch(() => {});
   };
 
-  const onPaper = (id) => (fn) => update((s) => ({
-    ...s,
-    papers: s.papers.map((p) => {
-      if (p.id !== id) return p;
-      const next = fn(p);
-      return next.kind === 'siv' ? { ...next, form: { ...next.form, lines: applyMatches(next.form.lines, matches) } } : next;
-    }),
-  }));
-  const onAccept = (id) => (markId, on) => update((s) => ({
-    ...s,
-    papers: s.papers.map((p) => (p.id === id ? { ...p, accepted: { ...p.accepted, [markId]: on } } : p)),
-  }));
-  const setTarget = (id, t) => update((s) => ({ ...s, papers: s.papers.map((p) => (p.id === id ? { ...p, target: t } : p)) }));
-  const chooseDay = (d, day) => update((s) => answerDay(s, d.key, day), { now: true });
+  // Every change a person makes on a card goes through these: none moves a card.
+  const onPaper = (id) => (fn) => {
+    holdPlaces();
+    return update((s) => ({
+      ...s,
+      papers: s.papers.map((p) => {
+        if (p.id !== id) return p;
+        const next = fn(p);
+        return next.kind === 'siv' ? { ...next, form: { ...next.form, lines: applyMatches(next.form.lines, matches) } } : next;
+      }),
+    }));
+  };
+  const onAccept = (id) => (markId, on) => {
+    holdPlaces();
+    return update((s) => ({
+      ...s,
+      papers: s.papers.map((p) => (p.id === id ? { ...p, accepted: { ...p.accepted, [markId]: on } } : p)),
+    }));
+  };
+  const setTarget = (id, t) => { holdPlaces(); return update((s) => ({ ...s, papers: s.papers.map((p) => (p.id === id ? { ...p, target: t } : p)) })); };
+  const chooseDay = (d, day) => { holdPlaces(); return update((s) => answerDay(s, d.key, day), { now: true }); };
 
   // ── The match question ──
   const askMatches = (thenConfirm) => {
@@ -326,6 +350,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     return true;
   };
   const onAnswer = async (answers) => {
+    holdPlaces();
     const mode = question.mode;
     const change = question.change;
     setQuestion(null);
@@ -480,19 +505,24 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                      onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)} smallPhoto={smallPhotoOf(v.paper)}
                      keptUntil={v.paper.entered ? null : paperKeptUntil(session, v.paper)}
                      photosRemoved={v.paper.pageIds.every((id) => pages.find((p) => p.id === id)?.removed_at)}
-                     sizes={sizes} onSizes={setSizes} deposits={deposits} truckDay={dayOfPaper(v.paper)} arCheck={arCheck}
+                     sizes={sizes} onSizes={(next) => { holdPlaces(); setSizes(next); }} deposits={deposits} truckDay={dayOfPaper(v.paper)} arCheck={arCheck}
                      onChoose={(fieldId, value) => onPaper(v.paper.id)((p) => chooseValue(p, fieldId, value))}
                      onRetry={() => retrySecondReadings(v.paper.pageIds).catch(() => {})}
-                     onGoOn={() => update((s) => rebuild(goOnWithoutSecond(s, v.paper.pageIds, secondsRef.current?.records), secondsRef.current))} />
+                     onGoOn={() => { holdPlaces(); update((s) => rebuild(goOnWithoutSecond(s, v.paper.pageIds, secondsRef.current?.records), secondsRef.current)); }} />
     );
   };
 
   // The papers still to enter first; the ones a Confirm entered under them. With the AR
   // on the device: something to check first, then those that differ from the AR, then
-  // those not on it yet; the ones that agree gathered under their own heading.
+  // those not on it yet; the ones that agree gathered under their own heading — each card
+  // held in that place while a person works (holdPlaces above).
   const toEnterHere = view.filter((v) => !v.leftOut && !v.paper.entered);
-  const agreed = toEnterHere.filter((v) => v.ar?.kind === 'agrees');
-  const waitingHere = arOnDevice(arCheck) ? byStanding(toEnterHere.filter((v) => v.ar?.kind !== 'agrees')) : toEnterHere;
+  if (placed.current.when !== sortAgain) placed.current = { when: sortAgain, held: null, holding: false };
+  const byPlace = arOnDevice(arCheck)
+    ? placeByStanding(toEnterHere, placed.current.holding ? placed.current.held : null) : null;
+  if (byPlace) placed.current.held = byPlace.held;
+  const agreed = byPlace ? byPlace.agreed : [];
+  const waitingHere = byPlace ? byPlace.waiting : toEnterHere;
   const enteredHere = view.filter((v) => !v.leftOut && v.paper.entered);
   const out = view.filter((v) => v.leftOut);
   const questionsLeft = matchQuestions(state).length;
