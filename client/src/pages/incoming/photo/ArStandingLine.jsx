@@ -13,6 +13,7 @@ const peso = (c) => formatPeso(c / 100);
 
 export const NOT_ON_AR_TEXT = 'Not on the AR yet.';
 export const MATCHES_AR_TEXT = 'Matches the AR';
+export const NO_LONGER_MATCHES_TEXT = 'No longer matches the AR';
 
 const MATCHES_ONLY = {
   second: 'without the second reading. Check it against the paper.',
@@ -77,6 +78,10 @@ export function ArStandingLine({ ar }) {
 export function AgreedGroup({ views, dayOf, renderCard }) {
   const [open, setOpen] = useState(() => new Set());
   if (!views.length) return null;
+  // A card is held in the group while a person works on it (placeByStanding): one changed
+  // so that it no longer matches says so on its own line, and is not counted as matching.
+  const agreeing = views.filter((v) => v.ar?.kind === 'agrees').length;
+  const changed = views.length - agreeing;
   const toggle = (id) => setOpen((s) => {
     const next = new Set(s);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -86,12 +91,16 @@ export function AgreedGroup({ views, dayOf, renderCard }) {
     <section className="px-4 sm:px-6 pb-5 space-y-3" aria-labelledby="photofill-agreed-title" data-testid="photofill-agreed">
       <div>
         <h3 id="photofill-agreed-title" className="text-sm font-bold text-slate-600 uppercase tracking-widest">
-          {`Match the AR · ${plural(views.length, 'SIV')}`}
+          {`Match the AR · ${plural(agreeing, 'SIV')}`}
         </h3>
         <p className="text-base text-slate-800" data-testid="photofill-agreed-count">
-          {views.length === 1
-            ? 'It matches the AR, read by both readers. Nothing to check on it.'
-            : `All ${views.length} match the AR, read by both readers. Nothing to check on them.`}
+          {changed === 0
+            ? (agreeing === 1
+              ? 'It matches the AR, read by both readers. Nothing to check on it.'
+              : `All ${agreeing} match the AR, read by both readers. Nothing to check on them.`)
+            : `${agreeing === 0 ? '' : `${agreeing === 1 ? 'One matches' : `${agreeing} match`} the AR, read by both readers. `}${changed === 1
+              ? 'One was changed and no longer matches: its card says why.'
+              : `${changed} were changed and no longer match: their cards say why.`}`}
         </p>
       </div>
       <ul className="space-y-2">
@@ -109,10 +118,19 @@ export function AgreedGroup({ views, dayOf, renderCard }) {
                 <span className="min-w-0 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
                   <span className="text-base font-bold tabular-nums text-slate-900">SIV {no}</span>
                   <span className="text-sm text-slate-700">came {fmtDay(dayOf(v.paper))}</span>
-                  <span className="text-base font-semibold tabular-nums text-slate-900 whitespace-nowrap">{peso(v.ar.ar)}</span>
-                  <span className="inline-flex items-center gap-1 text-base font-semibold text-green-800 whitespace-nowrap">
-                    <NavIcon name="check" className="w-5 h-5" /> {MATCHES_AR_TEXT}
-                  </span>
+                  {Number.isFinite(v.ar?.ar) && (
+                    <span className="text-base font-semibold tabular-nums text-slate-900 whitespace-nowrap">{peso(v.ar.ar)}</span>
+                  )}
+                  {v.ar?.kind === 'agrees' ? (
+                    <span className="inline-flex items-center gap-1 text-base font-semibold text-green-800 whitespace-nowrap">
+                      <NavIcon name="check" className="w-5 h-5" /> {MATCHES_AR_TEXT}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-base font-semibold text-amber-900 whitespace-nowrap"
+                          data-testid="photofill-agreed-changed">
+                      <NavIcon name="warning" className="w-5 h-5" /> {NO_LONGER_MATCHES_TEXT}
+                    </span>
+                  )}
                 </span>
                 <NavIcon name="chevronRight" className={`w-5 h-5 shrink-0 text-slate-600 transition-transform ${isOpen ? 'rotate-90' : ''}`} />
               </button>
