@@ -10,7 +10,7 @@ import Spinner from '../../components/ui/Spinner';
 import Button from '../../components/ui/Button';
 import NavIcon from '../../components/layout/NavIcon';
 import OfflineBanner from '../../components/ui/OfflineBanner';
-import { checkIsOnline } from '../../offline/status.js';
+import { checkIsOnline, useOfflineStatus } from '../../offline/status.js';
 import { loadWithCache, TRUCKLOADS_CACHE } from '../../offline/backOfficeCache.js';
 import { mergeTruckloads, queuedPapers } from '../../offline/truckloads.js';
 import { subscribeOutbox } from '../../offline/outbox.js';
@@ -33,7 +33,8 @@ import { plural } from './truckloadStatus.js';
 // (offline/photoSets.js, migration 071). Grouped by the day the photos were taken, the
 // newest day on top; one card per set. Opening a set downloads its photos here and opens
 // the reading and review (PhotoFillScreen.jsx); the device that opens it holds it, so it
-// is never confirmed twice from two devices.
+// is never confirmed twice from two devices. A set another device is still sending
+// (migration 072) says so and does not open until its photos are all in.
 
 const LIST_REFRESH_MS = 15_000;
 const THUMBS = 4;
@@ -92,7 +93,7 @@ function Thumb({ photo }) {
   );
 }
 
-function SetCard({ set, session, keptForYears, busy, onOpen, onThrow, onTakeOver }) {
+function SetCard({ set, session, keptForYears, busy, online, onOpen, onThrow, onTakeOver }) {
   const [throwing, setThrowing] = useState(false);
   const [askTake, setAskTake] = useState(false);
   const n = set.photos.length;
@@ -100,9 +101,10 @@ function SetCard({ set, session, keptForYears, busy, onOpen, onThrow, onTakeOver
   const until = session && !keptForYears ? sessionKeptUntil(session) : null;
   const status = heldElsewhere ? `Open on ${set.holder.by_name || 'another'}'s device`
     : set.here ? 'Open here'
-      : set.uploading
-        ? (checkIsOnline() ? `Sending ${set.uploading.sent + 1} of ${set.uploading.total}…` : `${plural(set.uploading.total - set.uploading.sent, 'photo')} not sent yet`)
-        : null;
+      : set.arriving ? 'Still arriving'
+        : set.uploading
+          ? (online ? `Sending ${set.uploading.sent + 1} of ${set.uploading.total}…` : `${plural(set.uploading.total - set.uploading.sent, 'photo')} not sent yet`)
+          : null;
   return (
     <div className="p-4 rounded-xl border border-slate-300 bg-white space-y-3" data-testid="toenter-set" data-set-key={set.key}>
       <div className="flex gap-2 overflow-hidden">
@@ -127,7 +129,7 @@ function SetCard({ set, session, keptForYears, busy, onOpen, onThrow, onTakeOver
         <div className="p-3 bg-red-50 rounded-lg border border-red-200 space-y-2">
           <p className="text-base font-semibold text-red-900">Throw away {n === 1 ? 'this photo' : `these ${n} photos`}? This can't be undone.</p>
           <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" onClick={() => setThrowing(false)}>Keep them</Button>
+            <Button variant="secondary" onClick={() => setThrowing(false)}>{n === 1 ? 'Keep it' : 'Keep them'}</Button>
             <Button variant="danger" onClick={() => { setThrowing(false); onThrow(); }} data-testid="toenter-throw-yes">Yes, throw away</Button>
           </div>
         </div>
@@ -144,7 +146,7 @@ function SetCard({ set, session, keptForYears, busy, onOpen, onThrow, onTakeOver
           {heldElsewhere ? (
             <Button variant="secondary" onClick={() => setAskTake(true)} data-testid="toenter-takeover">Take over</Button>
           ) : (
-            <Button onClick={onOpen} loading={busy} disabled={!n} data-testid="toenter-open">Open</Button>
+            <Button onClick={onOpen} loading={busy} disabled={!n || set.arriving} data-testid="toenter-open">Open</Button>
           )}
           {!heldElsewhere && (
             <Button variant="ghost" className="text-red-700" onClick={() => setThrowing(true)} data-testid="toenter-throw">Throw away</Button>
@@ -191,6 +193,7 @@ export default function ToEnterPage({ now: nowProp } = {}) {
   const [sessions, setSessions] = useState([]);
   const [busy, setBusy] = useState(null);
   const [opened, setOpened] = useState(null); // a read session's id
+  const { isOnline } = useOfflineStatus();
   const ctx = useEnteringContext();
 
   const load = useCallback(async () => {
@@ -233,6 +236,7 @@ export default function ToEnterPage({ now: nowProp } = {}) {
       else if (out.offline) addToast('Opening these photos needs a connection.', 'error');
       else if (out.held) addToast(`Open on ${out.held.by_name || 'another'}'s device.`, 'error');
       else if (out.closed) addToast('These photos were already entered or thrown away.', 'error');
+      else if (out.arriving) addToast('These photos are still arriving.', 'error');
       else addToast('The photos did not download. Try again.', 'error');
     } catch {
       addToast('The photos did not download. Try again.', 'error');
@@ -275,7 +279,7 @@ export default function ToEnterPage({ now: nowProp } = {}) {
               <h2 className="text-sm font-bold text-slate-600 uppercase tracking-widest mb-3">{g.day ? dayLabel(g.day, nowProp || new Date()) : 'No day'}</h2>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                 {g.sets.map((s) => (
-                  <SetCard key={s.key} set={s} session={sessionFor(s)} keptForYears={list.keptForYears} busy={busy === s.key}
+                  <SetCard key={s.key} set={s} session={sessionFor(s)} keptForYears={list.keptForYears} busy={busy === s.key} online={isOnline}
                            onOpen={() => open(s)} onThrow={() => throwAway(s)} onTakeOver={() => open(s, { takeOver: true })} />
                 ))}
               </div>

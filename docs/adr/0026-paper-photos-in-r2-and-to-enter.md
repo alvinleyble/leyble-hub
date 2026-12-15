@@ -2,7 +2,7 @@
 
 **Status:** Settled (2026-12-16). Replaces [ADR 0023](0023-paper-photos-kept-14-days.md) for every photo kept in R2; ADR 0023 still holds for a server with no R2 settings.  
 **Origin:** The owner, 2026-12-16 (piece 3 of the set): the SIV photos kept in Cloudflare R2 for years, and the photos taken by "+ New SIV" waiting in one list every device sees, to be read and entered on any of them.  
-**Code:** the store [`server/src/lib/paperPhotoStore.js`](../../server/src/lib/paperPhotoStore.js), the move of the database's photos [`server/src/lib/paperPhotoMove.js`](../../server/src/lib/paperPhotoMove.js), the sets [`server/src/lib/photoSets.js`](../../server/src/lib/photoSets.js) and [`server/src/routes/photoSets.js`](../../server/src/routes/photoSets.js), migration [`071_photo_sets_and_r2.sql`](../../server/db/migrations/071_photo_sets_and_r2.sql), the device's half [`client/src/offline/photoSets.js`](../../client/src/offline/photoSets.js), the screens [`PhotoTakeScreen.jsx`](../../client/src/pages/incoming/photo/PhotoTakeScreen.jsx) and [`ToEnterPage.jsx`](../../client/src/pages/incoming/ToEnterPage.jsx); tests [`server/test/paper-photo-r2-and-sets.test.js`](../../server/test/paper-photo-r2-and-sets.test.js), [`client/test/photo-sets.test.mjs`](../../client/test/photo-sets.test.mjs)  
+**Code:** the store [`server/src/lib/paperPhotoStore.js`](../../server/src/lib/paperPhotoStore.js), the move of the database's photos [`server/src/lib/paperPhotoMove.js`](../../server/src/lib/paperPhotoMove.js), the sets [`server/src/lib/photoSets.js`](../../server/src/lib/photoSets.js) and [`server/src/routes/photoSets.js`](../../server/src/routes/photoSets.js), migrations [`071_photo_sets_and_r2.sql`](../../server/db/migrations/071_photo_sets_and_r2.sql) and [`072_photo_set_count.sql`](../../server/db/migrations/072_photo_set_count.sql), the device's half [`client/src/offline/photoSets.js`](../../client/src/offline/photoSets.js), the screens [`PhotoTakeScreen.jsx`](../../client/src/pages/incoming/photo/PhotoTakeScreen.jsx) and [`ToEnterPage.jsx`](../../client/src/pages/incoming/ToEnterPage.jsx); tests [`server/test/paper-photo-r2-and-sets.test.js`](../../server/test/paper-photo-r2-and-sets.test.js), [`client/test/photo-sets.test.mjs`](../../client/test/photo-sets.test.mjs)  
 **See also:** [CONTEXT.md, "To enter"](../../CONTEXT.md), [API.md, Paper photos](../architecture/API.md#paper-photos--paperphotosjs-photosetsjs)
 
 ## Context
@@ -51,6 +51,17 @@ entered only there: whoever took them had to be the one to enter them.
    is told who took over. A set closed elsewhere is likewise never entered again. A holder
    that is offline at Confirm still enters what it holds, and the server's existing refusal of
    a second live SIV with the same Delivery No. stops that being entered twice.
+8. **A set opens on another device only once all its photos are on the server** (migration
+   072, added 2026-12-16 after the on-device check saw a set sent after an offline spell
+   listed as "1 photo" for 15 s before its second photo arrived). The device that takes the
+   photos tells the server how many the set has (`photo_count`) before any of them goes up,
+   and again whenever that changes: the photos not gone, plus one while the photo screen is
+   still adding to it, so a set is never complete between two photos. Until that many are in
+   it, every other device lists the set as "Still arriving" with Open off. The device that
+   took them opens it as before, since its unsent photos come from its own files. A set with
+   no count (an older app) opens as before. An app closed mid-photo has its set marked done
+   on its next start, so the count it said does not hold the set back for ever; a set that
+   never completes (its device lost) can still be thrown away.
 
 ## Consequences
 
