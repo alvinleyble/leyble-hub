@@ -107,6 +107,11 @@ async function scrollTo(page, selector, block = 'start') {
   await page.waitForTimeout(150);
 }
 
+/** Waits until an element reads exactly `text`. */
+async function waitForText(page, selector, text, timeout = 30000) {
+  await page.waitForFunction(({ selector, text }) => document.querySelector(selector)?.textContent.trim() === text, { selector, text }, { timeout });
+}
+
 async function main() {
   rmSync(FRAMES_DIR, { recursive: true, force: true });
   mkdirSync(FRAMES_DIR, { recursive: true });
@@ -122,16 +127,31 @@ async function main() {
     await useStandInReader(page, truck.papers, { readMs: 900 });
     await page.waitForTimeout(300);
 
-    // 1 — + New SIV, then Camera or Gallery: the photo screen goes straight to it.
+    // 1 — + New SIV, then Camera or Gallery, then Done: the photos go to To enter, and
+    // Open there reads them.
     await rec.hold(1200);
-    await rec.draw([{ box: '[data-testid="new-siv"]', label: 'Tap here', side: 'below', gap: 120 }], 1800);
+    await rec.draw([{ box: '[data-testid="new-siv"]', label: 'Tap here', side: 'below', gap: 120 }], 1600);
     await rec.tap('[data-testid="new-siv"]');
     await page.waitForSelector('[data-testid="new-siv-menu"]');
     await rec.hold(500);
-    await rec.draw([{ box: '[data-testid="new-siv-camera"]', label: 'Take photos', side: 'left', gap: 90 }], 1500);
-    await rec.draw([{ box: '[data-testid="new-siv-gallery"]', label: 'Or choose them', side: 'left', gap: 90 }], 1500);
+    await rec.draw([{ box: '[data-testid="new-siv-camera"]', label: 'Take photos', side: 'left', gap: 90 }], 1300);
+    await rec.draw([{ box: '[data-testid="new-siv-gallery"]', label: 'Or choose them', side: 'left', gap: 90 }], 1300);
     await rec.tap('[data-testid="new-siv-gallery"]');
-    for (let i = 0; i < 5; i += 1) { await page.waitForTimeout(250); await rec.hold(450); }
+    await page.waitForSelector('[data-testid="phototake-photos"]');
+    await rec.hold(700);
+    await waitForText(page, '[data-testid="phototake-status"]', 'Sent to To enter.');
+    await page.waitForTimeout(300);
+    await rec.tap('[data-testid="phototake-done"]', { before: [{ box: '[data-testid="phototake-done"]', label: 'Then Done', side: 'left', gap: 90 }], ms: 1400 });
+    await waitForText(page, '[data-testid="incoming-to-enter"]', 'To enter (1)');
+    await page.waitForTimeout(300);
+    await rec.draw([{ box: '[data-testid="incoming-to-enter"]', label: 'They wait here', side: 'right', gap: 90 }], 1800);
+    await rec.tap('[data-testid="incoming-to-enter"]');
+    await page.waitForSelector('[data-testid="toenter-open"]');
+    await page.waitForTimeout(800);
+    await rec.hold(700);
+    await rec.tap('[data-testid="toenter-open"]', { before: [{ box: '[data-testid="toenter-open"]', label: 'Open, on any device', side: 'right', gap: 90 }], ms: 1600 });
+    await page.waitForSelector('[data-testid="photofill-page"]', { timeout: 30000 });
+    for (let i = 0; i < 4; i += 1) { await page.waitForTimeout(250); await rec.hold(450); }
     await page.waitForSelector('[data-testid="photofill-picked-ready"]', { timeout: 30000 });
     await page.waitForTimeout(600);
     await rec.hold(1500);
@@ -186,22 +206,33 @@ async function main() {
     await rec.draw([{ box: '[data-testid="photofill-result"] > div', label: 'Entered, stock is up', side: 'right', gap: 60 }], 2800);
     rec.finish('6-confirm.webp');
 
-    // 7 — Finish later.
+    // 7 — Finish later: another SIV's photos, taken as on slide 1 (not recorded again),
+    // opened from To enter and closed before Confirm; they wait in To enter, Open here.
     await page.click('[data-testid="photofill-done"]');
-    await page.waitForTimeout(800);
+    await page.waitForSelector('[data-testid="toenter-empty"]');
+    await page.getByRole('button', { name: 'Incoming Supplies' }).click();
+    await page.waitForSelector('[data-testid="new-siv"]');
     await useStandInReader(page, later.papers, { readMs: 400 });
-    await rec.hold(900);
-    await rec.tap('[data-testid="new-siv"]');
+    await page.click('[data-testid="new-siv"]');
     await page.waitForSelector('[data-testid="new-siv-gallery"]');
     await page.click('[data-testid="new-siv-gallery"]');
+    await waitForText(page, '[data-testid="phototake-status"]', 'Sent to To enter.');
+    await page.click('[data-testid="phototake-done"]');
+    await waitForText(page, '[data-testid="incoming-to-enter"]', 'To enter (1)');
+    await page.click('[data-testid="incoming-to-enter"]');
+    await page.waitForSelector('[data-testid="toenter-open"]');
+    await page.waitForTimeout(800);
+    await rec.hold(900);
+    await rec.tap('[data-testid="toenter-open"]');
     await page.waitForSelector('[data-testid="photofill-picked-ready"]', { timeout: 30000 });
     await page.waitForTimeout(600);
     await rec.hold(1200);
     await rec.tap('[data-testid="photofill-close"]', { before: [{ box: '[data-testid="photofill-close"]', label: 'Not now? Close it', side: 'left', gap: 90 }], ms: 1600 });
-    await page.waitForSelector('[data-testid="photofill-continue"]');
+    await waitForText(page, '[data-testid="toenter-set-status"]', 'Open here');
     await page.waitForTimeout(600);
     await rec.hold(800);
-    await rec.draw([{ box: '[data-testid="photofill-continue"]', label: 'Pick up where you left off', side: 'below', gap: 90 }], 3000);
+    await rec.draw([{ box: '[data-testid="toenter-set"]', label: 'Waiting in To enter', side: 'right', gap: 90 }], 2200);
+    await rec.draw([{ box: '[data-testid="toenter-open"]', label: 'Pick up where you left off', side: 'below', gap: 90 }], 3000);
     rec.finish('7-finish-later.webp');
   } finally {
     if (h.unknown.length) console.log(`Requests the made-up server had no answer for:\n  ${h.unknown.join('\n  ')}`);

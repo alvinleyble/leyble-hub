@@ -102,6 +102,30 @@ test('each total covers its whole group, whichever page is shown', () => {
   }
 });
 
+test('Total still to pay adds what the AR still has open, as the Check AR bar does, not each SIV\'s whole total', () => {
+  // SIV 1: the AR took ₱3,800.00 off its ₱5,000.00 by offsetting and asks only ₱1,200.00.
+  // SIV 2: nothing taken off yet, and our papers ask ₱10.00 less than the AR.
+  const offset = row(1, 'to_pay', ago(3), {
+    amount: 500000,
+    pk_check: { outcome: 'matches', pk_total: 500000, should_ask: 500000, on_statement: true, payment: { state: 'to_pay', amount: 120000 } },
+  });
+  const whole = row(2, 'to_pay', ago(2), {
+    amount: 299000,
+    pk_check: { outcome: 'differs', pk_total: 300000, should_ask: 299000, on_statement: true, payment: { state: 'to_pay', amount: 300000 } },
+  });
+  const ticked = row(3, 'on_way', ago(1));
+  const p1 = paginateSheet(linesOf([offset, whole, ticked]), 1);
+  const unpaid = p1.totals.find((t) => t.key === 'unpaid');
+  assert.equal(unpaid.label, 'Total still to pay, the 2 SIVs on the AR');
+  const bar = [offset, whole].reduce((s, r) => s + r.pk_check.payment.amount, 0);
+  assert.equal(unpaid.total.ar, bar, 'the AR column is the Check AR bar\'s Still to pay for the same SIVs');
+  assert.equal(unpaid.total.ar, 420000);
+  assert.equal(unpaid.total.ours, 419000, 'By our papers: what our papers ask, less what the AR already took off');
+  assert.equal(unpaid.total.gap, 1000, 'the gap is only where our papers and the AR differ');
+  const onWay = p1.totals.find((t) => t.key === 'on_way');
+  assert.equal(onWay.total.ar, 100003, 'Previously ticked is unchanged: each SIV\'s whole total');
+});
+
 test('with no payment state known: one page, one total, as today', () => {
   const rows = [row(1, null, ago(3)), row(2, null, ago(2)), row(3, undefined, ago(1))];
   const p = paginateSheet(linesOf(rows), 1);

@@ -44,17 +44,25 @@ const CUSTOMERS = [
  */
 export function createMockServer({ answers = new Map(), log = () => {} } = {}) {
   let nextId = 7000;
-  const photos = new Map(); // photo id → { kind, answer }
+  const photos = new Map(); // photo id → { kind, answer, raw }
   const truckloads = [];
   const sivs = [];
+  // "To enter" (migration 071): the photo sets, by id, shaped as lib/photoSets.js answers them.
+  const sets = new Map();
 
-  function readingFor(photo) {
+  function readingFor(photo, kind) {
     if (!photo?.answer) return { reading: null, no_reading: 'unusable' };
-    const reading = photo.kind === 'manifest' ? toManifestReading(photo.answer) : toSivReading(photo.answer);
+    const reading = (kind || photo.kind) === 'manifest' ? toManifestReading(photo.answer) : toSivReading(photo.answer);
     return { reading };
   }
 
-  return function handle({ method, path, query, body }) {
+  const shapeSet = (s) => ({
+    ...s,
+    photos: s.photos.map((p) => ({ ...p })),
+    arriving: s.photo_count != null && s.photos.length < s.photo_count,
+  });
+
+  return function handle({ method, path, query, body, raw }) {
     const now = new Date().toISOString();
     if (path === '/auth/me') return USER;
     if (path === '/auth/login') return { ...USER, token: 'made-up' };
@@ -77,11 +85,46 @@ export function createMockServer({ answers = new Map(), log = () => {} } = {}) {
     if (path === '/partnerkonnect/daily') return null;
     if (path === '/incoming/photos' && method === 'POST') {
       const id = nextId++;
-      photos.set(id, { kind: query.get('kind') || 'siv', answer: answers.get(body) || null });
+      photos.set(id, { kind: query.get('kind') || 'siv', answer: answers.get(body) || null, raw });
+      // A photo of a set: one more of its pages on the server.
+      const set = sets.get(Number(query.get('set_id')));
+      if (set) set.photos.push({ id, page_order: Number(query.get('set_order')) || set.photos.length + 1, kind: 'page', added_at: now, removed_at: null });
       return { id };
     }
     const reading = path.match(/^\/incoming\/photos\/(\d+)\/reading$/);
-    if (reading) return { photo_id: Number(reading[1]), ...readingFor(photos.get(Number(reading[1]))) };
+    if (reading) return { photo_id: Number(reading[1]), ...readingFor(photos.get(Number(reading[1])), body?.kind) };
+    // A kept photo, downloaded by the device that opens its set (and its small copy for
+    // the "To enter" card): the very bytes that were sent.
+    const photoFile = path.match(/^\/incoming\/photos\/(\d+)$/);
+    if (photoFile && method === 'GET') {
+      const p = photos.get(Number(photoFile[1]));
+      return p?.raw ? { __binary: p.raw, contentType: 'image/svg+xml' } : null;
+    }
+    if (path === '/incoming/photo-sets' && method === 'GET') {
+      return { sets: [...sets.values()].filter((s) => !s.closed_at).map(shapeSet), kept_for_years: true };
+    }
+    if (path === '/incoming/photo-sets' && method === 'POST') {
+      let set = [...sets.values()].find((s) => s.client_key === body?.client_key);
+      if (!set) {
+        set = {
+          id: nextId++, client_key: body?.client_key, taken_at: body?.taken_at || now, created_at: now,
+          created_by: USER.id, created_by_name: USER.full_name, holder: null, closed_at: null, closed_how: null,
+          photo_count: null, photos: [],
+        };
+        sets.set(set.id, set);
+      }
+      if (Number.isInteger(body?.photo_count)) set.photo_count = body.photo_count;
+      if (body?.hold_device) set.holder = { device: body.hold_device, by: USER.id, by_name: USER.full_name, at: now };
+      return { set: shapeSet(set) };
+    }
+    const setAction = path.match(/^\/incoming\/photo-sets\/(\d+)\/(hold|close)$/);
+    if (setAction && method === 'POST') {
+      const set = sets.get(Number(setAction[1]));
+      if (!set) return null;
+      if (setAction[2] === 'hold') set.holder = { device: body?.device_key, by: USER.id, by_name: USER.full_name, at: now };
+      else { set.closed_at = now; set.closed_how = body?.how || 'entered'; }
+      return setAction[2] === 'hold' ? { set: shapeSet(set) } : { set: shapeSet(set), discarded: [] };
+    }
     if (/^\/incoming\/photos\/\d+$/.test(path) && method === 'DELETE') return { discarded: true };
     if (path === '/incoming' && method === 'POST') {
       const id = nextId++;
