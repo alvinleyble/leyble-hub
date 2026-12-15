@@ -14,6 +14,7 @@ import { loadWithCache, TRUCKLOADS_CACHE } from '../../offline/backOfficeCache.j
 import { forgetDeletedTruckloads, mergeTruckloads, queuedPapers } from '../../offline/truckloads.js';
 import { loadSivList, mergeSivRows } from '../../offline/sivList.js';
 import { subscribeOutbox } from '../../offline/outbox.js';
+import { laterTime, queuedSivReports } from '../../offline/sivReports.js';
 import { loadArticleMatches, loadArticleSuggestions } from '../../offline/articleMatches.js';
 import { paperNumberKey } from '../../utils/sivTotals.js';
 import TruckloadPanel from './TruckloadPanel.jsx';
@@ -76,6 +77,10 @@ export default function IncomingPage({ now: nowProp } = {}) {
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt]   = useState(null);
   const [queued, setQueued]       = useState({ sivs: [], manifests: [] });
+  // Report taps not yet on the server: this device's outbox, and the ones just made here
+  // (Map: SIV id → time). The server's `reported_at` takes over once they sync.
+  const [reportsWaiting, setReportsWaiting] = useState(() => new Map());
+  const [reportsJustMade, setReportsJustMade] = useState(() => new Map());
   // Papers by photo: the screen open ({ sessionId?, target?, start? }), and the unfinished
   // photo sessions on this device, which wait here until they are confirmed.
   const [photoFill, setPhotoFill] = useState(null);
@@ -125,7 +130,11 @@ export default function IncomingPage({ now: nowProp } = {}) {
   // Papers entered blind live in the outbox until they drain. Merge them in, or the
   // truck someone deliberately entered during the outage is invisible on exactly the
   // screen they entered it on.
-  const loadQueued = useCallback(async () => { setQueued(await queuedPapers()); }, []);
+  const loadQueued = useCallback(async () => {
+    const [papers, reports] = await Promise.all([queuedPapers(), queuedSivReports()]);
+    setQueued(papers);
+    setReportsWaiting(reports);
+  }, []);
   useEffect(() => {
     loadQueued();
     return subscribeOutbox(() => { loadQueued(); });
@@ -166,10 +175,21 @@ export default function IncomingPage({ now: nowProp } = {}) {
     || (s.truckload_key && (t.client_key === s.truckload_key || (t.client_keys || []).includes(s.truckload_key)))) || null,
   [all]);
 
+  // "Reported <day>": the latest of the server's and this device's own.
+  const reportedFor = useCallback((id, serverAt = null) => laterTime(
+    laterTime(serverAt ?? sivRows.find((r) => String(r.id) === String(id))?.reported_at ?? null,
+      reportsWaiting.get(String(id)) || null),
+    reportsJustMade.get(String(id)) || null,
+  ), [sivRows, reportsWaiting, reportsJustMade]);
+  const sivRowsReported = useMemo(() => sivRows.map((r) => {
+    const at = reportedFor(r.id, r.reported_at ?? null);
+    return at === (r.reported_at ?? null) ? r : { ...r, reported_at: at };
+  }), [sivRows, reportedFor]);
+
   const lines = useMemo(() => {
-    const rows = mergeSivRows(sivRows, queued.sivs, (s) => dayOf(truckFor(s)?.received_at));
+    const rows = mergeSivRows(sivRowsReported, queued.sivs, (s) => dayOf(truckFor(s)?.received_at));
     return sheetLines(rows, all);
-  }, [sivRows, queued, all, truckFor]);
+  }, [sivRowsReported, queued, all, truckFor]);
   // Read again with the list, so a screen left open past midnight counts the new day at
   // its next refresh.
   const now = useMemo(() => nowProp || new Date(), [nowProp, lines]);
@@ -185,6 +205,8 @@ export default function IncomingPage({ now: nowProp } = {}) {
   // The SIVs' payment states by id, for the SIV opened from a line.
   const paymentById = useMemo(() => new Map(sivRows.filter((r) => r.pk_check?.payment?.state)
     .map((r) => [String(r.id), r.pk_check.payment.state])), [sivRows]);
+  // The SIVs' rows by id, for the AR check of the SIV opened from a line (Report).
+  const sivRowById = useMemo(() => new Map(sivRows.map((r) => [String(r.id), r])), [sivRows]);
 
   const openLine = (l) => {
     if (l.truckload) { setOpened(l.truckload); return; }
@@ -397,6 +419,9 @@ export default function IncomingPage({ now: nowProp } = {}) {
             onPhotos={partnerKonnect ? undefined : (target) => setPhotoFill({ target })}
             reloadKey={photosClosed}
             paymentFor={(id) => paymentById.get(String(id)) || null}
+            sivRowFor={(id) => sivRowById.get(String(id)) || null}
+            reportedFor={(id) => reportedFor(id)}
+            onReported={(id, at) => setReportsJustMade((m) => new Map(m).set(String(id), at))}
           />
         </div>
       )}

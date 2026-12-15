@@ -22,7 +22,7 @@ async function listSivs(runner) {
             sd.containers_amount, sd.total_rule, sd.invoice_date::text AS invoice_date,
             COALESCE(t.received_at, sd.received_at) AS received_at,
             to_char(COALESCE(t.received_at, sd.received_at) AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') AS truck_day,
-            t.received_at AS truckload_received_at
+            t.received_at AS truckload_received_at, sd.reported_at
        FROM supplier_deliveries sd
        LEFT JOIN supplier_truckloads t ON t.id = sd.truckload_id
       WHERE sd.voided_at IS NULL AND sd.delivery_no IS NOT NULL
