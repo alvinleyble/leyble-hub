@@ -1,5 +1,5 @@
 // The top bar that replaced the sidebar: a title row (a "Hi, Josie!" greeting, then the status light
-// and the hamburger at the far right), six tabs under it across the full width on every
+// and the hamburger at the far right), five tabs under it across the full width on every
 // screen size, and the menu behind the hamburger.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -77,15 +77,15 @@ async function renderAt(path, element) {
 
 // ── Tabs ──────────────────────────────────────────────────────────────────────
 
-test('the six tabs run Dashboard → Personnel, each named even when only its icon shows', async (t) => {
+test('the five tabs run Dashboard → Customers (Personnel is never shown), each named even when only its icon shows', async (t) => {
   await showEverythingFor(t);
   api.get = async () => [];
   const view = await renderAt('/dashboard', h(TopTabBar, { onOpenMenu: () => {} }));
   const tabs = view.all('nav[aria-label="Main navigation"] a');
   assert.deepEqual(tabs.map((a) => a.getAttribute('href')),
-    ['/dashboard', '/orders', '/incoming', '/inventory', '/customers', '/personnel']);
+    ['/dashboard', '/orders', '/incoming', '/inventory', '/customers']);
   assert.deepEqual(tabs.map((a) => a.textContent.trim()),
-    ['Dashboard', 'Outgoing', 'Incoming', 'Inventory', 'Customers', 'Personnel'],
+    ['Dashboard', 'Outgoing', 'Incoming', 'Inventory', 'Customers'],
     'no "Orders" or "Supplies" words; the name is in the DOM (sr-only on phones)');
   for (const a of tabs) {
     const name = a.querySelector('.sr-only');
@@ -225,12 +225,12 @@ test('the light sits in the title row, directly left of the hamburger', async ()
   view.unmount();
 });
 
-test('the six tabs share the full width in equal segments on every screen size', async (t) => {
+test('the five tabs share the full width in equal segments on every screen size', async (t) => {
   await showEverythingFor(t);
   api.get = async () => [];
   const view = await renderAt('/dashboard', h(TopTabBar, { onOpenMenu: () => {} }));
   const tabs = view.all('nav[aria-label="Main navigation"] a');
-  assert.equal(tabs.length, 6);
+  assert.equal(tabs.length, 5);
   for (const a of tabs) {
     assert.match(a.className, /\bflex-1\b/);
     assert.match(a.className, /\bbasis-0\b/, 'equal widths whatever the label length');

@@ -25,6 +25,9 @@ import { productListEscPos } from '../src/pages/shared/listEscPos.js';
 const TopTabBar = (await import('../src/components/layout/TopTabBar.jsx')).default;
 const MenuDrawer = (await import('../src/components/layout/MenuDrawer.jsx')).default;
 const EverythingRoute = (await import('../src/components/layout/EverythingRoute.jsx')).default;
+const { pageRoutes } = await import('../src/App.jsx');
+const { TAB_ITEMS, MENU_ITEMS } = await import('../src/components/layout/navigation.js');
+const { PERSONNEL_SCREEN } = await import('../src/config/features.js');
 const SettingsList = (await import('../src/pages/settings/SettingsList.jsx')).default;
 const OrdersPage = (await import('../src/pages/orders/OrdersPage.jsx')).default;
 const OrderDetailPage = (await import('../src/pages/orders/OrderDetailPage.jsx')).default;
@@ -142,17 +145,24 @@ test('off: four tabs, and the menu holds Settings and Log out only', async () =>
   await settle();
   assert.deepEqual(tabLabels(view), ['Dashboard', 'Outgoing', 'Inventory', 'Customers']);
   assert.deepEqual(menuRows(view), ['Settings', 'Log out']);
+  assert.equal(view.container.querySelector('a[href="/personnel"]'), null, 'no way to Personnel');
 });
 
-test('on: the six tabs and the full menu, exactly as before', async () => {
+test('on: five tabs and the full menu — everything but Personnel, which stays hidden', async () => {
   await setShowEverything(true);
   api.get = async () => [];
   const view = mountAt('/dashboard', h(React.Fragment, null,
     h(TopTabBar, { onOpenMenu: () => {} }),
     h(AuthProvider, null, h(MenuDrawer, { open: true, onClose: () => {} }))));
   await settle();
-  assert.deepEqual(tabLabels(view), ['Dashboard', 'Outgoing', 'Incoming', 'Inventory', 'Customers', 'Personnel']);
+  assert.deepEqual(tabLabels(view), ['Dashboard', 'Outgoing', 'Incoming', 'Inventory', 'Customers']);
   assert.deepEqual(menuRows(view), ['Tickets', 'Audit Log', 'Settings', 'Log out']);
+  assert.equal(view.container.querySelector('a[href="/personnel"]'), null, 'no way to Personnel');
+});
+
+test('the Personnel screen is switched off in the code, not by anything on the device', () => {
+  assert.equal(PERSONNEL_SCREEN, false);
+  assert.ok(!TAB_ITEMS.concat(MENU_ITEMS).some((item) => item.path.startsWith('/personnel')));
 });
 
 test('Settings shows the switch, off, and flipping it changes the app at once', async () => {
@@ -170,12 +180,14 @@ test('Settings shows the switch, off, and flipping it changes the app at once', 
   assert.equal(view.container.querySelector('[data-testid="settings-show-everything-state"]').textContent, 'Off',
     'the state is said in words, not by colour alone');
   assert.equal(tabLabels(view).length, 4);
+  assert.doesNotMatch(toggle.textContent, /Personnel/, 'the switch does not promise Personnel');
 
   view.click(toggle);
   await settle();
   assert.equal(toggle.getAttribute('aria-checked'), 'true');
   assert.equal(view.container.querySelector('[data-testid="settings-show-everything-state"]').textContent, 'On');
-  assert.equal(tabLabels(view).length, 6, 'no reinstall, no reload: the tabs come back straight away');
+  assert.equal(tabLabels(view).length, 5, 'no reinstall, no reload: the tabs come back straight away');
+  assert.doesNotMatch(toggle.textContent, /Personnel/, 'the switch does not promise Personnel');
   assert.equal(await nativeStore.getString(SHOW_EVERYTHING_KEY), 'on');
 
   view.click(toggle);
@@ -189,12 +201,12 @@ test('Settings shows the switch, off, and flipping it changes the app at once', 
 function hiddenRoutes() {
   return h(Routes, null,
     h(Route, { path: '/orders', element: h('p', null, 'Outgoing screen') }),
-    ...['incoming', 'personnel/*', 'tickets', 'audit'].map((p) => h(Route, {
+    ...['incoming', 'tickets', 'audit'].map((p) => h(Route, {
       key: p, path: `/${p}`, element: h(EverythingRoute, null, h('p', null, `Hidden ${p} screen`)),
     })));
 }
 
-for (const path of ['/incoming', '/personnel', '/personnel/12', '/tickets', '/audit']) {
+for (const path of ['/incoming', '/tickets', '/audit']) {
   test(`off: typing ${path} lands on Outgoing`, async () => {
     const view = mountAt(path, null, hiddenRoutes());
     await settle();
@@ -214,6 +226,28 @@ test('on: the hidden screens open as before', async () => {
   assert.equal(view.where(), '/tickets');
   assert.match(view.text(), /Hidden tickets screen/);
 });
+
+// ── Personnel is never reachable, switch off or on ───────────────────────────
+// The app's real page routes (App.jsx pageRoutes): /personnel is not among them, so it
+// lands where any unknown address lands — the Dashboard — in both states.
+
+for (const on of [false, true]) {
+  for (const path of ['/personnel', '/personnel/12']) {
+    test(`${on ? 'on' : 'off'}: typing ${path} lands where an unknown address lands`, async () => {
+      if (on) await setShowEverything(true);
+      api.get = async () => [];
+      const view = mountAt(path, null, h(AuthProvider, null,
+        h(Routes, null, pageRoutes())));
+      await settle();
+      assert.equal(view.where(), '/dashboard');
+      const unknown = mountAt('/no-such-screen', null, h(AuthProvider, null,
+        h(Routes, null, pageRoutes())));
+      await settle();
+      assert.equal(unknown.where(), view.where(), 'same landing as any unknown address');
+      assert.equal(view.container.querySelector('[data-testid="personnel-list"]'), null);
+    });
+  }
+}
 
 // ── Outgoing list ────────────────────────────────────────────────────────────
 

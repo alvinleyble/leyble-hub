@@ -2,7 +2,8 @@
 // the tabs are Dashboard, Outgoing, Inventory and Customers; the menu holds Settings
 // only; Outgoing stops at pending (no In Transit / Delivered / Closed); Inventory shows
 // no stock counts; and a hidden screen's route lands on Outgoing. Turning the switch on
-// brings it all back without a reinstall, and turning it off again trims it again.
+// brings it all back without a reinstall — all but Personnel, which is never shown (see
+// personnel.test.mjs) — and turning it off again trims it again.
 //
 // Run after `pm clear` like every other test here (the switch lives in the app's native
 // storage, so a cleared app is a fresh, switched-off device).
@@ -62,9 +63,8 @@ withSession(async (driver) => {
 
   // 3. On: everything is back, no reinstall.
   await showEverything(driver);
-  for (const id of ['nav-link-incoming', 'nav-link-personnel']) {
-    assert(await testIdExists(driver, id), `${id} is back`);
-  }
+  assert(await testIdExists(driver, 'nav-link-incoming'), 'nav-link-incoming is back');
+  assert(!(await testIdExists(driver, 'nav-link-personnel')), 'Personnel stays hidden even with Show everything on');
   await navigateTo(driver, 'orders');
   await waitForTestId(driver, 'orders-list');
   assert(await testIdExists(driver, 'orders-tab-in_transit'), 'In Transit is back on Outgoing');
