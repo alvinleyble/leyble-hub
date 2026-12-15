@@ -75,6 +75,34 @@ export function byStanding(views) {
 }
 
 /**
+ * The papers still to enter, split into the list and the "Match the AR" group, each held
+ * where it was last put while a person works on them.
+ *
+ * Without `held` (the screen just opened, a reading came in, a Confirm entered papers):
+ * the ones that agree go to the group and the rest are sorted by standing (byStanding).
+ * With `held`: each paper stays in the place it was given then, whatever its standing is
+ * now — a size chosen, Returns used, a value typed on its card never moves it out from
+ * under the person's finger. A paper not held yet (put back after being left out of the
+ * last sort) goes after the held ones of its group, in standing order.
+ *
+ * @param {object[]} views  the papers still to enter (each with `ar`)
+ * @param {Map|null} held   paper id → { group: 'waiting'|'agreed', at }, as last returned
+ * @returns {{ waiting: object[], agreed: object[], held: Map }}
+ */
+export function placeByStanding(views, held = null) {
+  const place = new Map(held || []);
+  const fresh = views.filter((v) => !place.has(v.paper.id));
+  const freshAgreed = fresh.filter((v) => v.ar?.kind === 'agrees');
+  const freshWaiting = byStanding(fresh.filter((v) => v.ar?.kind !== 'agrees'));
+  let at = place.size ? Math.max(...[...place.values()].map((p) => p.at)) + 1 : 0;
+  for (const v of freshWaiting) place.set(v.paper.id, { group: 'waiting', at: at++ });
+  for (const v of freshAgreed) place.set(v.paper.id, { group: 'agreed', at: at++ });
+  const inGroup = (g) => views.filter((v) => place.get(v.paper.id).group === g)
+    .sort((a, b) => place.get(a.paper.id).at - place.get(b.paper.id).at);
+  return { waiting: inGroup('waiting'), agreed: inGroup('agreed'), held: place };
+}
+
+/**
  * The Returns the app uses itself, without the tap: an otherwise clean paper whose
  * suggested Returns were READ FROM THE PAPER (never worked out from the AR), every row
  * placed, and with them "What the AR should ask" equal to what the AR asks.
