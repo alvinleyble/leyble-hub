@@ -6,6 +6,7 @@ import { PrinterProvider } from './context/PrinterContext';
 import AppLayout from './components/layout/AppLayout';
 import Spinner from './components/ui/Spinner';
 import LoginPage from './pages/LoginPage';
+import SignupPage from './pages/SignupPage';
 import DashboardPage from './pages/DashboardPage';
 import InventoryPage from './pages/inventory/InventoryPage';
 import CustomersPage from './pages/customers/CustomersPage';
@@ -23,6 +24,7 @@ import AppInfoGate from './components/version/AppInfoGate';
 import FirstSetupGateScreen from './components/setup/FirstSetupGateScreen';
 import EverythingRoute from './components/layout/EverythingRoute';
 import { PERSONNEL_SCREEN } from './config/features';
+import { WhatsNewProvider } from './whatsNew/WhatsNew';
 
 // Layout route: guards all children behind auth check.
 function ProtectedLayout() {
@@ -60,7 +62,13 @@ function AuthedShell() {
   const sync = useSyncGate();
   if (sync.blocking) return <FirstSetupGateScreen />;
 
-  return <Outlet />;
+  // ADR 0025 — the "What's new" showcase opens from here, never above the sign-in screen,
+  // the first-time download or the must-update screen, none of which render this.
+  return (
+    <WhatsNewProvider>
+      <Outlet />
+    </WhatsNewProvider>
+  );
 }
 
 // Every page a signed-in user can reach, inside AppLayout. A function returning <Route>
@@ -88,10 +96,12 @@ export function pageRoutes() {
   );
 }
 
-function AppRoutes() {
+// Exported for the tests that need the real sign-in and first-setup gates around a page.
+export function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/signup" element={<SignupPage />} />
 
       {/* All authenticated pages live inside ProtectedLayout */}
       <Route element={<ProtectedLayout />}>

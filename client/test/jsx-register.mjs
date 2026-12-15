@@ -17,6 +17,11 @@ registerHooks({
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
+    // An image the app imports (the "What's new" clips): Vite turns it into its address;
+    // here it is the file's own path, which is all a component test needs.
+    if (url.startsWith('file:') && /\/client\/src\/.*\.(webp|png|jpe?g|gif|svg)$/.test(url)) {
+      return { format: 'module', shortCircuit: true, source: `export default ${JSON.stringify(fileURLToPath(url))};` };
+    }
     // Everything under client/src goes through esbuild: .jsx for the syntax, .js so
     // Vite-only `import.meta.env` (api/client.js) resolves instead of throwing.
     if (url.startsWith('file:') && /\/client\/src\/.*\.jsx?$/.test(url)) {

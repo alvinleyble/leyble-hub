@@ -44,6 +44,9 @@ One row per person, and each signs in with their own email ([ADR 0017](../adr/00
 Alvin/admin, Josie and Luis. An account is deactivated (`is_active = FALSE`), never deleted, so
 its historical `activity_logs.performed_by` references always still resolve. The one-off
 `server/db/setup-accounts.js` script activates the three and deactivates everything else.
+Since [ADR 0024](../adr/0024-sign-up-guarded-by-a-store-code.md) an account can also be made
+from the sign-in screen with the store code (`POST /auth/signup`), and each person can change
+their own `full_name`, `email` and password (`PATCH /auth/me`).
 `profile_key VARCHAR(20) UNIQUE`, added by 030 to back the Josie/Luis/Admin picker, was
 **dropped by 041** along with the `X-Active-Profile` identity swap. See
 [ARCHITECTURE.md#authentication-flow](ARCHITECTURE.md#authentication-flow).

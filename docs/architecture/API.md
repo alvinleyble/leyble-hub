@@ -3,7 +3,7 @@
 REST API under **`/api/v1`**. JSON in, JSON out. Source: `server/src/routes/`.
 
 - **Auth:** every endpoint requires a valid session (cookie or `Bearer` token — see
-  [Architecture](ARCHITECTURE.md#authentication-flow)) **except `POST /auth/login`, `POST /auth/logout`, and `GET /version`**.
+  [Architecture](ARCHITECTURE.md#authentication-flow)) **except `POST /auth/login`, `POST /auth/signup`, `POST /auth/logout`, and `GET /version`**.
 - **Errors:** `{ "error": "message" }` with an appropriate status (`400` validation,
   `401` unauth, `404` not found, `426` update required). Superseded sessions return `401` with `code: 'session_superseded'`. Minimum version rejections return `426` with `code: 'update_required'`, `min_version: '...'`. Central handler: `server/src/middleware/errorHandler.js`.
 - Money is `NUMERIC` and serialized by `pg` as **strings** — coerce with `Number()` on the client.
@@ -18,7 +18,9 @@ Authentication enforces one session per user account ([ADR 0017](../adr/0017-rec
 |---|---|---|---|
 | POST | `/auth/login` | — | Body: `{ email, password, device_key? }`. Web: sets HTTP-only cookie. Native: returns `{ token, user, session_replaced }` to store as Bearer. Mints a fresh `session_id` (UUID), stores it in `users.session_id`, and signs it into the JWT as claim `sid`. Signing in here ends this account's session on any other device |
 | POST | `/auth/logout` | — | Clears the auth cookie. If the caller presents the active session's token, clears `session_id` and `session_device` on the user row. Native client drops its stored token |
-| GET | `/auth/me` | ✔ | Current user — whoever the JWT was issued to. Returns `{ id, email, full_name, role }` |
+| POST | `/auth/signup` | — | [ADR 0024](../adr/0024-sign-up-guarded-by-a-store-code.md). Body: `{ full_name, email, password, store_code, device_key? }`. Off (`403 signup_off`, "Sign-up is switched off.") while `SIGNUP_CODE` is unset or empty. The store code is checked first, in constant time: wrong → `403 wrong_store_code`; five wrong from one address (last `X-Forwarded-For` entry) within 15 minutes → `429 signup_locked` for 15 minutes. Then: name required; email trimmed, lower-cased, ending `@leyblestore.com` and used by no account, active or not (`409`); password 6+ characters, at most 72 bytes. Answers exactly as `/auth/login` does and starts the session the same way. Behind the same minimum-version check as login |
+| GET | `/auth/me` | ✔ | Current user, read from the row (so a changed name or email shows even under an older token). Returns `{ id, email, full_name, role }` |
+| PATCH | `/auth/me` | ✔ | [ADR 0024](../adr/0024-sign-up-guarded-by-a-store-code.md). The signed-in person's own account only. Body: any of `{ full_name, email, new_password }`, plus `current_password` when `email` or `new_password` changes (missing → `400 current_password_required`, wrong → `403 wrong_current_password`, never 401). Email follows the sign-up rules (`409` when used). Answers `{ id, email, full_name, role, token }`: the same session (`sid`) signed into a fresh token, so nobody is signed out |
 
 > **Single-Session Enforcement:** [`requireAuth`](../../server/src/middleware/auth.js) verifies that the JWT's `sid` claim matches `users.session_id`. If another sign-in has superseded the session, it returns `401` with `{ error: "This account was signed in on another device. Sign in again to keep using it here.", code: "session_superseded" }`. Offline tablets continue selling locally and only encounter this check on reconnect; outbox records waiting to sync survive session changes (ADR 0015 §3, ADR 0017 #8).
 

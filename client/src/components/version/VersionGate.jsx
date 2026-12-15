@@ -1,9 +1,18 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { api } from '../../api/client';
 import { getAppInfo, isBelowMinVersion } from '../../version/appVersion';
 import RequiredUpdateScreen from './RequiredUpdateScreen';
+
+// Whether the launch check below has answered yet (either way). Outside a VersionGate
+// (tests, screens mounted alone) there is no check to wait for, so it reads as done.
+// The "What's new" popup waits on it, so it never opens in the moment before a
+// below-minimum install is replaced by the must-update screen (ADR 0025).
+const VersionCheckContext = createContext(true);
+export function useVersionChecked() {
+  return useContext(VersionCheckContext);
+}
 
 /**
  * VersionGate: enforces minimum required version on app launch and foreground resume.
@@ -15,6 +24,7 @@ import RequiredUpdateScreen from './RequiredUpdateScreen';
 export default function VersionGate({ children }) {
   const [blocked, setBlocked] = useState(false);
   const [appId, setAppId] = useState('com.leyble.hub');
+  const [checked, setChecked] = useState(false);
 
   const checkVersion = useCallback(async () => {
     try {
@@ -33,6 +43,8 @@ export default function VersionGate({ children }) {
         setBlocked(true);
       }
       // Preserve existing offline operation on network errors
+    } finally {
+      setChecked(true);
     }
   }, []);
 
@@ -93,5 +105,5 @@ export default function VersionGate({ children }) {
     return <RequiredUpdateScreen appId={appId} />;
   }
 
-  return children;
+  return <VersionCheckContext.Provider value={checked}>{children}</VersionCheckContext.Provider>;
 }

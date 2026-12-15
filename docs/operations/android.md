@@ -72,7 +72,10 @@ via Render's deploy hook secret (`RENDER_STAGING_DEPLOY_HOOK_URL`).
    - Health check path: `/health`
 2. Set env vars (never commit these): `DATABASE_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN`,
    `SEED_ADMIN_PASSWORD`, `NODE_ENV=production`. (`ACCOUNT_PASSWORD` is only read by the
-   one-off `db/setup-accounts.js` script, so Render does not need it.)
+   one-off `db/setup-accounts.js` script, so Render does not need it.) Optionally
+   `SIGNUP_CODE`, the store code the sign-in screen's **Create an account** form asks for;
+   unset, sign-up is off ([ADR 0024](../adr/0024-sign-up-guarded-by-a-store-code.md)). The
+   production service on Northflank takes the same setting.
 3. Note the public URL, e.g. `https://leyble-hub.onrender.com`. This is the **staging API** the
    staging APK talks to (set as `VITE_API_URL` in `client/.env.staging.example` /
    `.github/workflows/deploy-play-staging.yml`). It is API-only — opening it in a browser

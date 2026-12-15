@@ -159,6 +159,12 @@ export function reconcileKey(id) {
 // not an account setting: it is never synced and survives logout like the keys above.
 export const SHOW_EVERYTHING_KEY = `${NS}showEverything`;
 
+// The "What's new" showcase (ADR 0025): which showcase each account has already been
+// shown on this device, `{ [account]: showcaseId }`. Device state kept per account, so
+// it survives sign-out and switching like the keys above, and a second person on the
+// same tablet still gets their own once.
+export const WHATS_NEW_SEEN_KEY = `${NS}whatsNew.seen`;
+
 // ── Photo fill (Incoming) — photos of a truckload's papers, kept on this device ──
 //
 // A photo read session: the photos taken or picked for one truckload, what was read
