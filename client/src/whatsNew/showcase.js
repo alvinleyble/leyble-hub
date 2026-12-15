@@ -24,8 +24,8 @@ export const SHOWCASE = {
   slides: [
     {
       clip: addPapers,
-      description: 'Incoming Supplies with the + New SIV button marked, then its menu with Camera and Gallery marked, and four photos being read one by one on the Papers by photo screen.',
-      text: 'On Incoming Supplies, tap + New SIV, then Camera or Gallery for every page. The app reads each photo for you.',
+      description: 'Incoming Supplies with the + New SIV button marked, then its menu with Camera and Gallery marked; four photos are sent to To enter and Done is tapped; To enter is tapped, then Open, and the four photos are read one by one on the Papers by photo screen.',
+      text: 'On Incoming Supplies, tap + New SIV, then Camera or Gallery for every page, then Done. The photos wait in To enter: tap Open there, on any device, and the app reads each one.',
     },
     {
       clip: whatWasPicked,
@@ -54,8 +54,8 @@ export const SHOWCASE = {
     },
     {
       clip: finishLater,
-      description: 'Photos of another SIV are read, then the screen is closed; Incoming Supplies shows Papers by photo, not entered yet, with its Continue button marked.',
-      text: 'If you are not finished, close the screen and the photos wait on Incoming Supplies. Tap Continue to pick up where you left off.',
+      description: 'Photos of another SIV are opened from To enter and read, then the screen is closed; To enter shows them still waiting, Open here, with the Open button marked.',
+      text: 'If you are not finished, close the screen and the photos wait in To enter. Tap Open there to pick up where you left off.',
     },
   ],
 };

@@ -88,10 +88,15 @@ export async function startHarness({ answers = [], storage = deviceState(), view
     const apiPath = u.pathname.replace(/^\/api\/v1/, '');
     let body = null;
     const raw = req.postDataBuffer();
-    // A photo upload is answered by its bytes' hash, which is all the made-up server needs.
+    // A photo upload is answered by its bytes' hash; the bytes are kept too, for the
+    // device that opens its set from "To enter" to download.
     if (raw && apiPath === '/incoming/photos') body = sha(raw);
     else if (raw) { try { body = JSON.parse(raw.toString('utf8')); } catch { body = null; } }
-    const out = handle({ method: req.method(), path: apiPath, query: u.searchParams, body });
+    const out = handle({ method: req.method(), path: apiPath, query: u.searchParams, body, raw: apiPath === '/incoming/photos' ? raw : null });
+    if (out?.__binary) {
+      await route.fulfill({ status: 200, contentType: out.contentType, body: out.__binary });
+      return;
+    }
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(out ?? null) });
   });
 
@@ -119,10 +124,20 @@ export async function useStandInReader(page, papers, { readMs = 250 } = {}) {
       queue.push({ id: p.name, path: photoPath, url: `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(p.src)))}`, thumbUrl: null, w: p.read.w, h: p.read.h });
     }
     window.__photosToPick = queue;
+    // Every paper this recording has handed out, by its SVG text: a photo downloaded from
+    // "To enter" comes back as the bytes that were sent, and is that same paper again.
+    window.__papersBySrc = { ...(window.__papersBySrc || {}) };
+    for (const [i, p] of list.entries()) window.__papersBySrc[p.src] = queue[i];
+    window.__reads = { ...(window.__reads || {}), ...reads };
     mod.__setTextReader({
       takePhoto: async () => ({ photo: window.__photosToPick.shift() }),
       pickPhotos: async () => { const out = window.__photosToPick; window.__photosToPick = []; return { photos: out }; },
-      read: async ({ path }) => { await new Promise((r) => setTimeout(r, readMs)); return reads[path]; },
+      savePhoto: async ({ data }) => {
+        const text = decodeURIComponent(escape(atob(data)));
+        const photo = window.__papersBySrc[text];
+        return photo ? { photo: { ...photo } } : {};
+      },
+      read: async ({ path }) => { await new Promise((r) => setTimeout(r, readMs)); return window.__reads[path]; },
       removePhoto: async () => {},
     });
   }, { list: papers, readMs });
