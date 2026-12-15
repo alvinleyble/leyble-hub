@@ -219,9 +219,11 @@ export default function IncomingPage({ now: nowProp } = {}) {
 
   return (
     <Page>
+      {/* At 360px "Papers by photo" left the title too narrow for "Supplies", which then
+          ran under the buttons; "By photo" leaves it room to wrap onto two lines. */}
       <PageHeader
         title="Incoming Supplies"
-        primary={{ label: 'Add papers by photo', shortLabel: 'Papers by photo', onClick: () => setPhotoFill({}), testId: 'truckload-photo' }}
+        primary={{ label: 'Add papers by photo', shortLabel: 'By photo', onClick: () => setPhotoFill({}), testId: 'truckload-photo' }}
         actions={[{ label: 'Type an SIV', icon: 'edit', onClick: () => setTyping(true), testId: 'siv-type' }]}
       />
 
