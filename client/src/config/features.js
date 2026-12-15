@@ -80,3 +80,12 @@ export function setSimulatedOffline(value) {
 if (typeof window !== 'undefined' && import.meta.env && import.meta.env.DEV) {
   window.__leyble = { ...(window.__leyble || {}), simulateOffline: setSimulatedOffline };
 }
+
+// The Personnel screen. The owners have no use for it (2026-12-15: "hide personnel
+// completely from the app, we as devs only know about it"), so it is never shown —
+// not in the tabs, and /personnel lands where any unknown address lands — whether or
+// not Settings' "Show everything" is on. A plain constant on purpose: no setting, env
+// var, stored value or address parameter turns it on in a shipped build. The page,
+// the server's personnel routes, the data and its offline sync are all kept; flipping
+// this to true in the source brings the screen back as a "Show everything" screen.
+export const PERSONNEL_SCREEN = false;

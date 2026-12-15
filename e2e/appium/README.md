@@ -15,8 +15,11 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   password and no server round trip, which is what has to work during a blackout. The form
   is unchanged and still the only way a NEW account reaches a device, so `loginAs` drives it
   exactly as before.
+- `tests/personnel.test.mjs` — the Personnel screen is never shown (no tab, `/personnel`
+  lands on the Dashboard) with "Show everything" off or on, and the device still holds the
+  synced personnel data.
 - `tests/dashboard.test.mjs`, `orders.test.mjs`, `inventory.test.mjs`, `customers.test.mjs`,
-  `personnel.test.mjs`, `tickets.test.mjs`, `audit.test.mjs` — one basic
+  `tickets.test.mjs`, `audit.test.mjs` — one basic
   test per core screen: its list loads with real data, a filter/search control narrows it (or
   the screen's closest equivalent — see each file's header comment for screens where none
   applies or a substitution was made), and opening an item shows its detail view. Use any of
@@ -96,8 +99,8 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   `navigateTo(driver, 'orders')` (opens the nav drawer and taps a screen's link — see "How
   screen tests navigate" below) and `showEverything(driver)` (turns Settings' "Show
   everything" switch on, which `pm clear` resets to off — call it before reaching Incoming,
-  Personnel, Tickets, Audit Log, the later order stages or stock counts; the personnel,
-  tickets, audit and concurrency tests do, and orders does when Pending and Cancelled are
+  Tickets, Audit Log, the later order stages or stock counts; the personnel (to prove
+  Personnel stays hidden even then), tickets, audit and concurrency tests do, and orders does when Pending and Cancelled are
   both empty).
 - `helpers/ui.js` — small `data-testid`-based query/click helpers (`waitForTestId`,
   `clickTestId`, `allTestId`, `assertCount`, `waitForCountSettled`) used across every test.

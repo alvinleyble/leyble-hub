@@ -81,7 +81,7 @@ export async function switchAccount(driver, email) {
 // the far right of the tab bar (client/src/components/layout/navigation.js). With
 // Settings' "Show everything" off — every fresh install — the tabs are Dashboard,
 // Outgoing, Inventory and Customers and the menu holds Settings only; a test that needs
-// Incoming, Personnel, Tickets, Audit Log, the later order stages or stock counts calls
+// Incoming, Tickets, Audit Log, the later order stages or stock counts calls
 // showEverything(driver) first.
 const MENU_PATHS = new Set(['tickets', 'audit', 'settings']);
 

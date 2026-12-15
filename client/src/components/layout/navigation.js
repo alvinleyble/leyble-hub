@@ -2,7 +2,11 @@
 // what is tucked behind the hamburger menu at the far right. An item marked
 // `everything: true` shows only while Settings' "Show everything" switch is on
 // (config/showEverything.js); with it off the tabs are Dashboard, Outgoing, Inventory
-// and Customers, and the menu holds Settings alone.
+// and Customers, and the menu holds Settings alone. The Personnel tab is left out in
+// either state while PERSONNEL_SCREEN (config/features.js) is off, which it always is
+// in a shipped build.
+
+import { PERSONNEL_SCREEN } from '../../config/features.js';
 
 export const TAB_ITEMS = [
   { path: '/dashboard', label: 'Dashboard', icon: 'dashboard' },
@@ -10,7 +14,7 @@ export const TAB_ITEMS = [
   { path: '/incoming',  label: 'Incoming',  icon: 'incoming',  everything: true },
   { path: '/inventory', label: 'Inventory', icon: 'inventory' },
   { path: '/customers', label: 'Customers', icon: 'customers' },
-  { path: '/personnel', label: 'Personnel', icon: 'personnel', everything: true },
+  ...(PERSONNEL_SCREEN ? [{ path: '/personnel', label: 'Personnel', icon: 'personnel', everything: true }] : []),
 ];
 
 export const MENU_ITEMS = [
