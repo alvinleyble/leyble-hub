@@ -6,10 +6,20 @@ import StatusLight from './StatusLight';
 import { TAB_ITEMS, isCurrentPage, visibleNavItems } from './navigation';
 import { useShowEverything } from '../../config/showEverything';
 import { useDuplicateBubble } from './useDuplicateBubble';
+import { useSignedInUser } from '../../context/AuthContext';
+
+/**
+ * The words at the top-left: "Hi, Josie!" for the signed-in account, from the name as
+ * stored, or the app's name when the account has none. Never the e-mail address.
+ */
+export function topBarGreeting(user) {
+  const name = typeof user?.full_name === 'string' ? user.full_name.trim() : '';
+  return name ? `Hi, ${name}!` : 'Leyble Hub';
+}
 
 /**
  * The two rows across the top of every screen, on every screen size. The title row
- * carries the app name on the left and the status light then the menu button on the
+ * carries a greeting for the signed-in account ("Hi, Josie!") on the left and the status light then the menu button on the
  * right; under it, the tabs (four, or six with Settings' "Show everything" on) share the full width in equal segments. Phones show
  * tab icons only (the name stays as visually hidden text, so each tab is still named
  * for a screen reader); tablets and computers add the name under or beside the icon.
@@ -20,6 +30,7 @@ import { useDuplicateBubble } from './useDuplicateBubble';
 export default function TopTabBar({ onRefresh, onOpenMenu, menuOpen = false, duplicatesEnabled = V25_OFFLINE_CORE }) {
   const { pathname } = useLocation();
   const { showEverything } = useShowEverything();
+  const greeting = topBarGreeting(useSignedInUser());
   const duplicateCount = useDuplicateBubble({
     enabled: duplicatesEnabled,
     onCustomers: pathname === '/customers' || pathname.startsWith('/customers/'),
@@ -27,8 +38,10 @@ export default function TopTabBar({ onRefresh, onOpenMenu, menuOpen = false, dup
 
   return (
     <header className="flex shrink-0 flex-col bg-slate-900 text-slate-100">
-      <div className="flex h-12 items-center justify-between pl-4 pr-1 sm:pl-5 sm:pr-2" data-testid="app-title-row">
-        <p className="truncate text-lg font-bold tracking-tight">Leyble Hub</p>
+      <div className="flex h-12 items-center justify-between gap-2 pl-4 pr-1 sm:pl-5 sm:pr-2" data-testid="app-title-row">
+        <p className="min-w-0 truncate text-lg font-bold tracking-tight" title={greeting} data-testid="app-greeting">
+          {greeting}
+        </p>
         <div className="flex h-full shrink-0 items-center">
           <StatusLight />
           <button
