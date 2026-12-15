@@ -71,9 +71,14 @@ const sivCases = (d) => (d.items
  *                                'on_way', 'paid'), or null when not known
  * @param {number}   [reloadKey]   changes when papers were added from outside (by photo):
  *                                 read the truckload again
+ * @param {Function} [sivRowFor]   (siv id) → its row of GET /incoming/sivs (the AR check,
+ *                                 for Report), or null
+ * @param {Function} [reportedFor] (siv id) → when Report was last tapped, or null
+ * @param {Function} [onReported]  (siv id, time) Report opened WhatsApp for it
  */
 export default function TruckloadPanel({
   target, truckloads, queued, findDuplicate, onClose, onChanged, onPhotos, reloadKey = 0, paymentFor = () => null,
+  sivRowFor = () => null, reportedFor = () => null, onReported,
 }) {
   const { addToast } = useToast();
 
@@ -421,6 +426,10 @@ export default function TruckloadPanel({
                               blocked={blocked || voided}
                               onCorrect={(siv) => setDialog({ kind: 'siv', delivery: siv })}
                               onVoided={changed}
+                              sheetRow={d.delivery_no && !d._unsynced ? sivRowFor(d.id) : null}
+                              reportedAt={d.delivery_no && !d._unsynced ? reportedFor(d.id) : null}
+                              devicePhotos={photos.sivs.get(paperNumberKey(d.delivery_no)) || []}
+                              onReported={onReported}
                             />
                           </div>
                         )}

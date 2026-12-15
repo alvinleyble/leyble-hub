@@ -7,6 +7,7 @@ import { Pill } from './TruckloadPanel.jsx';
 import { MARKS, statusLabel, statusTone, truckloadNumber } from './truckloadStatus.js';
 import { NEEDS, arAmount, gapDiffers, gapWords, outcomeDetails } from './partnerkonnect/checkWords.js';
 import { OutcomePill, PaymentPill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
+import { reportedWords } from './sivReport.js';
 
 // The sheet: Incoming Supplies' first screen, one line per SIV, arranged as the AR's
 // Payment page is — Doc. Date, Assignment No., Due Date, Invoice Amount — and written the
@@ -264,14 +265,18 @@ function Details({ line }) {
   );
 }
 
-/** Small, where the waiting-to-sync tag sits: what the truckload list used to mark. */
+/**
+ * Small, where the waiting-to-sync tag sits: what the truckload list used to mark, and
+ * "Reported <day>" once the SIV's difference was reported (migration 070).
+ */
 function Tags({ line }) {
   if (line.kind !== 'siv') return null;
   const r = line.row;
-  if (!r._unsynced && !totalDiffers(r)) return null;
+  if (!r._unsynced && !totalDiffers(r) && !r.reported_at) return null;
   return (
     <div className="flex flex-wrap gap-1.5">
       {totalDiffers(r) && <Pill tone={MARKS.totalDiffers.tone} testId="siv-list-total-differs">{MARKS.totalDiffers.label}</Pill>}
+      {r.reported_at && <Pill tone="bg-slate-100 text-slate-800 border-slate-300" testId="siv-list-reported">{reportedWords(r.reported_at)}</Pill>}
       {r._unsynced && <TagBadge kind="unsynced" />}
     </div>
   );

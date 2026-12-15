@@ -10,9 +10,14 @@ import { computeAmountToPay, dueDate } from '../../utils/sivReturns.js';
 import { cancelReasonLabel, hasHalfCases, unitLabel } from './sivForm.js';
 import { SIV_HISTORY_ACTION, plural } from './truckloadStatus.js';
 import { PaymentPill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
+import { canReport, reportMessage, reportedWords } from './sivReport.js';
+import { canAttachPhotos, photosForReport, shareToWhatsApp } from './whatsAppShare.js';
+import { recordSivReported } from '../../offline/sivReports.js';
+import WhatsAppMark from './WhatsAppMark.jsx';
 
 // One SIV's detail: the paper, its items, the Total check, what went back and its
-// history, with Correct / Void. Supplier, Ord.No, the date on the paper and the printed
+// history, with Correct / Void, and Report when the AR check says it differs
+// (sivReport.js). Supplier, Ord.No, the date on the paper and the printed
 // EMPTIES block are kept but not shown; a note entered by an older build still shows. Piece 1 showed this in a side panel of its own; since the
 // truckload became the entry it opens in place inside its truckload
 // (TruckloadPanel.jsx), several at once.
@@ -83,11 +88,24 @@ export function savedAmount(d) {
  * @param {boolean} [blocked]      no connection: correcting and voiding need one
  * @param {Function}[onCorrect]    (delivery) → open piece 1's correction form
  * @param {Function}[onVoided]     after a successful void
+ * @param {object}  [sheetRow]     its row of GET /incoming/sivs: `pk_check` (the AR check),
+ *                                 `truck_day`, `due_date`. Report shows only when the check
+ *                                 says Differs
+ * @param {string}  [reportedAt]   when Report was last tapped (the server's, or one still
+ *                                 waiting in this device's outbox): "Reported <day>"
+ * @param {object[]}[devicePhotos] this device's photos of the SIV, attached first
+ * @param {Function}[onReported]   (siv id, time) after Report opened WhatsApp
  */
-export function SivDetail({ delivery, payment = null, blocked = false, onCorrect, onVoided }) {
+export function SivDetail({
+  delivery, payment = null, blocked = false, onCorrect, onVoided,
+  sheetRow = null, reportedAt = null, devicePhotos = [], onReported,
+}) {
   const { addToast } = useToast();
   const [confirming, setConfirming] = useState(false);
   const [voiding, setVoiding] = useState(false);
+  const [reporting, setReporting] = useState(false);
+  const check = sheetRow?.pk_check || null;
+  const reportable = canReport(check) && !delivery?._unsynced && !delivery?.voided_at;
   const waiting = Boolean(delivery?._unsynced);
   const halfCases = hasHalfCases(delivery);
   const blockedTip = blocked ? 'Needs a connection' : undefined;
@@ -104,6 +122,30 @@ export function SivDetail({ delivery, payment = null, blocked = false, onCorrect
     } finally {
       setVoiding(false);
       setConfirming(false);
+    }
+  };
+
+  // Report: WhatsApp opens with the message and the photos; the person picks the group
+  // and sends it. The tap is recorded (offline too); the Hub cannot know it was sent.
+  const handleReport = async () => {
+    setReporting(true);
+    try {
+      const files = canAttachPhotos() ? await photosForReport({ devicePhotos, deliveryId: delivery.id }) : [];
+      const text = reportMessage({
+        siv: { ...delivery, truck_day: sheetRow?.truck_day || truckDayOf(delivery.received_at) },
+        check: { ...check, due_date: sheetRow?.due_date ?? null },
+        amount: delivery.items ? savedAmount(delivery) : null,
+        attached: files.length > 0,
+      });
+      const out = await shareToWhatsApp({ text, files });
+      if (!out.ok) {
+        addToast(out.reason === 'not_installed' ? 'WhatsApp is not on this device.' : 'WhatsApp could not be opened.', 'error');
+        return;
+      }
+      const at = await recordSivReported(delivery.id).catch(() => null);
+      onReported?.(delivery.id, at || new Date().toISOString());
+    } finally {
+      setReporting(false);
     }
   };
 
@@ -125,6 +167,9 @@ export function SivDetail({ delivery, payment = null, blocked = false, onCorrect
               <p className={LABEL}>Delivery No</p>
               <p className="text-base text-slate-900 tabular-nums break-all">{delivery.delivery_no}</p>
               {payment && <PaymentPill state={payment} className="mt-1" data-testid="siv-detail-payment" />}
+              {reportedAt && (
+                <p className="mt-1 text-sm font-semibold text-slate-700" data-testid="siv-detail-reported">{reportedWords(reportedAt)}</p>
+              )}
             </div>
           )}
           {delivery.load_no && (
@@ -312,6 +357,12 @@ export function SivDetail({ delivery, payment = null, blocked = false, onCorrect
       ) : !delivery.voided_at && (
         <div className={SECTION}>
           <div className="flex flex-wrap gap-2">
+            {reportable && (
+              <Button variant="secondary" onClick={handleReport} loading={reporting} data-testid="siv-report">
+                <WhatsAppMark />
+                Report
+              </Button>
+            )}
             <Button variant="secondary" onClick={() => onCorrect?.(delivery)} disabled={blocked || halfCases}
                     title={blockedTip} data-testid="siv-correct">
               {delivery.delivery_no ? 'Correct SIV' : 'Correct entry'}

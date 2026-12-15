@@ -108,6 +108,8 @@ Device registration and receipt identity allocation under [ADR 0017](../adr/0017
 | GET | `/incoming/:id` | One delivery with items. |
 | PATCH | `/incoming/:id` | Edit; stock reconciles and logs `delivery_edit` to `inventory_audit_logs` (038) |
 | DELETE | `/incoming/:id` | **Void** (soft) — reverses the restock, keeps the row, logs `delivery_edit` to audit log (029, 038) |
+| GET | `/incoming/sivs` | The list by SIV: one row per live SIV with what the AR should ask, its AR check as `pk_check`, and `reported_at` (070: when Report was last tapped, or `null`) |
+| POST | `/incoming/:id/reported` | Report on an SIV that differs from the AR was tapped (070): it opened WhatsApp with the message for the person to send. Body: optional `reported_at` (the device's time of the tap; absent, the server's clock; never later than it). The day only moves forward, so a resend or an older queued tap changes nothing; a tap that moved it is kept in the SIV's history (`activity_logs` action `reported`). Returns `{ id, reported_at, reported_by, reported_by_name }`; `404` for no live SIV. Queued in the outbox when offline (`client/src/offline/sivReports.js`) |
 
 ---
 

@@ -45,6 +45,27 @@ export function RemovedPhotos({ days, testId = 'paper-photo-removed' }) {
 export const keptUntilText = (day, n = 1) => `${n === 1 ? 'Photo' : 'Photos'} kept until ${fmtDay(day, { year: false })}`;
 
 /**
+ * The photos the server kept with one SIV (migration 059): [{ id, page_n, page_of,
+ * added_at, removed_at }], [] for none or an older server without photos. Throws with no
+ * connection. The one way the app asks the server for an SIV's photos: the strip below
+ * and the Report button (sivReport.js) both go through it and fetchServerPhoto.
+ */
+export async function listServerPhotos(deliveryId) {
+  try {
+    const rows = await api.get(`/incoming/photos?delivery_id=${encodeURIComponent(deliveryId)}`);
+    return Array.isArray(rows) ? rows : [];
+  } catch (err) {
+    if (err?.status) return [];
+    throw err;
+  }
+}
+
+/** One kept photo's bytes, as a Blob. Throws for a removed one (410) or no connection. */
+export function fetchServerPhoto(photoId) {
+  return api.request(`/incoming/photos/${photoId}`, { binary: true, timeoutMs: 30_000 });
+}
+
+/**
  * The server's photo of one SIV, for a device that does not hold it: nothing at all when
  * the server kept none (or is an older one without photos), a plain line with no
  * connection. Each page is fetched only when shown.
@@ -59,8 +80,8 @@ export function ServerPaperPhoto({ deliveryId, name }) {
   useEffect(() => {
     let alive = true;
     if (!checkIsOnline()) { setOffline(true); return undefined; }
-    api.get(`/incoming/photos?delivery_id=${encodeURIComponent(deliveryId)}`)
-      .then((rows) => { if (alive) setList(Array.isArray(rows) ? rows : []); })
+    listServerPhotos(deliveryId)
+      .then((rows) => { if (alive) setList(rows); })
       .catch((err) => { if (alive) { if (err?.status) setList([]); else setOffline(true); } });
     return () => { alive = false; };
   }, [deliveryId]);
@@ -74,7 +95,7 @@ export function ServerPaperPhoto({ deliveryId, name }) {
     let alive = true;
     let url = null;
     setSrc(null);
-    api.request(`/incoming/photos/${shown.id}`, { binary: true, timeoutMs: 30_000 })
+    fetchServerPhoto(shown.id)
       .then((blob) => {
         if (!alive || !(blob instanceof Blob)) return;
         url = URL.createObjectURL(blob);
