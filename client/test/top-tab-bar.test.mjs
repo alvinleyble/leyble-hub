@@ -1,4 +1,4 @@
-// The top bar that replaced the sidebar: a title row (Leyble Hub, then the status light
+// The top bar that replaced the sidebar: a title row (a "Hi, Josie!" greeting, then the status light
 // and the hamburger at the far right), six tabs under it across the full width on every
 // screen size, and the menu behind the hamburger.
 import { test, beforeEach, afterEach } from 'node:test';
@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { render as rawRender, React, act } from './render.mjs';
 import { Routes, Route, Navigate, useNavigate } from 'react-router-dom';
 import { api } from '../src/api/client.js';
-import { AuthProvider, __setIsNativeForTest } from '../src/context/AuthContext.jsx';
+import { AuthProvider, useAuth, __setIsNativeForTest } from '../src/context/AuthContext.jsx';
 import { ToastProvider } from '../src/components/ui/Toast.jsx';
 import { nativeStore, __resetMemoryBackend } from '../src/offline/nativeStore.js';
 import { REFRESH_EVENT } from '../src/offline/refresh.js';
@@ -17,7 +17,7 @@ import {
 } from '../src/components/layout/useDuplicateBubble.js';
 import { showEverythingFor } from './show-everything.mjs';
 
-const TopTabBar = (await import('../src/components/layout/TopTabBar.jsx')).default;
+const { default: TopTabBar, topBarGreeting } = await import('../src/components/layout/TopTabBar.jsx');
 const MenuDrawer = (await import('../src/components/layout/MenuDrawer.jsx')).default;
 const { StatusLightButton } = await import('../src/components/layout/StatusLight.jsx');
 const { readFileSync } = await import('node:fs');
@@ -104,7 +104,7 @@ test('the page on screen is the active tab, including from one of its sub-pages'
   view.unmount();
 });
 
-test('the title row holds Leyble Hub on the left, then the light and the hamburger at the far right', async () => {
+test('the title row holds the greeting on the left, then the light and the hamburger at the far right', async () => {
   api.get = async () => [];
   let opened = 0;
   const view = await renderAt('/dashboard', h(TopTabBar, { onOpenMenu: () => { opened += 1; } }));
@@ -112,8 +112,8 @@ test('the title row holds Leyble Hub on the left, then the light and the hamburg
   const [titleRow, nav] = header.children;
   assert.equal(titleRow.getAttribute('data-testid'), 'app-title-row', 'the title row comes first…');
   assert.equal(nav.getAttribute('aria-label'), 'Main navigation', '…and the tabs sit under it');
-  assert.equal(titleRow.firstElementChild.textContent, 'Leyble Hub');
-  assert.doesNotMatch(titleRow.textContent, /Josie|Alvin|Luis/, 'no signed-in name under the title');
+  assert.equal(titleRow.firstElementChild.getAttribute('data-testid'), 'app-greeting');
+  assert.equal(titleRow.firstElementChild.textContent, 'Leyble Hub', 'no account here, so the app name');
 
   assert.equal(nav.querySelector('button'), null, 'nothing but tabs in the tab row');
   assert.equal(nav.querySelector('[data-testid="nav-menu-button"]'), null);
@@ -123,6 +123,91 @@ test('the title row holds Leyble Hub on the left, then the light and the hamburg
   assert.equal(last.getAttribute('aria-label'), 'Open menu');
   view.click(last);
   assert.equal(opened, 1);
+  view.unmount();
+});
+
+// ── Greeting ──────────────────────────────────────────────────────────────────
+
+const greetingOf = (view) => view.container.querySelector('[data-testid="app-greeting"]').textContent;
+
+test('topBarGreeting: the stored name, the app name without one, never the e-mail', () => {
+  assert.equal(topBarGreeting({ full_name: 'Josie', email: 'josie@leyblestore.com' }), 'Hi, Josie!');
+  assert.equal(topBarGreeting({ full_name: '  Luis  ' }), 'Hi, Luis!');
+  assert.equal(topBarGreeting({ full_name: null, email: 'alvin@leyblestore.com' }), 'Leyble Hub');
+  assert.equal(topBarGreeting({ full_name: '   ', email: 'alvin@leyblestore.com' }), 'Leyble Hub');
+  assert.equal(topBarGreeting({ email: 'alvin@leyblestore.com' }), 'Leyble Hub');
+  assert.equal(topBarGreeting(null), 'Leyble Hub');
+});
+
+test('a named account is greeted by name in the title row', async () => {
+  api.get = async (p) => (p === '/auth/me' ? { id: 2, email: 'josie@leyblestore.com', full_name: 'Josie' } : []);
+  const view = await renderAt('/dashboard', h(TopTabBar, { onOpenMenu: () => {} }));
+  assert.equal(greetingOf(view), 'Hi, Josie!');
+  assert.doesNotMatch(view.container.querySelector('[data-testid="app-title-row"]').textContent, /@/);
+  view.unmount();
+});
+
+test('an account with no name keeps "Leyble Hub" and never shows its e-mail', async () => {
+  api.get = async (p) => (p === '/auth/me' ? { id: 9, email: 'noname@leyblestore.com', full_name: null } : []);
+  const view = await renderAt('/dashboard', h(TopTabBar, { onOpenMenu: () => {} }));
+  assert.equal(greetingOf(view), 'Leyble Hub');
+  assert.doesNotMatch(view.container.textContent, /noname/);
+  view.unmount();
+});
+
+test('a long name is cut with an ellipsis and never squeezes the light or the menu button', async () => {
+  const long = 'Maria Josefina Concepcion Dela Cruz Villanueva-Santos';
+  api.get = async (p) => (p === '/auth/me' ? { id: 5, email: 'm@leyblestore.com', full_name: long } : []);
+  const view = await renderAt('/dashboard', h(TopTabBar, { onOpenMenu: () => {} }));
+  const greeting = view.container.querySelector('[data-testid="app-greeting"]');
+  assert.equal(greeting.textContent, `Hi, ${long}!`, 'the whole name is there; CSS does the cutting');
+  assert.equal(greeting.getAttribute('title'), `Hi, ${long}!`, 'the full greeting on hover');
+  assert.match(greeting.className, /\btruncate\b/, 'one line, ellipsis');
+  assert.match(greeting.className, /\bmin-w-0\b/, 'allowed to shrink below its text width');
+  const cluster = view.container.querySelector('[data-testid="nav-menu-button"]').parentElement;
+  assert.match(cluster.className, /\bshrink-0\b/, 'the light and the menu button keep their size');
+  view.unmount();
+});
+
+test('the greeting follows the account: sign in, switch, sign out — no reload', async () => {
+  const accounts = {
+    'josie@leyblestore.com': { id: 2, email: 'josie@leyblestore.com', full_name: 'Josie', role: 'admin' },
+    'luis@leyblestore.com': { id: 3, email: 'luis@leyblestore.com', full_name: 'Luis', role: 'admin' },
+  };
+  const originalPost = api.post;
+  api.get = async (p) => { if (p === '/auth/me') { const e = new Error('Unauthenticated'); e.status = 401; throw e; } return []; };
+  api.post = async (p, body) => {
+    if (p === '/auth/login') return { ...accounts[body.email], token: `t-${body.email}` };
+    return {};
+  };
+  try {
+    let auth = null;
+    function AuthHandle() { auth = useAuth(); return null; }
+    const view = await renderAt('/dashboard', h(React.Fragment, null, h(AuthHandle), h(TopTabBar, { onOpenMenu: () => {} })));
+    assert.equal(greetingOf(view), 'Leyble Hub', 'nobody signed in yet');
+
+    await act(async () => { await auth.login('josie@leyblestore.com', 'x'); });
+    assert.equal(greetingOf(view), 'Hi, Josie!');
+
+    await act(async () => { await auth.login('luis@leyblestore.com', 'x'); });
+    assert.equal(greetingOf(view), 'Hi, Luis!', 'signed in as another account');
+
+    await act(async () => { await auth.switchAccount('josie@leyblestore.com'); });
+    assert.equal(greetingOf(view), 'Hi, Josie!', 'switched to a remembered account on the device');
+
+    await act(async () => { await auth.logout(); });
+    assert.equal(greetingOf(view), 'Leyble Hub', 'signed out');
+    view.unmount();
+  } finally {
+    api.post = originalPost;
+  }
+});
+
+test('offline, the greeting comes from the session the device already holds', async () => {
+  localStorage.setItem('v25.session', JSON.stringify({ id: 2, email: 'josie@leyblestore.com', full_name: 'Josie' }));
+  api.get = async () => { throw new TypeError('Failed to fetch'); };
+  const view = await renderAt('/dashboard', h(TopTabBar, { onOpenMenu: () => {} }));
+  assert.equal(greetingOf(view), 'Hi, Josie!');
   view.unmount();
 });
 

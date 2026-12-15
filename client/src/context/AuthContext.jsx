@@ -211,6 +211,12 @@ export function AuthProvider({ children }) {
   );
 }
 
+// The signed-in account, or null — without useAuth's throw, for chrome that can render
+// outside an AuthProvider (the top bar in a few tests) and simply shows less there.
+export function useSignedInUser() {
+  return useContext(AuthContext)?.user ?? null;
+}
+
 export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used within AuthProvider');
