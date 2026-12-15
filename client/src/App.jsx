@@ -17,11 +17,12 @@ import ArticlesPage from './pages/incoming/ArticlesPage';
 import TicketsPage from './pages/tickets/TicketsPage';
 import AuditPage from './pages/audit/AuditPage';
 import SettingsPage from './pages/SettingsPage';
-import { startOfflineCore, stopOfflineCore, useSyncGate } from './offline';
+import { startOfflineCore, stopOfflineCore, useSyncGate } from './offline/index.js';
 import VersionGate from './components/version/VersionGate';
 import AppInfoGate from './components/version/AppInfoGate';
 import FirstSetupGateScreen from './components/setup/FirstSetupGateScreen';
 import EverythingRoute from './components/layout/EverythingRoute';
+import { PERSONNEL_SCREEN } from './config/features';
 
 // Layout route: guards all children behind auth check.
 function ProtectedLayout() {
@@ -62,6 +63,31 @@ function AuthedShell() {
   return <Outlet />;
 }
 
+// Every page a signed-in user can reach, inside AppLayout. A function returning <Route>
+// elements (not a component) so the routing tests mount exactly these routes.
+export function pageRoutes() {
+  return (
+    <>
+      <Route path="/dashboard"    element={<DashboardPage />} />
+      <Route path="/orders"         element={<OrdersPage />} />
+      <Route path="/orders/:id"    element={<OrderDetailPage />} />
+      <Route path="/inventory"    element={<InventoryPage />} />
+      <Route path="/customers/*"  element={<CustomersPage />} />
+      <Route path="/incoming"     element={<EverythingRoute><IncomingPage /></EverythingRoute>} />
+      <Route path="/incoming/articles" element={<EverythingRoute><ArticlesPage /></EverythingRoute>} />
+      {/* Never mounted in a shipped build (config/features.js): /personnel falls to "*". */}
+      {PERSONNEL_SCREEN && (
+        <Route path="/personnel/*" element={<EverythingRoute><PersonnelPage /></EverythingRoute>} />
+      )}
+      <Route path="/tickets"      element={<EverythingRoute><TicketsPage /></EverythingRoute>} />
+      <Route path="/audit"        element={<EverythingRoute><AuditPage /></EverythingRoute>} />
+      <Route path="/settings"     element={<SettingsPage />} />
+      <Route path="/settings/:section" element={<SettingsPage />} />
+      <Route path="*"             element={<Navigate to="/dashboard" replace />} />
+    </>
+  );
+}
+
 function AppRoutes() {
   return (
     <Routes>
@@ -72,19 +98,7 @@ function AppRoutes() {
         <Route index element={<Navigate to="/orders" replace />} />
 
         <Route element={<AppLayout />}>
-          <Route path="/dashboard"    element={<DashboardPage />} />
-          <Route path="/orders"         element={<OrdersPage />} />
-          <Route path="/orders/:id"    element={<OrderDetailPage />} />
-          <Route path="/inventory"    element={<InventoryPage />} />
-          <Route path="/customers/*"  element={<CustomersPage />} />
-          <Route path="/incoming"     element={<EverythingRoute><IncomingPage /></EverythingRoute>} />
-          <Route path="/incoming/articles" element={<EverythingRoute><ArticlesPage /></EverythingRoute>} />
-          <Route path="/personnel/*"  element={<EverythingRoute><PersonnelPage /></EverythingRoute>} />
-          <Route path="/tickets"      element={<EverythingRoute><TicketsPage /></EverythingRoute>} />
-          <Route path="/audit"        element={<EverythingRoute><AuditPage /></EverythingRoute>} />
-          <Route path="/settings"     element={<SettingsPage />} />
-          <Route path="/settings/:section" element={<SettingsPage />} />
-          <Route path="*"             element={<Navigate to="/dashboard" replace />} />
+          {pageRoutes()}
         </Route>
       </Route>
     </Routes>
