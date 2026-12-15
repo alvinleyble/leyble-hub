@@ -19,7 +19,7 @@ import { __setTextReader } from '../src/pages/incoming/photo/textReader.js';
 import { TRUCK, manifestPage, notAPaper, paperRead, sivPages } from './fixtures/syntheticPapers.mjs';
 
 const PhotoFillScreen = (await import('../src/pages/incoming/photo/PhotoFillScreen.jsx')).default;
-const { NOT_ON_THIS_DEVICE } = await import('../src/pages/incoming/photo/PaperPhotos.jsx');
+const { NOT_ON_THIS_DEVICE, NO_PHOTOS } = await import('../src/pages/incoming/photo/PaperPhotos.jsx');
 const TruckloadPanel = (await import('../src/pages/incoming/TruckloadPanel.jsx')).default;
 
 const settle = (ms = 30) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
@@ -610,11 +610,12 @@ test('the truckload shows its photos on the device that took them, and says so p
     target: row, truckloads: [row], queued: { sivs: [], manifests: [] }, findDuplicate: () => () => null,
     onClose: () => {}, onChanged: async () => {}, onPhotos: () => {},
   })));
-  // Another device: no photos.
+  // Another device, and the server kept none either.
   let view = panel();
   await settle(60);
-  assert.equal(view.container.querySelector('[data-testid="truckload-photos-none"]').textContent, NOT_ON_THIS_DEVICE);
-  assert.match(NOT_ON_THIS_DEVICE, /on this device/);
+  assert.equal(view.container.querySelector('[data-testid="truckload-photos-none"]').textContent, NO_PHOTOS);
+  assert.match(NOT_ON_THIS_DEVICE, /on this device/, 'what it says with no connection to ask the server');
+  assert.doesNotMatch(NO_PHOTOS, /tablet|phone/i);
   assert.doesNotMatch(NOT_ON_THIS_DEVICE, /tablet|phone/i);
   assert.ok(view.container.querySelector('[data-testid="truckload-add-photo"]'), 'add papers by photo, inside the truckload');
   view.unmount();

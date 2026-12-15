@@ -14,6 +14,10 @@
 // set and is offline still confirms what it holds; the server's own refusal of a second
 // live SIV with the same Delivery No is what stands behind that one case.
 //
+// A set is still arriving while fewer of its photos are on the server than the device
+// that takes them said it has (photo_count, migration 072): no other device opens it
+// until they are all in. A set with no count said (an older app) opens as before.
+//
 // The photos of a set are ordinary paper photos (paperPhotos.js): kind 'page' until the
 // device that reads them says which paper each one is. A photo linked to an SIV or a
 // truckload is never thrown away from here.
@@ -35,7 +39,7 @@ function takenAt(v, now = new Date()) {
 }
 
 const SET_COLUMNS = `s.id, s.client_key, s.taken_at, s.created_at, s.created_by, cu.full_name AS created_by_name,
-  s.holder_device, s.holder_by, hu.full_name AS holder_by_name, s.held_at, s.closed_at, s.closed_how`;
+  s.holder_device, s.holder_by, hu.full_name AS holder_by_name, s.held_at, s.closed_at, s.closed_how, s.photo_count`;
 const SET_FROM = `paper_photo_sets s
   LEFT JOIN users cu ON cu.id = s.created_by
   LEFT JOIN users hu ON hu.id = s.holder_by`;
@@ -53,6 +57,9 @@ function shape(row, photos = []) {
     } : null,
     closed_at: row.closed_at || null,
     closed_how: row.closed_how || null,
+    photo_count: row.photo_count ?? null,
+    // Every photo in it counts as arrived, one removed after its days included.
+    arriving: row.photo_count != null && photos.length < row.photo_count,
     photos,
   };
 }
@@ -86,21 +93,33 @@ async function openSets(q) {
   return rows.map((r) => shape(r, photos.get(r.id)));
 }
 
+/** A photo count as sent: a whole number 0–10000, null when not sent; undefined when not one. */
+function photoCount(v) {
+  if (v == null) return null;
+  return Number.isInteger(v) && v >= 0 && v <= 10000 ? v : undefined;
+}
+
 /**
  * Start a set, or answer the one already started under this device's key (a retry).
  * `holdDevice`: the device starts it held — a set it was already reading on itself.
+ * `count`: how many photos the set has (photo_count); sent again under the same key, it
+ * replaces the one said before, while the set is open.
  * @returns {Promise<{ set, created }>}
  */
-async function startSet(q, { clientKey, takenAt: at, userId, holdDevice = null, now = new Date() }) {
+async function startSet(q, { clientKey, takenAt: at, userId, holdDevice = null, count = null, now = new Date() }) {
   const { rows: [made] } = await q.query(
-    `INSERT INTO paper_photo_sets (client_key, taken_at, created_by, holder_device, holder_by, held_at)
+    `INSERT INTO paper_photo_sets (client_key, taken_at, created_by, holder_device, holder_by, held_at, photo_count)
      VALUES ($1, $2, $3, $4::text, CASE WHEN $4::text IS NULL THEN NULL ELSE $3::int END,
-             CASE WHEN $4::text IS NULL THEN NULL ELSE NOW() END)
+             CASE WHEN $4::text IS NULL THEN NULL ELSE NOW() END, $5::int)
      ON CONFLICT (client_key) DO NOTHING
      RETURNING id`,
-    [clientKey, takenAt(at, now), userId || null, holdDevice]);
+    [clientKey, takenAt(at, now), userId || null, holdDevice, count]);
   if (made) return { set: await getSet(q, made.id), created: true };
-  const { rows: [had] } = await q.query('SELECT id FROM paper_photo_sets WHERE client_key = $1', [clientKey]);
+  const { rows: [had] } = count == null
+    ? await q.query('SELECT id FROM paper_photo_sets WHERE client_key = $1', [clientKey])
+    : await q.query(
+      `UPDATE paper_photo_sets SET photo_count = CASE WHEN closed_at IS NULL THEN $2::int ELSE photo_count END
+        WHERE client_key = $1 RETURNING id`, [clientKey, count]);
   return { set: await getSet(q, had.id), created: false };
 }
 
@@ -192,5 +211,5 @@ async function closeSet(client, id, { device, userId, how, discard = null }) {
 }
 
 module.exports = {
-  setKey, deviceKey, takenAt, getSet, openSets, startSet, setForUpload, addPage, holdSet, closeSet, discardSetPhotos,
+  setKey, deviceKey, takenAt, photoCount, getSet, openSets, startSet, setForUpload, addPage, holdSet, closeSet, discardSetPhotos,
 };

@@ -17,6 +17,7 @@ import { fmtDay } from '../../../utils/priceHistory.js';
 
 export const NOT_ON_THIS_DEVICE = 'No photos of these papers on this device.';
 export const PHOTO_NEEDS_CONNECTION = 'The photo of this SIV needs a connection.';
+export const NO_PHOTOS = 'No photos of these papers.';
 
 /** "Photo removed 14 days after it was added (Dec 29, 2026)", or for several, "2 photos …". */
 export function removedPhotoText(n, day) {
@@ -70,7 +71,7 @@ export function fetchServerPhoto(photoId) {
  * the server kept none (or is an older one without photos), a plain line with no
  * connection. Each page is fetched only when shown.
  */
-export function ServerPaperPhoto({ deliveryId, name }) {
+export function ServerPaperPhoto({ deliveryId, name, onList }) {
   const [list, setList] = useState(null); // null loading · [] none · [{ id, page_n, page_of }]
   const [offline, setOffline] = useState(false);
   const [at, setAt] = useState(0);
@@ -81,8 +82,8 @@ export function ServerPaperPhoto({ deliveryId, name }) {
     let alive = true;
     if (!checkIsOnline()) { setOffline(true); return undefined; }
     listServerPhotos(deliveryId)
-      .then((rows) => { if (alive) setList(rows); })
-      .catch((err) => { if (alive) { if (err?.status) setList([]); else setOffline(true); } });
+      .then((rows) => { if (alive) { setList(rows); onList?.(rows); } })
+      .catch((err) => { if (alive) { if (err?.status) { setList([]); onList?.([]); } else setOffline(true); } });
     return () => { alive = false; };
   }, [deliveryId]);
 
@@ -131,6 +132,31 @@ export function ServerPaperPhoto({ deliveryId, name }) {
         </div>
       )}
       {viewing && src && <PhotoViewer items={[{ photo: { url: src }, label }]} start={0} onClose={() => setViewing(false)} />}
+    </div>
+  );
+}
+
+/**
+ * A truckload's photos the server kept, for a device holding none of its own: each SIV's,
+ * under its name, as an opened SIV shows them (ServerPaperPhoto). One plain line when the
+ * server kept none either.
+ * @param {object[]} sivs  the truckload's SIVs on the server ({ id, delivery_no })
+ */
+export function ServerTruckloadPhotos({ sivs }) {
+  const [counts, setCounts] = useState({}); // siv id → photos the server kept
+  const ids = sivs.map((d) => String(d.id)).join(',');
+  useEffect(() => { setCounts({}); }, [ids]);
+  const none = sivs.length === 0 || sivs.every((d) => counts[d.id] === 0);
+  return (
+    <div className="mt-2 space-y-3" data-testid="truckload-server-photos">
+      {none && <p className="text-base text-slate-700" data-testid="truckload-photos-none">{NO_PHOTOS}</p>}
+      {sivs.map((d) => (
+        <div key={d.id} hidden={!counts[d.id]} className="space-y-1" data-testid="truckload-server-siv-photos">
+          <p className="text-sm font-semibold text-slate-700">SIV {d.delivery_no}</p>
+          <ServerPaperPhoto deliveryId={d.id} name={`SIV ${d.delivery_no}`}
+                            onList={(rows) => setCounts((c) => ({ ...c, [d.id]: rows.length }))} />
+        </div>
+      ))}
     </div>
   );
 }

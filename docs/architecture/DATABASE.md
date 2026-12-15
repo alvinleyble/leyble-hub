@@ -270,11 +270,13 @@ A photo in the database is kept 14 days ([ADR 0023](../adr/0023-paper-photos-kep
 read the page, the reading; `photo_id` → `paper_photos` `ON DELETE SET NULL`, and a removed
 photo keeps its row, so its answers stay linked.
 
-### 20. `paper_photo_sets` + `paper_photo_set_pages` (071)
+### 20. `paper_photo_sets` + `paper_photo_set_pages` (071, 072)
 The sets of photos waiting in "To enter" ([ADR 0026](../adr/0026-paper-photos-in-r2-and-to-enter.md)).
 `paper_photo_sets`: `client_key` (unique, the device's own id for the set, so a resend is the same
 set), `taken_at`, `created_by`; `holder_device`/`holder_by`/`held_at` (the one device that opened
-it); `closed_at`/`closed_how` (`entered`/`thrown`)/`closed_by` — an open set has `closed_at NULL`.
+it); `closed_at`/`closed_how` (`entered`/`thrown`)/`closed_by` — an open set has `closed_at NULL`;
+`photo_count` (072, nullable, 0–10000) — how many photos its device said it has; while fewer are
+in it the set is still arriving and opens on no other device. `NULL` (an older app) opens as before.
 `paper_photo_set_pages (set_id, photo_id, page_order, added_at)`, primary key `(set_id, photo_id)`,
 both `ON DELETE CASCADE`. RLS on, no policies.
 

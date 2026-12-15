@@ -6,14 +6,16 @@ import Button from '../../components/ui/Button';
 import Spinner from '../../components/ui/Spinner';
 import OfflineBanner from '../../components/ui/OfflineBanner';
 import { TagBadge } from '../../components/ui/Badge';
-import { checkIsOnline } from '../../offline/status.js';
+import { useOfflineStatus } from '../../offline/status.js';
 import { patchQueuedPayload } from '../../offline/outbox.js';
 import { heldTruckloadDetail, papersFor, rememberTruckloadDetail } from '../../offline/truckloads.js';
 import { formatPeso } from '../../utils/money';
 import { paperNumberKey } from '../../utils/sivTotals.js';
 import { SivDetail, fmtWhen, savedAmount } from './SivDetail.jsx';
 import { PaymentPill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
-import { NOT_ON_THIS_DEVICE, PaperPhotoStrip, ServerPaperPhoto, usePaperPhotos } from './photo/PaperPhotos.jsx';
+import {
+  NOT_ON_THIS_DEVICE, PaperPhotoStrip, ServerPaperPhoto, ServerTruckloadPhotos, usePaperPhotos,
+} from './photo/PaperPhotos.jsx';
 import DeliveryFormModal from './DeliveryFormModal';
 import { DeleteForGoodDialog, TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
 import { manifestLine } from '../../utils/truckloadCheck.js';
@@ -135,10 +137,15 @@ export default function TruckloadPanel({
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (reloadKey) load({ quiet: true }); }, [reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The connection, followed live: what needs one turns on when it comes back (a copy
+  // held from offline is read again then) and off when it drops, with the panel open.
+  const { isOnline } = useOfflineStatus();
+  useEffect(() => { if (isOnline && fromCache) load({ quiet: true }); }, [isOnline]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const base = detail || localRow || {};
   const waiting = papersFor(serverRow ? { ...serverRow, client_keys: detail?.client_keys || serverRow.client_keys } : localRow, queued);
   const voided = base.status === 'voided';
-  const blocked = fromCache || !checkIsOnline();
+  const blocked = fromCache || !isOnline;
   const isLocal = !serverId;
 
   // What is on the truckload as far as this device knows: the server's papers and the
@@ -322,9 +329,12 @@ export default function TruckloadPanel({
                     </Button>
                   )}
                 </div>
-                {hasPapers && photos.count === 0 && !photos.removed && (
+                {/* None on this device: the ones the server kept, as an opened SIV shows them. */}
+                {hasPapers && photos.count === 0 && !photos.removed && (isOnline ? (
+                  <ServerTruckloadPhotos sivs={sivs.filter((d) => !d._unsynced && /^\d+$/.test(String(d.id || '')))} />
+                ) : (
                   <p className="mt-2 text-base text-slate-700" data-testid="truckload-photos-none">{NOT_ON_THIS_DEVICE}</p>
-                )}
+                ))}
                 {photos.count + photos.removed > 0 && (
                   <>
                     {photos.count > 0 ? (
