@@ -39,8 +39,9 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   match) and `LOGIN_PASSWORD` if the throwaway accounts do not use the default.
 - `tests/photofill.test.mjs` — Incoming papers by photo on one device (`DEVICE_UDID`,
   default `emulator-5558`) against a throwaway local backend (`TEST_API_URL`,
-  `TEST_OUTPUT_DIR`): one photo from the device camera (the emulator's made-up scene comes
-  back and is refused), then invented papers of one truck picked in the system photo
+  `TEST_OUTPUT_DIR`): "+ New SIV" takes each set of photos to "To enter", and the test opens
+  it from there on the same device (`helpers/toEnter.js`); one photo from the device camera
+  (the emulator's made-up scene comes back and is refused), then invented papers of one truck picked in the system photo
   picker — rendered by `fixtures/make-photofill-papers.mjs`, pushed to the device and
   removed again afterwards — read, reviewed (the load manifest set aside, the one day
   question answered), confirmed; checks both SIVs are on the truckload of their Load No,

@@ -1,5 +1,6 @@
-// Incoming papers by photo, on one device against one throwaway LOCAL backend: Add papers
-// by photo from the Incoming list, take one photo with the device camera (the emulator's
+// Incoming papers by photo, on one device against one throwaway LOCAL backend: "+ New SIV"
+// → Camera or Gallery takes photos to "To enter" (ADR 0026), and each set is opened from
+// there on this same device and read: take one photo with the device camera (the emulator's
 // made-up scene must come back as a photo and be refused), pick the synthetic papers of
 // one truck in the system photo picker in any order (one page sideways, one SIV
 // photographed twice, a page that is no paper, the load manifest — set aside, never
@@ -12,7 +13,7 @@
 // Add papers by photo must be what a tap reaches (on top of the truckload, not under it),
 // and Done must land back on the same truckload showing the paper just added. Last, a set
 // of photos with no paper read: "Throw these photos away" is offered and takes its card
-// off the Incoming list; removing its only photo does too; and a card the old screen left
+// off To enter; removing its only photo does too; and a card the old screen left
 // behind (its photo file already gone) opens and is thrown away.
 //
 // Then a dump: three trucks' SIVs at once. No day is asked; the truck nobody can date (its
@@ -33,6 +34,9 @@ import { fileURLToPath } from 'node:url';
 import { createDriver, switchToWebview, assert } from '../helpers/driver.js';
 import { loginAs, navigateTo, showEverything } from '../helpers/auth.js';
 import { clickTestId, waitForTestId } from '../helpers/ui.js';
+import {
+  backToIncoming, finishTaking, newSivFromGallery as takeAndOpen, openNewestSet, openToEnter, toEnterCount,
+} from '../helpers/toEnter.js';
 import { makeTruck } from '../../../client/test/fixtures/syntheticPapers.mjs';
 import { addStandInAnswers, sivAnswers } from '../fixtures/second-reader-answers.mjs';
 
@@ -123,10 +127,10 @@ async function waitSecondReadings(driver, label) {
 
 // Ticks every photo the picker shows, checking each tick took, then taps Done.
 // "+ New SIV" → Gallery: the photo screen opens straight into the chooser; tick these.
+// "+ New SIV" → Gallery takes the photos to To enter (ADR 0026); the set is then opened
+// from To enter on this same device, where it is read and reviewed.
 async function newSivFromGallery(driver, count) {
-  await clickTestId(driver, 'new-siv');
-  await clickTestId(driver, 'new-siv-gallery');
-  await pickAll(driver, count, { open: false });
+  await takeAndOpen(driver, count, pickAll);
 }
 
 // `open: false` when the chooser is already open: "+ New SIV" → Gallery opens it itself.
@@ -167,7 +171,8 @@ async function assertOnTop(driver, id, where) {
     `a tap on ${id} reaches it, on the photo screen, not the truckload underneath (${where}: ${JSON.stringify(hit)})`);
 }
 const panelText = (driver) => driver.execute(() => document.querySelector('[data-testid="truckload-panel"]')?.textContent || '');
-const cardCount = (driver) => driver.execute(() => document.querySelectorAll('[data-testid="photofill-continue"]').length);
+// The sets waiting in To enter (its screen must be open).
+const cardCount = toEnterCount;
 // The day the truck came is never asked of papers that carry their printed date.
 async function assertNoDayAsked(driver, where) {
   const marks = await driver.execute(() => document.querySelectorAll('[data-testid="photofill-day-mark"]').length);
@@ -217,6 +222,7 @@ async function confirmAndDone(driver) {
   await waitForTestId(driver, 'photofill-result', { timeout: 60000 });
   await clickTestId(driver, 'photofill-done');
   await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-screen"]')).isExisting()), { timeout: 10000 });
+  await backToIncoming(driver);
 }
 
 async function run() {
@@ -257,8 +263,9 @@ async function run() {
     await showEverything(driver);
     await navigateTo(driver, 'incoming');
     // "+ New SIV" → Camera: the photo screen opens straight into the camera. Whatever
-    // the device's camera app returns comes back as a photo. The emulator's made-up scene
-    // is read like any photo, whatever its size, and refused as no paper.
+    // the device's camera app returns comes back as a photo, and goes to To enter; opened
+    // from there, the emulator's made-up scene is read like any photo, whatever its size,
+    // and refused as no paper.
     await clickTestId(driver, 'new-siv');
     await driver.saveScreenshot(`${shots}/photofill-start.png`);
     await clickTestId(driver, 'new-siv-camera');
@@ -270,6 +277,9 @@ async function run() {
     await done.waitForDisplayed({ timeout: 30000 });
     await done.click();
     await switchToWebview(driver);
+    await finishTaking(driver, 1);
+    await openToEnter(driver);
+    await openNewestSet(driver);
     let pages = await waitReadingDone(driver, 1, 'camera');
     assert(pages[0].state === 'refused' && pages[0].refusal === 'not-paper',
       `the camera's photo came back and was refused with a request to take it again (${pages[0].refusal}: "${pages[0].caption}")`);
@@ -297,7 +307,7 @@ async function run() {
     assert(await driver.execute(() => document.querySelectorAll('[data-testid="review-siv"]').length) === 2,
       'SIV B photographed twice is counted once: still two SIVs to review');
     const repeats = await driver.$('[data-testid="photofill-repeats"]');
-    assert(await repeats.isDisplayed() && /was photographed twice\. It is counted once\./.test(await repeats.getText()),
+    assert(await repeats.isDisplayed() && /was chosen twice\. It is counted once\./.test(await repeats.getText()),
       `the person is told SIV B was photographed twice: "${(await repeats.getText()).trim()}"`);
     await driver.execute(() => document.querySelector('[data-testid="photofill-page"][data-state="refused"]')?.scrollIntoView({ block: 'center' }));
     await driver.saveScreenshot(`${shots}/photofill-refused.png`);
@@ -342,6 +352,7 @@ async function run() {
     // Reopen the truckload: its photos are on this device and open full screen.
     await clickTestId(driver, 'photofill-done');
     await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-screen"]')).isExisting()), { timeout: 10000 });
+    await backToIncoming(driver);
     // A line of the sheet opens its SIV's truckload.
     const opened = await driver.execute((nos) => {
       const row = [...document.querySelectorAll('[data-testid="siv-list-row"]')].find((r) => r.offsetParent && nos.includes(r.dataset.deliveryNo));
@@ -423,15 +434,21 @@ async function run() {
     await driver.waitUntil(async () => !(await (await driver.$('[data-testid="truckload-panel"]')).isExisting()), { timeout: 10000 });
 
     // ── A set with no paper read can always be removed ─────────────────────────
+    // Its card is on To enter, held here, until it is thrown away.
+    await openToEnter(driver);
     const before2 = await cardCount(driver);
+    await clickTestId(driver, 'nav-link-incoming');
+    await waitForTestId(driver, 'incoming-to-enter');
     const startNoPaper = async () => {
+      await backToIncoming(driver);
       onlyThesePhotos([file2('refuse/2-not-a-paper.jpg')]);
       await newSivFromGallery(driver, 1);
       pages = await waitReadingDone(driver, 1, 'a page that is no paper');
       assert(pages[0].state === 'refused', 'the page that is no paper was refused');
       await clickTestId(driver, 'photofill-close');
-      await driver.waitUntil(async () => (await cardCount(driver)) === before2 + 1, { timeout: 10000, timeoutMsg: 'the unfinished set is not on the Incoming list' });
-      await driver.execute(() => [...document.querySelectorAll('[data-testid="photofill-continue"]')][0].click());
+      await driver.waitUntil(async () => (await cardCount(driver)) === before2 + 1, { timeout: 10000, timeoutMsg: 'the unfinished set is not on To enter' });
+      await driver.execute(() => [...document.querySelectorAll('[data-testid="toenter-set-status"]')]
+        .find((x) => x.textContent === 'Open here').closest('[data-testid="toenter-set"]').querySelector('[data-testid="toenter-open"]').click());
       await waitForTestId(driver, 'photofill-screen');
       await driver.waitUntil(async () => (await pageStates(driver)).length === 1, { timeout: 10000 });
     };
@@ -446,8 +463,8 @@ async function run() {
     await driver.saveScreenshot(`${shots}/photofill-throw-away-confirm.png`);
     await clickTestId(driver, 'photofill-discard-yes');
     await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-screen"]')).isExisting()), { timeout: 10000 });
-    await driver.waitUntil(async () => (await cardCount(driver)) === before2, { timeout: 10000, timeoutMsg: 'the thrown-away set is still on the Incoming list' });
-    assert(true, 'thrown away: its card is gone from the Incoming list');
+    await driver.waitUntil(async () => (await cardCount(driver)) === before2, { timeout: 10000, timeoutMsg: 'the thrown-away set is still on To enter' });
+    assert(true, 'thrown away: its card is gone from To enter');
     await driver.saveScreenshot(`${shots}/photofill-thrown-away-list.png`);
 
     // Its only photo removed.
@@ -455,8 +472,8 @@ async function run() {
     await clickTestId(driver, 'photofill-page-remove');
     await driver.waitUntil(async () => (await pageStates(driver)).length === 0, { timeout: 10000 });
     await clickTestId(driver, 'photofill-close');
-    await driver.waitUntil(async () => (await cardCount(driver)) === before2, { timeout: 10000, timeoutMsg: 'the set whose only photo was removed is still on the Incoming list' });
-    assert(true, 'its only photo removed: its card is gone from the Incoming list');
+    await driver.waitUntil(async () => (await cardCount(driver)) === before2, { timeout: 10000, timeoutMsg: 'the set whose only photo was removed is still on To enter' });
+    assert(true, 'its only photo removed: its card is gone from To enter');
 
     // A card the old screen left behind: kept, its photo file already deleted.
     await driver.executeAsync((done) => {
@@ -469,14 +486,18 @@ async function run() {
       };
       window.Capacitor.Plugins.Preferences.set({ key: `v25.photofill.${id}`, value: JSON.stringify(session) }).then(() => done(true), () => done(false));
     });
+    // An older build's set: the new version puts it in To enter, held here.
     await navigateTo(driver, 'dashboard');
     await navigateTo(driver, 'incoming');
-    await driver.waitUntil(async () => (await cardCount(driver)) === before2 + 1, { timeout: 15000, timeoutMsg: 'the left-behind card is not on the Incoming list' });
-    await driver.execute(() => [...document.querySelectorAll('[data-testid="photofill-continue"]')][0].click());
+    await openToEnter(driver);
+    await driver.waitUntil(async () => (await cardCount(driver)) === before2 + 1, { timeout: 15000, timeoutMsg: 'the left-behind card is not on To enter' });
+    await driver.execute(() => [...document.querySelectorAll('[data-testid="toenter-set-status"]')]
+      .find((x) => x.textContent === 'Open here').closest('[data-testid="toenter-set"]').querySelector('[data-testid="toenter-open"]').click());
     await waitForTestId(driver, 'photofill-discard-open');
     await clickTestId(driver, 'photofill-discard-open');
     await clickTestId(driver, 'photofill-discard-yes');
-    await driver.waitUntil(async () => (await cardCount(driver)) === before2, { timeout: 10000, timeoutMsg: 'the left-behind card is still on the Incoming list' });
+    await driver.waitUntil(async () => (await cardCount(driver)) === before2, { timeout: 10000, timeoutMsg: 'the left-behind card is still on To enter' });
+    await backToIncoming(driver);
     assert(true, 'a card left behind with its photo file gone opens and is thrown away');
 
     await dumpOfTrucks(driver, made, target);
@@ -555,6 +576,7 @@ async function dumpOfTrucks(driver, made, target) {
   assert(Number((await truckOf(d1.load_no)).siv_count) === 2, 'nothing was entered twice');
   await clickTestId(driver, 'photofill-done');
   await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-screen"]')).isExisting()), { timeout: 10000 });
+  await backToIncoming(driver);
 
   // The truckload's page says where its day came from.
   await driver.waitUntil(async () => driver.execute((no) => {

@@ -113,6 +113,27 @@ Device registration and receipt identity allocation under [ADR 0017](../adr/0017
 
 ---
 
+## Paper photos — `paperPhotos.js`, `photoSets.js`
+
+Photos of the supplier's papers (migration 059), and the sets of photos waiting in "To enter"
+(migration 071, [ADR 0026](../adr/0026-paper-photos-in-r2-and-to-enter.md)). The bytes are read
+and written only through `server/src/lib/paperPhotoStore.js`: Cloudflare R2 when all four `R2_*`
+settings are present, the database when none is. Neither list nor offline download ever carries a photo's bytes.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/incoming/photos` | Keep one photo. Body: the photo itself (`Content-Type: image/*`, at most 10 MB, else `413 too_large`). Query: `kind` (`siv`, `manifest`, or `page` for a photo not read yet), optional `page_n`/`page_of`, optional `set_id` + `set_order` (adds it to an open set; `404` no such set, `409 set_closed`). The same photo twice is one row: `201 {id}` new, `200 {id}` already kept, `410 photo_removed` if it was kept and removed |
+| POST | `/incoming/photos/:id/reading` | Ask the second reader to read this photo. Body: optional `kind` + `page_n` + `page_of` (learnt by a `page` photo the first time it is read), `device_reading` for a manifest page |
+| GET | `/incoming/photos?delivery_id=` | The photos of one SIV (ids and pages, no bytes) |
+| GET | `/incoming/photos/:id` | The photo's bytes; `?size=thumb` a 320 px JPEG made on the spot. `410 photo_removed` once removed (ADR 0023, database store only) |
+| DELETE | `/incoming/photos/:id` | Throw away a photo no SIV or truckload holds: `{ discarded }` |
+| GET | `/incoming/photo-sets` | `{ sets, kept_for_years }`: every open set, newest `taken_at` first, each `{ id, client_key, taken_at, created_by_name, holder, photos[] }` (`holder` is `{ device, by, by_name, at }` or `null`; `photos` are `{ id, order, kind, added_at, removed_at }`). `kept_for_years` is `true` on a server keeping photos in R2 |
+| POST | `/incoming/photo-sets` | Start a set. Body: `client_key` (the device's own id for it; the same key again answers the same set), `taken_at` (never later than now), optional `hold_device` (held by that device at once). `201`/`200 { set }` |
+| POST | `/incoming/photo-sets/:id/hold` | This device opens the set. Body: `device_key`, optional `take_over`. `409 held` (with `holder`) when another device holds it and `take_over` is not set; `409 set_closed` |
+| POST | `/incoming/photo-sets/:id/close` | Entered or thrown away. Body: `device_key`, `how` (`entered`/`thrown`), optional `discard` (photo ids to throw away; absent with `thrown`, every photo of the set no SIV holds). `409 held` when another device holds it; a set already closed answers as it is |
+
+---
+
 ## PartnerKonnect — `partnerkonnect.js`
 
 What was read off Coca-Cola's PartnerKonnect portal (migration 056), by a phone or by the server's

@@ -55,6 +55,8 @@ import java.util.concurrent.Executors;
  *                        straight into this app's own storage
  *   pickPhotos()         photos already on the device, several at once; each is copied
  *                        byte for byte into this app's own storage
+ *   savePhoto({ data })  a photo downloaded from the Hub's server ("To enter"), as
+ *                        base64, written byte for byte into this app's own storage
  *   read({ path })       read one photo at the size it was taken (never shrunk); if the
  *                        lines lie sideways or upside-down, turn it and read again
  *   removePhoto({ path })
@@ -194,6 +196,34 @@ public class TextReaderPlugin extends Plugin {
             JSObject out = new JSObject();
             out.put("photos", photos);
             call.resolve(out);
+        });
+    }
+
+    // ── A photo from the server ──────────────────────────────────────────────
+
+    @PluginMethod
+    public void savePhoto(PluginCall call) {
+        final String data = call.getString("data");
+        if (data == null || data.isEmpty()) { call.reject("No photo was given.", "no-data"); return; }
+        worker.execute(() -> {
+            File file = new File(photosDir(), UUID.randomUUID().toString() + ".jpg");
+            try (OutputStream out = new FileOutputStream(file)) {
+                out.write(android.util.Base64.decode(data, android.util.Base64.DEFAULT));
+            } catch (Exception e) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+                call.reject("The photo could not be saved.", "save-failed", e);
+                return;
+            }
+            try {
+                JSObject out = new JSObject();
+                out.put("photo", describe(file));
+                call.resolve(out);
+            } catch (Exception e) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+                call.reject("This is not a photo.", "not-photo", e);
+            }
         });
     }
 

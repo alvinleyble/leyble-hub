@@ -1,0 +1,293 @@
+// "To enter" on the device (offline/photoSets.js, migration 071): photos taken by
+// "+ New SIV" → Camera or Gallery go up one by one as one set, wait here with no
+// connection, and leave the device once sent; a set opened on another device is held
+// there and downloaded into a read session; a session left by an older build becomes a
+// set held here; closing a set sends the photos to throw away and is kept until the
+// server has it; a set taken over elsewhere is never confirmed here.
+//
+// The server is a stand-in kept in this file: sets and photos in Maps. Every photo is a
+// few invented bytes.
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { __resetMemoryBackend } from '../src/offline/nativeStore.js';
+import { __clearBackOfficeCache } from '../src/offline/backOfficeCache.js';
+import { api } from '../src/api/client.js';
+import { listSessions, loadSession, saveSession } from '../src/offline/paperPhotos.js';
+import {
+  __setPhotoSetIo, addTakenPhotos, closeSessionSet, finishTaking, listRecords, loadToEnter, newTakenSet,
+  openSet, runPhotoSets, sessionOffScreen, sessionOnScreen, stillHeld, throwAwaySet,
+} from '../src/offline/photoSets.js';
+import { removeSession } from '../src/offline/paperPhotos.js';
+import { __setSecondReadingIo } from '../src/offline/secondReadings.js';
+import { newSession } from '../src/pages/incoming/photo/photoSession.js';
+import { render, React, act } from './render.mjs';
+import { ToastProvider } from '../src/components/ui/Toast.jsx';
+
+const ToEnterPage = (await import('../src/pages/incoming/ToEnterPage.jsx')).default;
+const settle = (ms = 60) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+
+let n = 0;
+const photo = () => { n += 1; return { id: `f${n}`, path: `/data/files/photos/f${n}.jpg`, url: `file:///f${n}.jpg`, w: 2000, h: 3000 }; };
+
+/** The stand-in server: { sets, photos, calls }, and whether the line is up. */
+function fakeServer() {
+  const sets = new Map();
+  const photos = new Map();
+  const calls = [];
+  let nextSet = 1;
+  let nextPhoto = 100;
+  const err = (status, data = {}) => Object.assign(new Error(data.error || `HTTP ${status}`), { status, data });
+  const shape = (s) => ({
+    id: s.id, client_key: s.client_key, taken_at: s.taken_at, created_by_name: 'Father',
+    holder: s.holder, closed_at: s.closed_at || null,
+    photos: s.pages.map((pid, i) => ({ id: pid, order: i + 1, kind: 'page', added_at: s.taken_at, removed_at: null })),
+  });
+  const server = {
+    sets, photos, calls, online: true,
+    async request(path, opts = {}) {
+      const method = opts.method || 'GET';
+      calls.push({ method, path, body: typeof opts.body === 'string' ? JSON.parse(opts.body) : undefined });
+      if (!server.online) throw new TypeError('Failed to fetch');
+      const url = new URL(path, 'http://x');
+      const body = typeof opts.body === 'string' ? JSON.parse(opts.body) : null;
+      if (method === 'POST' && url.pathname === '/incoming/photo-sets') {
+        let s = [...sets.values()].find((x) => x.client_key === body.client_key);
+        if (!s) {
+          s = { id: nextSet++, client_key: body.client_key, taken_at: body.taken_at, holder: body.hold_device ? { device: body.hold_device, by_name: 'Josie' } : null, pages: [] };
+          sets.set(s.id, s);
+        }
+        return { set: shape(s) };
+      }
+      if (method === 'POST' && url.pathname === '/incoming/photos') {
+        const s = sets.get(Number(url.searchParams.get('set_id')));
+        if (s?.closed_at) throw err(409, { code: 'set_closed' });
+        const id = nextPhoto++;
+        photos.set(id, { id, bytes: opts.body });
+        if (s) s.pages.push(id);
+        return { id };
+      }
+      let m = /^\/incoming\/photos\/(\d+)$/.exec(url.pathname);
+      if (m && method === 'GET') {
+        if (!photos.has(Number(m[1]))) throw err(404);
+        return new Blob([`bytes-${m[1]}`], { type: 'image/jpeg' });
+      }
+      if (m && method === 'DELETE') { photos.delete(Number(m[1])); return { discarded: true }; }
+      m = /^\/incoming\/photo-sets\/(\d+)\/(hold|close)$/.exec(url.pathname);
+      if (m) {
+        const s = sets.get(Number(m[1]));
+        if (!s) throw err(404);
+        if (s.closed_at && m[2] === 'hold') throw err(409, { code: 'set_closed' });
+        if (s.holder && s.holder.device !== body.device_key && !body.take_over) throw err(409, { code: 'held', holder: s.holder });
+        if (m[2] === 'hold') { s.holder = { device: body.device_key, by_name: 'Luis' }; return { set: shape(s) }; }
+        s.closed_at = new Date().toISOString();
+        s.closed_how = body.how;
+        s.discard = body.discard;
+        return { set: shape(s), discarded: (body.discard || []).length };
+      }
+      throw err(404);
+    },
+    list() { return { sets: [...sets.values()].filter((s) => !s.closed_at).map(shape), kept_for_years: true }; },
+  };
+  return server;
+}
+
+let server;
+let removed;
+let savedGet;
+beforeEach(async () => {
+  await __resetMemoryBackend();
+  await __clearBackOfficeCache();
+  server = fakeServer();
+  removed = [];
+  savedGet = api.get;
+  api.get = async (path) => {
+    if (!server.online) throw new TypeError('Failed to fetch');
+    if (path === '/incoming/photo-sets') return server.list();
+    return [];
+  };
+  __setPhotoSetIo({
+    request: (...a) => server.request(...a),
+    online: () => server.online,
+    readBytes: async (p) => new Blob([`file:${p.path}`], { type: 'image/jpeg' }),
+    savePhoto: async (b64) => ({ ...photo(), from: atob(b64) }),
+    removeFile: async (path) => { removed.push(path); },
+  });
+  __setSecondReadingIo({ online: () => false });
+});
+afterEach(() => {
+  __setPhotoSetIo(null);
+  __setSecondReadingIo(null);
+  api.get = savedGet;
+});
+
+test('photos taken go up one by one as one set, and leave this device once the server has them', async () => {
+  const set = newTakenSet({ byName: 'Father' });
+  const [a, b] = [photo(), photo()];
+  await addTakenPhotos(set, [a]);
+  await addTakenPhotos(set, [b]);
+  await runPhotoSets();
+  assert.equal(server.sets.size, 1, 'one set');
+  const s = [...server.sets.values()][0];
+  assert.equal(s.client_key, set.key);
+  assert.equal(s.holder, null, 'taken here, held by nobody: whoever enters opens it');
+  assert.equal(s.pages.length, 2);
+  const ups = server.calls.filter((c) => c.path.startsWith('/incoming/photos?'));
+  assert.deepEqual(ups.map((c) => new URL(c.path, 'http://x').searchParams.get('set_order')), ['1', '2'], 'in the order taken');
+  assert.ok(ups.every((c) => new URL(c.path, 'http://x').searchParams.get('kind') === 'page'), 'unread');
+  assert.deepEqual(removed.sort(), [a.path, b.path].sort(), 'the files go once sent');
+  await finishTaking(set);
+  await runPhotoSets();
+  assert.deepEqual(await listRecords(), [], 'nothing left to do here');
+  const list = await loadToEnter();
+  assert.equal(list.sets.length, 1);
+  assert.equal(list.sets[0].photos.length, 2);
+  assert.equal(list.sets[0].by, 'Father');
+  assert.equal(list.keptForYears, true);
+});
+
+test('with no connection the photos wait here, are listed as not sent, and go when the line is back', async () => {
+  server.online = false;
+  const set = newTakenSet();
+  await addTakenPhotos(set, [photo(), photo(), photo()]);
+  await finishTaking(set);
+  await runPhotoSets();
+  assert.equal(server.sets.size, 0);
+  assert.deepEqual(removed, [], 'kept on the device');
+  const offline = await loadToEnter();
+  assert.equal(offline.sets.length, 1, 'listed in To enter on this device');
+  assert.deepEqual(offline.sets[0].uploading, { sent: 0, total: 3 });
+  server.online = true;
+  await runPhotoSets();
+  assert.equal([...server.sets.values()][0].pages.length, 3);
+  assert.equal(removed.length, 3);
+  assert.deepEqual(await listRecords(), []);
+});
+
+test('a set opened on another device is held there, downloaded into a read session, and refused to a third', async () => {
+  const set = newTakenSet();
+  await addTakenPhotos(set, [photo(), photo()]);
+  await finishTaking(set);
+  await runPhotoSets();
+  const listed = (await loadToEnter()).sets[0];
+  const out = await openSet(listed);
+  assert.ok(out.sessionId);
+  const session = await loadSession(out.sessionId);
+  assert.equal(session.pages.length, 2);
+  assert.deepEqual(session.pages.map((p) => p.photo_id), [...server.sets.values()][0].pages, 'each page knows its photo on the server');
+  assert.ok(session.pages.every((p) => p.state === 'waiting'), 'read here, from now');
+  assert.equal(session.set.key, set.key);
+  const held = [...server.sets.values()][0].holder;
+  assert.ok(held.device.startsWith('dev-'));
+  // Opening again here: the same session, nothing downloaded twice.
+  const gets = server.calls.filter((c) => c.method === 'GET').length;
+  assert.equal((await openSet(listed)).sessionId, out.sessionId);
+  assert.equal(server.calls.filter((c) => c.method === 'GET').length, gets);
+  // Another device holds it now: this one is refused, until it takes it over.
+  [...server.sets.values()][0].holder = { device: 'dev-other', by_name: 'Luis' };
+  assert.deepEqual(await stillHeld(session), { lost: { device: 'dev-other', by_name: 'Luis' } }, 'Confirm here is stopped');
+});
+
+test('closing after Confirm sends the photos not kept with an SIV, and waits for the line to send it', async () => {
+  const set = newTakenSet();
+  await addTakenPhotos(set, [photo(), photo()]);
+  await finishTaking(set);
+  await runPhotoSets();
+  const { sessionId } = await openSet((await loadToEnter()).sets[0]);
+  const s = await loadSession(sessionId);
+  // The first page was entered as an SIV; the second was not a paper.
+  const entered = { ...s, papers: [{ id: 'p1', kind: 'siv', pageIds: [s.pages[0].id], entered: { at: 'x' }, form: { delivery_no: '800000101' } }] };
+  server.online = false;
+  removed = []; // the taken files went when they were sent; only the close counts now
+  await closeSessionSet(entered, 'entered');
+  assert.equal(await loadSession(sessionId), null, 'the session goes here at once');
+  assert.deepEqual(removed, [s.pages[1].photo.path], 'only the file of the page not kept');
+  assert.equal([...server.sets.values()][0].closed_at, undefined, 'not closed yet: no line');
+  assert.equal((await loadToEnter()).sets.length, 0, 'but it has left To enter here');
+  server.online = true;
+  await runPhotoSets();
+  const closed = [...server.sets.values()][0];
+  assert.equal(closed.closed_how, 'entered');
+  assert.deepEqual(closed.discard, [s.pages[1].photo_id], 'the photo to throw away, never the SIV\'s');
+  assert.deepEqual(await listRecords(), []);
+});
+
+test('a session an older build left unfinished becomes a set held here, its photos sent', async () => {
+  const s = await saveSession({ ...newSession(), pages: [{ id: 'pg-a', photo: photo(), state: 'read', kind: 'siv', added_at: new Date().toISOString() }] });
+  await runPhotoSets();
+  const set = [...server.sets.values()][0];
+  assert.equal(set.client_key, s.id, 'the session\'s own id is its key');
+  assert.ok(set.holder?.device, 'held by this device: its reading and review are here');
+  assert.equal(set.pages.length, 1);
+  assert.deepEqual(removed, [], 'the file stays: the session uses it');
+  const list = await loadToEnter();
+  assert.equal(list.sets.length, 1);
+  assert.equal(list.sets[0].here, true);
+  assert.equal((await openSet(list.sets[0])).sessionId, s.id, 'opens the same session, as it was');
+});
+
+test('throwing a set away: one only here goes with its files; one on the server is closed as thrown', async () => {
+  server.online = false;
+  const local = newTakenSet();
+  const f = photo();
+  await addTakenPhotos(local, [f]);
+  await finishTaking(local);
+  await throwAwaySet((await loadToEnter()).sets[0]);
+  assert.deepEqual(removed, [f.path]);
+  assert.deepEqual(await listRecords(), []);
+
+  server.online = true;
+  const up = newTakenSet();
+  await addTakenPhotos(up, [photo()]);
+  await finishTaking(up);
+  await runPhotoSets();
+  await throwAwaySet((await loadToEnter()).sets[0]);
+  await runPhotoSets();
+  const s = [...server.sets.values()][0];
+  assert.equal(s.closed_how, 'thrown');
+  assert.equal(s.discard, undefined, 'no list: the server throws away every photo of it no SIV holds');
+  assert.equal((await listSessions()).length, 0);
+});
+
+test('the To enter screen: sets by the day their photos were taken, the newest day on top, one card each', async () => {
+  const at = (iso) => { const set = newTakenSet({ byName: 'Father' }); set.taken_at = iso; return set; };
+  for (const [iso, pages] of [['2026-12-14T09:00:00+08:00', 2], ['2026-12-15T08:30:00+08:00', 1], ['2026-12-15T16:10:00+08:00', 3]]) {
+    const set = at(iso);
+    await addTakenPhotos(set, Array.from({ length: pages }, photo));
+    await finishTaking(set);
+  }
+  await runPhotoSets();
+  // Held on another device: it says so, and offers Take over instead of Open.
+  [...server.sets.values()][0].holder = { device: 'dev-other', by_name: 'Luis' };
+  const r = render(React.createElement(ToastProvider, null, React.createElement(ToEnterPage, { now: new Date('2026-12-15T18:00:00+08:00') })));
+  await settle();
+  const days = [...r.container.querySelectorAll('[data-testid="toenter-day"]')];
+  assert.deepEqual(days.map((d) => d.dataset.day), ['2026-12-15', '2026-12-14']);
+  assert.deepEqual(days.map((d) => d.querySelector('h2').textContent), ['Today', 'Yesterday']);
+  const counts = days.map((d) => [...d.querySelectorAll('[data-testid="toenter-set-count"]')].map((c) => c.textContent));
+  assert.deepEqual(counts, [['3 photos', '1 photo'], ['2 photos']], 'the newest set first within a day');
+  assert.match(r.container.querySelector('h1').textContent, /To enter \(3\)/);
+  const held = days[1].querySelector('[data-testid="toenter-set"]');
+  assert.equal(held.querySelector('[data-testid="toenter-set-status"]').textContent, "Open on Luis's device");
+  assert.ok(held.querySelector('[data-testid="toenter-takeover"]'));
+  assert.equal(held.querySelector('[data-testid="toenter-open"]'), null);
+  assert.equal(held.querySelector('[data-testid="toenter-throw"]'), null, 'not thrown away from here while another device has it');
+  assert.equal(days[0].querySelectorAll('[data-testid="toenter-thumb"]').length, 4);
+  r.unmount();
+});
+
+test('the last photo removed while the set is open on screen never closes it; leaving the screen then does', async () => {
+  const set = newTakenSet();
+  await addTakenPhotos(set, [photo()]);
+  await finishTaking(set);
+  await runPhotoSets();
+  const { sessionId } = await openSet((await loadToEnter()).sets[0]);
+  sessionOnScreen(sessionId);
+  // The screen keeps nothing for a session with no photo: it is removed from storage.
+  await removeSession(sessionId);
+  await runPhotoSets();
+  assert.equal([...server.sets.values()][0].closed_at, undefined, 'still open: more photos may be chosen on the same screen');
+  sessionOffScreen([sessionId]);
+  await new Promise((r) => setTimeout(r, 20));
+  await runPhotoSets();
+  assert.equal([...server.sets.values()][0].closed_how, 'thrown', 'the screen closed with nothing in it: thrown away');
+});

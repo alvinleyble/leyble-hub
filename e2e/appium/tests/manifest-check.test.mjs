@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { createDriver, switchToWebview, assert } from '../helpers/driver.js';
 import { loginAs, navigateTo, showEverything } from '../helpers/auth.js';
 import { clickTestId, waitForTestId } from '../helpers/ui.js';
+import { backToIncoming, newSivFromGallery } from '../helpers/toEnter.js';
 import { makeTruck } from '../../../client/test/fixtures/syntheticPapers.mjs';
 import { addStandInAnswers, manifestAnswer, sivAnswers } from '../fixtures/second-reader-answers.mjs';
 
@@ -131,9 +132,8 @@ async function answerMatchQuestion(driver, target) {
  */
 async function dumpAndConfirm(driver, files, { label, sivCount, target, screenshot, shipmentNo }) {
   onlyThesePhotos(files);
-  await clickTestId(driver, 'new-siv');
-  await clickTestId(driver, 'new-siv-gallery');
-  await pickAll(driver, files.length, { open: false });
+  // "+ New SIV" → Gallery takes them to To enter; the set is opened there (ADR 0026).
+  await newSivFromGallery(driver, files.length, pickAll);
   const pages = await waitReadingDone(driver, files.length, label);
   assert(pages.every((p) => p.state === 'read'), `${label}: every photo was read (${pages.map((p) => p.caption).join(' | ')})`);
   assert(pages.some((p) => /Load manifest/.test(p.caption)), `${label}: the load manifest page is recognised`);
@@ -158,6 +158,7 @@ async function dumpAndConfirm(driver, files, { label, sivCount, target, screensh
   await waitForTestId(driver, 'photofill-result', { timeout: 60000 });
   await clickTestId(driver, 'photofill-done');
   await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-screen"]')).isExisting()), { timeout: 10000 });
+  await backToIncoming(driver);
 }
 
 /** The truckload of a Load No, once its manifest's reading has reached the server. */

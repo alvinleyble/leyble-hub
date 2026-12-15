@@ -30,6 +30,11 @@
 // Runs by itself on the server: a minute after it starts, then once a day
 // (startPhotoShrink, from src/index.js). PAPER_PHOTO_SHRINK=off turns the whole daily
 // photo job off — shrinking and removing both.
+//
+// Photos kept in R2 (ADR 0026, paperPhotoStore.js) are kept at full size for years: a
+// server with the R2 settings does not run this job at all — not even for the photos
+// still waiting to be moved there (paperPhotoMove.js) — and the job never looks at a
+// photo whose row says it is in R2 (store_key), whichever server runs it.
 
 const sharp = require('sharp');
 const store = require('./paperPhotoStore');
@@ -72,7 +77,7 @@ async function shrinkImage(buffer) {
 async function photosToShrink(runner, { now = new Date() } = {}) {
   const { rows } = await runner.query(
     `SELECT id, created_at FROM paper_photos
-      WHERE shrink_state IS NULL AND removed_at IS NULL
+      WHERE shrink_state IS NULL AND removed_at IS NULL AND store_key IS NULL
       ORDER BY id`
   );
   return rows.filter((r) => isShrinkDue(r.created_at, now) && !isRemoveDue(r.created_at, now)).map((r) => r.id);
@@ -81,7 +86,7 @@ async function photosToShrink(runner, { now = new Date() } = {}) {
 /** The photos still kept that are 14 days past the day they were added, oldest first: ids only. */
 async function photosToRemove(runner, { now = new Date() } = {}) {
   const { rows } = await runner.query(
-    'SELECT id, created_at FROM paper_photos WHERE removed_at IS NULL ORDER BY id'
+    'SELECT id, created_at FROM paper_photos WHERE removed_at IS NULL AND store_key IS NULL ORDER BY id'
   );
   return rows.filter((r) => isRemoveDue(r.created_at, now)).map((r) => r.id);
 }
@@ -100,7 +105,7 @@ async function shrinkPhoto(pool, photoId, { now = new Date(), image = shrinkImag
     await client.query('BEGIN');
     const { rows: [p] } = await client.query(
       `SELECT id, size_bytes, created_at FROM paper_photos
-        WHERE id = $1 AND shrink_state IS NULL AND removed_at IS NULL
+        WHERE id = $1 AND shrink_state IS NULL AND removed_at IS NULL AND store_key IS NULL
           FOR UPDATE SKIP LOCKED`,
       [photoId]
     );
@@ -156,7 +161,7 @@ async function removePhoto(pool, photoId, { now = new Date(), hooks = {} } = {})
     await client.query('BEGIN');
     const { rows: [p] } = await client.query(
       `SELECT id, created_at FROM paper_photos
-        WHERE id = $1 AND removed_at IS NULL
+        WHERE id = $1 AND removed_at IS NULL AND store_key IS NULL
           FOR UPDATE SKIP LOCKED`,
       [photoId]
     );
@@ -251,10 +256,14 @@ async function runPhotoDays(pool, opts = {}) {
 
 /**
  * Run the daily job on start (after `firstDelayMs`) and then once a day. Returns a stop
- * function. PAPER_PHOTO_SHRINK=off turns it off whole: nothing is shrunk or removed.
+ * function. PAPER_PHOTO_SHRINK=off turns it off whole: nothing is shrunk or removed. So
+ * does keeping photos in R2 (`storeMode` 'r2'): they are kept at full size for years.
  */
-function startPhotoShrink(pool, { everyMs = DAY_MS, firstDelayMs = 60_000, env = process.env, job = runPhotoDays } = {}) {
+function startPhotoShrink(pool, {
+  everyMs = DAY_MS, firstDelayMs = 60_000, env = process.env, job = runPhotoDays, storeMode = store.mode(),
+} = {}) {
   if (String(env.PAPER_PHOTO_SHRINK || '').toLowerCase() === 'off') return () => {};
+  if (storeMode === 'r2') return () => {};
   let busy = false;
   const run = async () => {
     if (busy) return;
