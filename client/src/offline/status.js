@@ -235,6 +235,7 @@ export function useOfflineStatus() {
     });
 
     const interval = setInterval(refresh, 5000);
+    interval?.unref?.(); // never keeps a test run alive (a browser's interval has no unref)
 
     return () => {
       if (typeof window !== 'undefined') {

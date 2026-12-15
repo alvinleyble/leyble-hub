@@ -289,6 +289,37 @@ describe('photos in R2, through the routes, and the photo sets', () => {
     assert.ok(new Date(future.body.set.taken_at) <= new Date(), 'a device clock ahead is clamped to now');
   });
 
+  it('a set is still arriving until as many photos as its device said are in it; the count is said again when it changes', async () => {
+    const key = `set-${crypto.randomUUID()}`;
+    const made = await newSet({ client_key: key, photo_count: 2 });
+    const id = made.body.set.id;
+    assert.equal(made.body.set.photo_count, 2);
+    assert.equal(made.body.set.arriving, true, 'none of the 2 in yet');
+    await upload(fakeBytes(), `kind=page&set_id=${id}&set_order=1`);
+    const listed = async () => (await call('/incoming/photo-sets')).body.sets.find((s) => s.id === id);
+    assert.equal((await listed()).arriving, true, '1 of 2: still arriving');
+    // One more taken: the device says 3, then sends it.
+    assert.equal((await newSet({ client_key: key, photo_count: 3 })).body.set.photo_count, 3);
+    await upload(fakeBytes(), `kind=page&set_id=${id}&set_order=2`);
+    assert.equal((await listed()).arriving, true, '2 of 3');
+    // The screen closed with 2: the set has them all.
+    const done = await newSet({ client_key: key, photo_count: 2 });
+    assert.equal(done.status, 200);
+    assert.equal(done.body.set.id, id);
+    const ready = await listed();
+    assert.equal(ready.photo_count, 2);
+    assert.equal(ready.arriving, false);
+    // A retry with no count leaves the one said.
+    assert.equal((await newSet({ client_key: key })).body.set.photo_count, 2);
+    // An older app says none: the set opens as before.
+    const old = await newSet();
+    assert.equal(old.body.set.photo_count, null);
+    assert.equal(old.body.set.arriving, false);
+    for (const bad of [-1, 1.5, '2', 10001]) {
+      assert.equal((await newSet({ photo_count: bad })).status, 400, `photo_count ${JSON.stringify(bad)} is refused`);
+    }
+  });
+
   it('one device holds a set; another is refused until it takes it over, and the first one then cannot close it', async () => {
     const { body: { set } } = await newSet();
     const a = await call(`/incoming/photo-sets/${set.id}/hold`, { method: 'POST', body: { device_key: 'device-aaaaaaaa' } });

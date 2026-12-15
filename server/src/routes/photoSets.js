@@ -6,8 +6,11 @@
 //                        [{ id, order, kind, added_at, removed_at }] }. kept_for_years: the
 //                        photos are kept in R2 at full size (ADR 0026), so a device does not
 //                        remove a waiting paper's photos after 14 days
-//   POST   /             { client_key, taken_at, hold_device? } → { set } (201 new, 200 a
-//                        retry under the same client_key)
+//   POST   /             { client_key, taken_at, hold_device?, photo_count? } → { set }
+//                        (201 new, 200 a retry under the same client_key). photo_count:
+//                        how many photos the set has; sent again under the same key when
+//                        it changes. Each set listed carries it, and `arriving` while
+//                        fewer photos than that are in it (migration 072)
 //   POST   /:id/hold     { device_key, take_over? } → { set }; 409 code held (holder) while
 //                        another device holds it, 409 set_closed once it is closed
 //   POST   /:id/close    { device_key, how: entered|thrown, discard?: [photo ids] }
@@ -66,8 +69,10 @@ router.post('/', async (req, res) => {
   if (!clientKey) return res.status(400).json({ error: 'client_key is required' });
   const hold = req.body?.hold_device == null ? null : sets.deviceKey(req.body.hold_device);
   if (req.body?.hold_device != null && !hold) return res.status(400).json({ error: 'hold_device is not a device key' });
+  const count = sets.photoCount(req.body?.photo_count);
+  if (count === undefined) return res.status(400).json({ error: 'photo_count must be a whole number from 0 to 10000' });
   try {
-    const out = await sets.startSet(db, { clientKey, takenAt: req.body?.taken_at, userId: req.user.id, holdDevice: hold });
+    const out = await sets.startSet(db, { clientKey, takenAt: req.body?.taken_at, userId: req.user.id, holdDevice: hold, count });
     return res.status(out.created ? 201 : 200).json({ set: out.set });
   } catch {
     return fail(res);

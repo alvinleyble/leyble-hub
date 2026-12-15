@@ -15,7 +15,7 @@ import { api } from '../src/api/client.js';
 import { listSessions, loadSession, saveSession } from '../src/offline/paperPhotos.js';
 import {
   __setPhotoSetIo, addTakenPhotos, closeSessionSet, finishTaking, listRecords, loadToEnter, newTakenSet,
-  openSet, runPhotoSets, sessionOffScreen, sessionOnScreen, stillHeld, throwAwaySet,
+  openSet, removeTakenPhoto, runPhotoSets, sessionOffScreen, sessionOnScreen, stillHeld, throwAwaySet,
 } from '../src/offline/photoSets.js';
 import { removeSession } from '../src/offline/paperPhotos.js';
 import { __setSecondReadingIo } from '../src/offline/secondReadings.js';
@@ -40,6 +40,8 @@ function fakeServer() {
   const shape = (s) => ({
     id: s.id, client_key: s.client_key, taken_at: s.taken_at, created_by_name: 'Father',
     holder: s.holder, closed_at: s.closed_at || null,
+    photo_count: s.photo_count ?? null,
+    arriving: s.photo_count != null && s.pages.length < s.photo_count,
     photos: s.pages.map((pid, i) => ({ id: pid, order: i + 1, kind: 'page', added_at: s.taken_at, removed_at: null })),
   });
   const server = {
@@ -56,6 +58,7 @@ function fakeServer() {
           s = { id: nextSet++, client_key: body.client_key, taken_at: body.taken_at, holder: body.hold_device ? { device: body.hold_device, by_name: 'Josie' } : null, pages: [] };
           sets.set(s.id, s);
         }
+        if (body.photo_count != null && !s.closed_at) s.photo_count = body.photo_count;
         return { set: shape(s) };
       }
       if (method === 'POST' && url.pathname === '/incoming/photos') {
@@ -290,4 +293,151 @@ test('the last photo removed while the set is open on screen never closes it; le
   await new Promise((r) => setTimeout(r, 20));
   await runPhotoSets();
   assert.equal([...server.sets.values()][0].closed_how, 'thrown', 'the screen closed with nothing in it: thrown away');
+});
+
+// ── A set still arriving (migration 072) ────────────────────────────────────
+
+/** Forget everything this device holds, so what follows is another device reading the same server. */
+const becomeAnotherDevice = () => __resetMemoryBackend();
+const renderToEnter = async () => {
+  const r = render(React.createElement(ToastProvider, null, React.createElement(ToEnterPage, { now: new Date() })));
+  await settle();
+  return r;
+};
+
+test('a set sent after being offline is still arriving on another device until all its photos are in: it does not open there', async () => {
+  server.online = false;
+  const set = newTakenSet({ byName: 'Josie' });
+  await addTakenPhotos(set, [photo(), photo()]);
+  await finishTaking(set);
+  // The line comes back and the first photo goes up; the second has not yet.
+  server.online = true;
+  const request = server.request;
+  let ups = 0;
+  __setPhotoSetIo({
+    request: async (path, opts) => {
+      if (String(path).startsWith('/incoming/photos?') && ++ups >= 2) throw new TypeError('Failed to fetch');
+      return request(path, opts);
+    },
+  });
+  await runPhotoSets();
+  const s = [...server.sets.values()][0];
+  assert.equal(s.pages.length, 1, 'one photo in so far');
+  assert.equal(s.photo_count, 2, 'the server was told the set has 2, before any photo went up');
+  // This device took them: it opens the set as before.
+  assert.equal((await loadToEnter()).sets[0].arriving, false);
+
+  await becomeAnotherDevice();
+  const listed = (await loadToEnter()).sets[0];
+  assert.equal(listed.arriving, true);
+  const holds = server.calls.filter((c) => c.path.endsWith('/hold')).length;
+  assert.deepEqual(await openSet(listed), { arriving: true });
+  assert.equal(server.calls.filter((c) => c.path.endsWith('/hold')).length, holds, 'not held: nothing was downloaded');
+  assert.equal(s.holder, null);
+  const r = await renderToEnter();
+  const card = r.container.querySelector('[data-testid="toenter-set"]');
+  assert.equal(card.querySelector('[data-testid="toenter-set-status"]').textContent, 'Still arriving');
+  assert.equal(card.querySelector('[data-testid="toenter-open"]').disabled, true);
+  r.unmount();
+
+  // The second photo arrives: the set opens with both.
+  s.pages.push(999);
+  server.photos.set(999, { id: 999 });
+  const ready = (await loadToEnter()).sets[0];
+  assert.equal(ready.arriving, false);
+  const { sessionId } = await openSet(ready);
+  assert.equal((await loadSession(sessionId)).pages.length, 2);
+});
+
+test('a set still being taken is never complete on another device between two photos; done, it is', async () => {
+  const set = newTakenSet();
+  await addTakenPhotos(set, [photo()]);
+  await runPhotoSets();
+  const s = [...server.sets.values()][0];
+  assert.equal(s.pages.length, 1);
+  assert.equal(s.photo_count, 2, 'one more than it has, while still taking');
+  await addTakenPhotos(set, [photo()]);
+  await runPhotoSets();
+  assert.equal(s.pages.length, 2);
+  assert.equal(s.photo_count, 3);
+  await finishTaking(set);
+  await runPhotoSets();
+  assert.equal(s.photo_count, 2, 'the screen closed: the set has 2');
+  await becomeAnotherDevice();
+  assert.equal((await loadToEnter()).sets[0].arriving, false);
+});
+
+test('a photo removed while taking lowers the count', async () => {
+  const set = newTakenSet();
+  await addTakenPhotos(set, [photo(), photo(), photo()]);
+  await runPhotoSets();
+  const s = [...server.sets.values()][0];
+  const rec = (await listRecords())[0];
+  await removeTakenPhoto(set, rec.photos[0].id);
+  await finishTaking(set);
+  await runPhotoSets();
+  assert.equal(s.photo_count, 2);
+  await becomeAnotherDevice();
+  assert.equal((await loadToEnter()).sets[0].arriving, false, 'the 2 left are in');
+});
+
+test('a set an app left mid-photo (closed while taking) is done being taken on the next start', async () => {
+  const set = newTakenSet();
+  await addTakenPhotos(set, [photo()]);
+  await runPhotoSets();
+  assert.equal([...server.sets.values()][0].photo_count, 2);
+  // The app is closed and started again: the record is still marked as being taken, by
+  // a screen this app never opened.
+  const { nativeStore } = await import('../src/offline/nativeStore.js');
+  const { PHOTO_SET_PREFIX } = await import('../src/offline/keys.js');
+  const other = { ...(await listRecords())[0], key: 'set-left-by-a-closed-app', server_id: null, told_count: undefined };
+  await nativeStore.remove(`${PHOTO_SET_PREFIX}${set.key}`);
+  await nativeStore.setJson(`${PHOTO_SET_PREFIX}${other.key}`, other);
+  await runPhotoSets();
+  const left = [...server.sets.values()].find((x) => x.client_key === other.key);
+  assert.equal(left.photo_count, 1, 'its photos are all it will have');
+});
+
+test('the photos added while one is going up all reach the server', async () => {
+  const set = newTakenSet();
+  await addTakenPhotos(set, [photo()]);
+  // A second photo is taken while the first is still on its way.
+  const request = server.request;
+  let added = null;
+  __setPhotoSetIo({
+    request: async (path, opts) => {
+      if (!added && String(path).startsWith('/incoming/photos?')) added = addTakenPhotos(set, [photo()]).then(() => {});
+      if (added && String(path).startsWith('/incoming/photos?')) await added;
+      return request(path, opts);
+    },
+  });
+  await runPhotoSets();
+  await added;
+  await runPhotoSets();
+  await finishTaking(set);
+  await runPhotoSets();
+  const s = [...server.sets.values()][0];
+  assert.equal(s.pages.length, 2, 'the second photo was not lost');
+  assert.equal(s.photo_count, 2);
+  assert.deepEqual(await listRecords(), []);
+});
+
+// ── Throwing away: the question and its buttons agree ───────────────────────
+
+test('throwing away one photo asks about this photo and keeps it; several, these photos and keeps them', async () => {
+  for (const [pages, ask, keep] of [[1, 'Throw away this photo?', 'Keep it'], [3, 'Throw away these 3 photos?', 'Keep them']]) {
+    await __resetMemoryBackend();
+    server.sets.clear();
+    const set = newTakenSet();
+    await addTakenPhotos(set, Array.from({ length: pages }, photo));
+    await finishTaking(set);
+    await runPhotoSets();
+    const r = await renderToEnter();
+    await act(async () => { r.container.querySelector('[data-testid="toenter-throw"]').click(); });
+    const box = r.container.querySelector('[data-testid="toenter-throw-yes"]').parentElement.parentElement;
+    assert.match(box.querySelector('p').textContent, new RegExp(`^${ask.replace('?', '\\?')}`));
+    const buttons = [...box.querySelectorAll('button')].map((b) => b.textContent);
+    assert.deepEqual(buttons, [keep, 'Yes, throw away']);
+    r.unmount();
+  }
 });
