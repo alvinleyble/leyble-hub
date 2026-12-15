@@ -1121,7 +1121,8 @@ returns a 404 JSON. The Android APK is the only way in.
   solely so login works during local dev — production serves no web client.
 - `requireAuth` accepts both cookie and Bearer, and **Bearer wins** (ADR 0017 #7).
 - `server/.env` must never be committed or exposed — contains `JWT_SECRET` and `SEED_ADMIN_PASSWORD`
-- All API routes require `requireAuth` middleware except `POST /api/v1/auth/login`
+- All API routes require `requireAuth` middleware except `POST /api/v1/auth/login` and
+  `POST /api/v1/auth/signup` (guarded by the `SIGNUP_CODE` store code instead, [ADR 0024](docs/adr/0024-sign-up-guarded-by-a-store-code.md))
 - Parameterized queries only — no string interpolation into SQL
 
 ## Maintaining this file

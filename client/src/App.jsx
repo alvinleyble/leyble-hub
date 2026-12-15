@@ -6,6 +6,7 @@ import { PrinterProvider } from './context/PrinterContext';
 import AppLayout from './components/layout/AppLayout';
 import Spinner from './components/ui/Spinner';
 import LoginPage from './pages/LoginPage';
+import SignupPage from './pages/SignupPage';
 import DashboardPage from './pages/DashboardPage';
 import InventoryPage from './pages/inventory/InventoryPage';
 import CustomersPage from './pages/customers/CustomersPage';
@@ -92,6 +93,7 @@ function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/signup" element={<SignupPage />} />
 
       {/* All authenticated pages live inside ProtectedLayout */}
       <Route element={<ProtectedLayout />}>

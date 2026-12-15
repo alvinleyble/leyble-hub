@@ -800,6 +800,26 @@ export async function patchQueuedPayload(id, patch) {
 }
 
 /**
+ * A person changed their own email (Settings > Profile, ADR 0024). Every record they
+ * saved still names them by the old one in `profile_key`, and the drain looks their token
+ * up by that name — so the records are re-filed under the new email rather than left to
+ * drain under whoever happens to be signed in later. Nothing else about a record changes,
+ * and a record of anyone else is not touched.
+ */
+export async function renameRecordAuthor(fromKey, toKey) {
+  if (!fromKey || !toKey || fromKey === toKey) return 0;
+  let renamed = 0;
+  for (const record of await listRecords()) {
+    if (record.profile_key !== fromKey) continue;
+    const saved = await saveDrainOutcome(record, (current) => (
+      current.profile_key === fromKey ? { profile_key: toKey } : {}
+    ));
+    if (saved) renamed += 1;
+  }
+  return renamed;
+}
+
+/**
  * Re-points a refused outbox record (in the needs-attention list) to a new customer
  * (or applies payload fixes) and re-queues it for the next drain pass (D8). With no
  * updates it re-queues the record exactly as it is ("Send again as is").

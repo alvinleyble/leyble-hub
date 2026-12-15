@@ -40,3 +40,22 @@ export function formatConnectionError(err, fallback = 'Operation failed.') {
 
   return fallback;
 }
+
+// True when a request never reached the server at all — no connection, a DNS failure,
+// the 5s timeout — as opposed to the server answering with an error. The account screens
+// (sign-in, sign-up, Profile) need a connection and say so plainly on this.
+export function isOfflineError(err) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  if (!err) return false;
+  if (err.status) return false;
+  const msg = (err.message || '').toLowerCase();
+  return (
+    Boolean(err.timedOut) ||
+    err.name === 'AbortError' ||
+    err.name === 'TypeError' ||
+    msg.includes('failed to fetch') ||
+    msg.includes('network') ||
+    msg.includes('load failed') ||
+    msg.includes('abort')
+  );
+}
