@@ -886,6 +886,135 @@ describe('a new line in place of lines that left the statement still open, whate
   });
 });
 
+// ── What an offset left, less a credit, under a new number ────────────────────
+
+describe('what an offset left of a bill and a credit leave together, and a new line for their net comes', () => {
+  // Four readings, each with lines and the Offsetting Summary read whole: 3, 5, 8 and
+  // 10 Dec. One SIV: goods ₱50,000.00, empties back ₱15,000.00, so it should ask
+  // ₱35,000.00. Its bill is offset by ₱30,000.00 and leaves (R1); the ₱20,000.00 left
+  // of it comes under a new number a record names (R2); a ₱15,000.00 credit comes (R3);
+  // then both are gone and one new line asks ₱5,000.00 (R4) — what was left, less the
+  // credit. No record names that last line.
+  const FOUR = [
+    { id: 1, read_at: '2026-12-03T06:00:00.000Z', outcome: 'read', document_count: 4, offsetting_outcome: 'all' },
+    { id: 2, read_at: '2026-12-05T06:00:00.000Z', outcome: 'read', document_count: 4, offsetting_outcome: 'all' },
+    { id: 3, read_at: '2026-12-08T06:00:00.000Z', outcome: 'read', document_count: 5, offsetting_outcome: 'all' },
+    { id: 4, read_at: '2026-12-10T06:41:00.000Z', outcome: 'read', document_count: 6, offsetting_outcome: 'all' },
+  ];
+  const at = (id) => FOUR.find((r) => r.id === id).read_at;
+  const DN = '819001001';
+  /** A kept line under DN, seen in readings `first` to `seen` of FOUR, as it was last seen. */
+  const kept = (o) => ({
+    ...doc({ dn: DN, ...o, first: 2, seen: 2 }),
+    open_amount: o.open ?? null,
+    offsetting_amount: o.offset ?? null,
+    checkbox_locked: o.locked ?? null,
+    first_seen_at: at(o.first ?? o.seen),
+    last_seen_reading_id: o.seen,
+    last_seen_at: at(o.seen),
+  });
+  const bill = (o = {}) => kept({ no: '5900001001', amt: '50000.00', offset: '-30000.00', open: '0.00', first: 1, seen: 1, ...o });
+  const left = (o = {}) => kept({ no: '0190001001', date: '2026-12-04', amt: '20000.00', open: '20000.00', first: 2, seen: 3, ...o });
+  const credit = (o = {}) => kept({ no: '1400001001', ref: '', date: '2026-12-07', due: '2026-12-07', amt: '-15000.00', open: '-15000.00', first: 3, seen: 3, ...o });
+  const later = (o = {}) => kept({ no: '0190001002', date: '2026-12-09', due: '2026-12-16', amt: '5000.00', open: '5000.00', locked: false, first: 4, seen: 4, ...o });
+  // The record names what the offset left without its leading zero, as the AR prints it.
+  const RECORD = { adjustment_no: 'ADJ1001', clearing_document_no: '1900001001', ara_remarks: 'BAL 190001001' };
+  const go = (documents, o = {}) => only(run({
+    sivs: [siv({ dn: DN, amount: 3500000, printed: 5000000, empties: 1500000 })],
+    documents, readings: FOUR, offsetting: [RECORD], ...o,
+  }));
+  const byNo = (r, no) => r.lines.find((l) => l.document_no === no);
+  const toCentavosOf = (amt) => Math.round(Number(amt) * 100);
+
+  it('the new line is what is left after the credit: it asks nothing new, and the SIV "Matches"', () => {
+    const r = go([bill(), left(), credit(), later()]);
+    assert.equal(byNo(r, '0190001001').remainder, true, 'a record names what the offset left');
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 3500000, 'the bill, less the credit: not the bill plus the new line');
+    assert.equal(r.gap, 0);
+    assert.equal(r.pk_due_date, '2026-12-08', 'the original bill\'s due date');
+    const net = byNo(r, '0190001002');
+    assert.deepEqual(net.stands_in, ['0190001001', '1400001001'], 'it names what was left and the credit');
+    assert.equal(net.added_in, false, 'it asks nothing those lines did not');
+    assert.equal(byNo(r, '1400001001').added_in, true, 'the credit stands');
+    assert.equal(byNo(r, '1400001001').replaced_by, null);
+    assert.equal(byNo(r, '0190001001').added_in, false, 'what the offset left stays out');
+    assert.equal(byNo(r, '5900001001').added_in, true, 'the original bill stands');
+    assert.deepEqual(r.payment, { state: 'to_pay', amount: 500000 }, 'what is open now is the new line');
+  });
+
+  it('with no SIV in the app, the Delivery No. not entered is offered at the bill less the credit', () => {
+    const out = run({ documents: [bill(), left(), credit(), later()], readings: FOUR, offsetting: [RECORD] });
+    assert.equal(out.bills.not_entered.length, 1);
+    assert.equal(out.bills.not_entered[0].total, 3500000);
+    assert.equal(out.bills.not_entered[0].only_remainder, false);
+  });
+
+  it('a new line of another amount after the same lines left is judged as before: added in, in place of the open credit', () => {
+    for (const amt of ['7000.00', '5000.01']) {
+      const r = go([bill(), left(), credit(), later({ amt })]);
+      const asks = toCentavosOf(amt);
+      assert.equal(r.outcome, 'differs', amt);
+      assert.equal(r.pk_total, 5000000 + asks, `${amt}: the bill and the new line, the credit replaced`);
+      assert.deepEqual(byNo(r, '0190001002').stands_in, ['1400001001'], amt);
+      assert.equal(byNo(r, '0190001002').added_in, true, amt);
+      assert.equal(byNo(r, '1400001001').replaced_by, '0190001002', amt);
+      assert.equal(byNo(r, '0190001001').replaced_by, null, `${amt}: what the offset left stays a remainder line`);
+    }
+  });
+
+  it('what the offset left, alone, back under a new number for the same amount: not a second bill', () => {
+    const r = go([bill(), left(), later({ amt: '20000.00', open: '20000.00' })], {
+      sivs: [siv({ dn: DN, amount: 5000000, printed: 5000000 })],
+    });
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 5000000, 'the original bill once');
+    assert.deepEqual(byNo(r, '0190001002').stands_in, ['0190001001']);
+    assert.equal(byNo(r, '0190001002').added_in, false);
+  });
+
+  it('what the offset left, alone, back under a new number for another amount: added in, as before', () => {
+    const r = go([bill(), left(), later({ amt: '18000.00', open: '18000.00' })], {
+      sivs: [siv({ dn: DN, amount: 5000000, printed: 5000000 })],
+    });
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.pk_total, 5000000 + 1800000);
+    assert.equal(byNo(r, '0190001002').stands_in, null, 'a remainder line is never a line still open to replace');
+  });
+
+  it('the credit already at 0.00 open when it left: the same net asks nothing new; another amount is added in, as before', () => {
+    const net = go([bill(), left(), credit({ open: '0.00' }), later()]);
+    assert.equal(net.outcome, 'matches');
+    assert.equal(net.pk_total, 3500000);
+    assert.equal(byNo(net, '0190001002').added_in, false);
+    const other = go([bill(), left(), credit({ open: '0.00' }), later({ amt: '7000.00' })]);
+    assert.equal(other.outcome, 'differs');
+    assert.equal(other.pk_total, 5000000 - 1500000 + 700000, 'every line but what the offset left, as before');
+    assert.ok(other.lines.every((l) => l.stands_in === null && l.replaced_by === null));
+  });
+
+  it('with no record naming what the offset left, it is a bill like any other, as before', () => {
+    const r = go([bill(), left(), credit(), later()], { offsetting: [] });
+    assert.equal(byNo(r, '0190001001').remainder, false);
+    assert.equal(r.outcome, 'differs');
+    assert.equal(r.pk_total, 5000000 + 2000000 - 1500000, 'the new line still stands for the two that left');
+  });
+
+  it('a net of the lines that left without what the offset left still stands in, as before', () => {
+    // A bill and its credit leave with what an offset left of another; the new line is
+    // the bill less the credit.
+    const r = go([
+      bill(), left(), credit(),
+      kept({ no: '5900001003', date: '2026-12-06', amt: '15500.00', open: '15500.00', first: 3, seen: 3 }),
+      later({ amt: '500.00', open: '500.00' }),
+    ], { sivs: [siv({ dn: DN, amount: 5050000, printed: 5050000 })] });
+    assert.deepEqual(byNo(r, '0190001002').stands_in, ['5900001003', '1400001001']);
+    assert.equal(byNo(r, '0190001002').added_in, false);
+    assert.equal(r.outcome, 'matches');
+    assert.equal(r.pk_total, 5000000 - 1500000 + 1550000, 'both bills and the credit; not what the offset left');
+  });
+});
+
 // ── An SIV with no lines ──────────────────────────────────────────────────────
 
 describe('an SIV with no lines', () => {

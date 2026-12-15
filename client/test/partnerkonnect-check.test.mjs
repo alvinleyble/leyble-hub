@@ -246,7 +246,7 @@ test('a bill The AR shows with no total to compare is listed under "Can\'t compa
   assert.equal($(bill('819000220'), 'pk-check-detail').textContent,
     'The AR shows no line of its own for this bill.');
   r.click($(bill('819000210'), 'pk-check-bill-toggle'));
-  assert.match($(bill('819000210'), 'pk-check-lines').textContent, /5900000210.*left after an offset, not added in/);
+  assert.match($(bill('819000210'), 'pk-check-lines').textContent, /5900000210.*the rest of a bill after an offset, not added in/);
 
   // "Checked 5 of 10 bills": ten rows, each Delivery No. once.
   const counted = Number(r.container.textContent.match(/Checked \d+ of (\d+) bills/)[1]);
@@ -337,8 +337,8 @@ test('the same, opened where it differs for another reason: the new document say
   assert.match(bill.textContent, /The AR asks ₱200\.00 more\./, 'the gap is the real one, not the net twice');
   r.click($(bill, 'pk-check-bill-toggle'));
   const lines = $(bill, 'pk-check-lines').textContent;
-  assert.match(lines, /0190000510.*took the place of lines that left the AR, not added in/);
-  assert.doesNotMatch(lines, /5900000510[^₱]*took the place/, 'the original bill is added in');
+  assert.match(lines, /0190000510.*what was left of 5900000510 less 1400000510, under a new number: asks nothing new, not added in/);
+  assert.match(lines, /5900000510 · Dec 1, 2026₱/, 'the original bill is added in, with no note');
   r.unmount();
 });
 
@@ -359,8 +359,48 @@ test('a new bill in place of a bill that left the AR still open: the new one add
   r.click($(bill, 'pk-check-bill-toggle'));
   const lines = $(bill, 'pk-check-lines').textContent;
   assert.match(lines, /5900000520[^₱]*left the AR still open, replaced by 5900000521, not added in/);
-  assert.match(lines, /5900000521[^₱]*took the place of lines that left the AR₱/, 'the new bill is added in');
+  assert.match(lines, /5900000521[^₱]*in place of 5900000520, which left the AR still open: what the AR asks now₱/, 'the new bill is added in');
   r.unmount();
+});
+
+// A bill offset and gone (3 Dec), the rest of it under a new number a record names (5 Dec),
+// a credit (8 Dec), then both gone and one new line for the rest less the credit (11 Dec).
+test('the rest of a bill after an offset and a credit, renumbered as one line: "Matches", each line saying what it is', () => {
+  const at = { 11: '2026-12-03T06:00:00.000Z', 12: '2026-12-05T06:00:00.000Z', 13: '2026-12-08T06:00:00.000Z' };
+  const seen = (d, first, last) => ({ ...d, first_seen_at: at[first], last_seen_reading_id: last, last_seen_at: at[last] });
+  const inputs = {
+    sivs: [siv(1, { dn: '819000530', amount: 3500000 })],
+    documents: [
+      seen(doc('5900000530', { dn: '819000530', amt: '50000.00', offset: '-30000.00', open: '0.00' }), 11, 11),
+      seen(doc('0190000530', { dn: '819000530', date: '2026-12-04', amt: '20000.00', open: '20000.00' }), 12, 13),
+      seen(doc('1400000530', { dn: '819000530', ref: '', date: '2026-12-07', amt: '-15000.00', open: '-15000.00' }), 13, 13),
+      doc('0190000531', { dn: '819000530', date: '2026-12-09', due: '2026-12-16', amt: '5000.00', open: '5000.00', locked: false }),
+    ],
+    offsetting: [{ adjustment_no: 'ADJ0530', clearing_document_no: '1900000530', ara_remarks: 'BAL 190000530' }],
+    readings: [11, 12, 13].map((id) => ({ id, read_at: at[id], outcome: 'read', document_count: 3, offsetting_outcome: 'all' }))
+      .concat(READINGS),
+  };
+  const r = render(React.createElement(PartnerKonnectCheckList, { check: checkOf(inputs), onBack: () => {} }));
+  assert.equal($(r.container, 'pk-check-differs'), null, 'the AR asks nothing more than it should');
+  const matched = $$($(r.container, 'pk-check-matches'), 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000530');
+  assert.match(matched.textContent, /The AR asks₱35,000\.00/, 'the bill less the credit');
+  r.unmount();
+
+  // Opened where it differs for another reason (the app's amount ₱200.00 less), to read the lines.
+  const other = render(React.createElement(PartnerKonnectCheckList, {
+    check: checkOf({ ...inputs, sivs: [siv(1, { dn: '819000530', amount: 3480000 })] }), onBack: () => {},
+  }));
+  const bill = $$($(other.container, 'pk-check-differs'), 'pk-check-bill').find((b) => b.dataset.deliveryNo === '819000530');
+  assert.match(bill.textContent, /The AR asks ₱200\.00 more\./, 'the real gap, not ₱20,200.00');
+  other.click($(bill, 'pk-check-bill-toggle'));
+  const lines = [...$(bill, 'pk-check-lines').children].map((li) => li.textContent);
+  assert.deepEqual(lines, [
+    '5900000530 · Dec 1, 2026₱50,000.00',
+    '0190000530 · Dec 4, 2026 · the rest of a bill after an offset, not added in₱20,000.00',
+    '1400000530 · Dec 7, 2026−₱15,000.00',
+    '0190000531 · Dec 9, 2026 · what was left of 0190000530 less 1400000530, under a new number: asks nothing new, not added in₱5,000.00',
+  ]);
+  other.unmount();
 });
 
 test('the same lines with the Offsetting Summary read whole are bills: judged, and no such words', () => {
