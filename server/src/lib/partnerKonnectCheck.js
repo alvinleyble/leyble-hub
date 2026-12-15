@@ -122,12 +122,13 @@
 // Each SIV and each not-entered bill also carries `payment`: still to pay, a payment on
 // its way, or paid, as the AR's locked checkboxes show it (lib/partnerKonnectPayment.js),
 // or null when that is not known. `payments` sums it over the statement as last read and
-// lists the store's own payment documents still open there. None of it changes an
-// outcome above.
+// lists the store's own payment documents still open there, each with the bills it covers
+// where two readings' rows say it (`readingRows`; lib/partnerKonnectPayment.js's "The
+// bills a payment covers"). None of it changes an outcome above.
 
 const { toCentavos, paperNumberKey } = require('./sivTotals');
 const { deliveryNoFrom } = require('./partnerKonnect');
-const { billPayment, paymentSummary } = require('./partnerKonnectPayment');
+const { billPayment, isOwnPayment, paymentBills, paymentSummary } = require('./partnerKonnectPayment');
 
 const BUSINESS_DAYS_TO_REACH = 3;
 const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000; // Asia/Manila: UTC+8, no daylight saving
@@ -214,6 +215,7 @@ function lineFrom(doc, remainders) {
     replaced_by: null, // the stand-in, added in, that a still-open line was replaced by
     added_in: !remainders.has(key), // in PartnerKonnect's total (markStandIns may change it)
     first_seen_at: timeOf(doc.first_seen_at),
+    first_seen_reading_id: doc.first_seen_reading_id ?? null,
     last_seen_reading_id: doc.last_seen_reading_id ?? null,
     last_seen_at: timeOf(doc.last_seen_at),
   };
@@ -292,13 +294,6 @@ function markStandIns(lines, counting) {
   }
 }
 
-const isOwnPayment = (line) => {
-  const assignment = String(line.assignment_no || '').trim();
-  const reference = paperNumberKey(line.reference_no);
-  return line.amount !== null && line.amount < 0
-    && /^\d+$/.test(assignment) && reference !== null && reference !== paperNumberKey(assignment);
-};
-
 // What the gap equals, when it equals exactly one part of the app's working.
 function reasonFor(gap, w) {
   if (!(gap > 0)) return null;
@@ -321,10 +316,12 @@ const intOrNull = (v) => (Number.isInteger(v) ? v : null);
  * @param {object[]} o.offsetting  partnerkonnect_offsetting_records rows
  * @param {object[]} o.readings    { id, read_at, outcome, document_count, offsetting_outcome,
  *                                 statement_as_of }
+ * @param {object[]} [o.readingRows] { id, rows } the rows as read of the readings either
+ *                                 side of each own payment's first sighting (sivList.js)
  * @param {string}   o.today       'YYYY-MM-DD', a Manila day
  * @returns {object} { today, statement, counts, pesos, bills, sivs }
  */
-function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], readings = [], today } = {}) {
+function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], readings = [], readingRows = [], today } = {}) {
   const todayDay = dayOf(today);
 
   // ── Readings ─────────────────────────────────────────────────────────────────
@@ -347,9 +344,11 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
   const ownPayments = []; // the store's own payment documents on the statement as last read
   const onLatest = (line) => Boolean(latest) && line.last_seen_reading_id === latest.id;
   let lockedKnown = false; // some line on the statement as last read had its checkbox read
+  const lineByNo = new Map(); // every kept document's line, for what a paid bill shows now
   for (const doc of documents || []) {
     if (!doc?.document_no) continue;
     const line = lineFrom(doc, remainders);
+    lineByNo.set(line.document_no, line);
     if (onLatest(line) && line.locked !== null) lockedKnown = true;
     const key = paperNumberKey(doc.delivery_no || deliveryNoFrom(doc.assignment_no));
     if (key) {
@@ -494,6 +493,7 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
   }
 
   // ── The bar ──────────────────────────────────────────────────────────────────
+  const rowsByReading = new Map((readingRows || []).filter((r) => r && Array.isArray(r.rows)).map((r) => [r.id, r.rows]));
   const onIt = results.filter((r) => r.on_statement);
   const of = (list, outcome) => list.filter((r) => r.outcome === outcome);
   const checkedRows = onIt.filter((r) => r.outcome === 'matches' || r.outcome === 'differs');
@@ -529,7 +529,10 @@ function comparePartnerKonnect({ sivs = [], documents = [], offsetting = [], rea
     // (lib/partnerKonnectPayment.js). Null before the first reading.
     payments: latest ? paymentSummary({
       bills: [...onIt, ...notEntered],
-      payments: ownPayments.sort(byDocDate),
+      payments: ownPayments.sort(byDocDate).map((p) => ({
+        ...p,
+        bills: paymentBills({ payment: p, counting, rowsByReading, lineByNo, latestId: latest.id }),
+      })),
       known: lockedKnown,
     }) : null,
     bills: {
