@@ -17,6 +17,7 @@ import {
   loadWithCache, AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE,
 } from '../../offline/backOfficeCache.js';
 import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 
 const ACTION_LABELS = {
   manual_adjustment: 'Manual Adjustment',
@@ -175,6 +176,8 @@ export default function AuditPage({ website = WEBSITE } = {}) {
   // where that list would be.
   const [inventoryRead, setInventoryRead] = useState(NOT_READ);
   const [activityRead, setActivityRead]   = useState(NOT_READ);
+  const startInventoryRead = useLatestRead();
+  const startActivityRead  = useLatestRead();
 
   // Load product list once (including inactive — old logs may reference them).
   // Offline this comes from the catalogue the tablet already holds, so the product
@@ -192,6 +195,7 @@ export default function AuditPage({ website = WEBSITE } = {}) {
 
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) setLoading(true);
+    const isLatest = startInventoryRead();
     const params = new URLSearchParams();
     if (productId)  params.set('product_id',  productId);
     if (actionType) params.set('action_type', actionType);
@@ -209,16 +213,17 @@ export default function AuditPage({ website = WEBSITE } = {}) {
     // the same filter controls keep working on the copy.
     return loadWithCache(AUDIT_INVENTORY_CACHE, () => api.get(`/audit?${qs}`), { cacheable: !hasFilters })
       .then(({ data, fromCache: cached, cachedAt: at }) => {
+        if (website && cached && !isLatest()) return;
         const rows = Array.isArray(data) ? data : [];
         setEntries(cached ? filterInventoryRows(rows, { productId, actionType, fromDate, toDate }) : rows);
         setInventoryRead({ fromCache: cached, cachedAt: at, error: '' });
       })
       .catch((err) => {
-        if (website) setInventoryRead({ ...NOT_READ, error: err?.message || 'Failed to load the audit log.' });
-        else addToast('Offline and this device has no audit log saved yet — connect once to set it up.', 'error');
+        if (!website) addToast('Offline and this device has no audit log saved yet — connect once to set it up.', 'error');
+        else if (isLatest()) setInventoryRead({ ...NOT_READ, error: err?.message || 'Failed to load the audit log.' });
       })
       .finally(() => { if (!silent) setLoading(false); });
-  }, [productId, actionType, fromDate, toDate, hasFilters, addToast, website]);
+  }, [productId, actionType, fromDate, toDate, hasFilters, addToast, website, startInventoryRead]);
 
   useEffect(() => { if (tab === 'inventory') load(); }, [tab, load]);
 
@@ -234,6 +239,7 @@ export default function AuditPage({ website = WEBSITE } = {}) {
 
   const loadActivity = useCallback(({ silent = false } = {}) => {
     if (!silent) setActivityLoading(true);
+    const isLatest = startActivityRead();
     const params = new URLSearchParams();
     if (entityType)       params.set('entity_type', entityType);
     if (activityFromDate) params.set('from_date',   activityFromDate);
@@ -243,6 +249,7 @@ export default function AuditPage({ website = WEBSITE } = {}) {
 
     return loadWithCache(AUDIT_ACTIVITY_CACHE, () => api.get(`/audit/activity?${qs}`), { cacheable: !hasActivityFilters })
       .then(({ data, fromCache: cached, cachedAt: at }) => {
+        if (website && cached && !isLatest()) return;
         const rows = Array.isArray(data) ? data : [];
         setActivityEntries(cached
           ? filterActivityRows(rows, { entityType, fromDate: activityFromDate, toDate: activityToDate })
@@ -250,11 +257,11 @@ export default function AuditPage({ website = WEBSITE } = {}) {
         setActivityRead({ fromCache: cached, cachedAt: at, error: '' });
       })
       .catch((err) => {
-        if (website) setActivityRead({ ...NOT_READ, error: err?.message || 'Failed to load the activity log.' });
-        else addToast('Offline and this device has no activity log saved yet — connect once to set it up.', 'error');
+        if (!website) addToast('Offline and this device has no activity log saved yet — connect once to set it up.', 'error');
+        else if (isLatest()) setActivityRead({ ...NOT_READ, error: err?.message || 'Failed to load the activity log.' });
       })
       .finally(() => { if (!silent) setActivityLoading(false); });
-  }, [entityType, activityFromDate, activityToDate, hasActivityFilters, addToast, website]);
+  }, [entityType, activityFromDate, activityToDate, hasActivityFilters, addToast, website, startActivityRead]);
 
   useEffect(() => { if (tab === 'activity') loadActivity(); }, [tab, loadActivity]);
 

@@ -15,6 +15,7 @@ import TicketDetailPanel from './TicketDetailPanel';
 import { orderRefFromId, keepRefsWhole } from '../../utils/orderRef';
 import { loadWithCache, TICKETS_CACHE } from '../../offline/backOfficeCache.js';
 import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 import { checkIsOnline } from '../../offline/status.js';
 
 export default function TicketsPage({ website = WEBSITE } = {}) {
@@ -31,6 +32,7 @@ export default function TicketsPage({ website = WEBSITE } = {}) {
   // The website only: the one line a failed read left when no copy is held, shown where
   // the list would be.
   const [loadError, setLoadError] = useState('');
+  const startRead = useLatestRead();
 
   // ADR 0015 §9 — tickets are readable offline from a quietly-kept copy.
   //
@@ -42,8 +44,10 @@ export default function TicketsPage({ website = WEBSITE } = {}) {
   // line dropped.
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
     return loadWithCache(TICKETS_CACHE, () => api.get('/tickets'))
       .then(({ data, fromCache: cached, cachedAt: at }) => {
+        if (website && cached && !isLatest()) return;
         setTickets(Array.isArray(data) ? data : []);
         setFromCache(cached);
         setUnreachable(cached);
@@ -51,6 +55,7 @@ export default function TicketsPage({ website = WEBSITE } = {}) {
         setLoadError('');
       })
       .catch((err) => {
+        if (website && !isLatest()) return;
         // Nothing live and nothing held. Still offline, so the mutation gate below has
         // to hold — a first-run tablet must not offer an action that cannot work.
         setUnreachable(true);
@@ -58,7 +63,7 @@ export default function TicketsPage({ website = WEBSITE } = {}) {
         else addToast('Offline and this device has no tickets saved yet — connect once to set it up.', 'error');
       })
       .finally(() => { if (!silent) setLoading(false); });
-  }, [addToast, website]);
+  }, [addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
 

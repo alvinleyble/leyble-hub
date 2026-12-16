@@ -19,6 +19,7 @@ import { getCachedEntity } from '../../offline/catalogue.js';
 import { updateCustomerLocalFirst } from '../../offline/queuedCustomers.js';
 import { checkIsOnline } from '../../offline/status.js';
 import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 
 const PHP = formatPeso;
 
@@ -64,19 +65,25 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
   const [priceErrors, setPriceErrors]       = useState({});
   const [priceSaving, setPriceSaving]       = useState(false);
 
+  const startRead       = useLatestRead();
+  const startPricesRead = useLatestRead();
+
   const loadCustomPrices = useCallback(async (orderType = priceTabRef.current) => {
+    const isLatest = startPricesRead();
     try {
       const prices = await api.get(`/customers/${customerId}/prices?order_type=${orderType}`);
       setCustomPrices(Array.isArray(prices) ? prices : []);
       setPricesError('');
     } catch (err) {
+      if (website && !isLatest()) return;
       setCustomPrices([]);
       if (website) setPricesError(err?.message || 'Failed to load prices.');
     }
-  }, [customerId, website]);
+  }, [customerId, website, startPricesRead]);
 
   const load = useCallback((silent = false) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
     return api.get(`/customers/${customerId}`)
       .then(async (data) => {
         setCustomer(data);
@@ -105,6 +112,7 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
         // server; the profile itself does not.
         const held = (await getCachedEntity('customers'))
           .find((c) => String(c.id) === String(customerId));
+        if (website && !isLatest()) return;
         if (!held) {
           if (website) {
             setCustomer(null);
@@ -136,7 +144,7 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
       .finally(() => {
         if (!silent) setLoading(false);
       });
-  }, [customerId, loadCustomPrices, addToast, website]);
+  }, [customerId, loadCustomPrices, addToast, website, startRead]);
 
   // §7 — profile edits queue; merges and deletions never do. A merge re-parents order
   // history, unpaid bottle balances and audit rows irreversibly, and a concurrent one

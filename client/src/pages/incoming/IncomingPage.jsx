@@ -35,6 +35,7 @@ import { useSignedInUser } from '../../context/AuthContext.jsx';
 import { loadPartnerKonnectCheck } from '../../offline/partnerKonnectCheck.js';
 import { fmtDay } from './TruckloadDialogs.jsx';
 import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 
 // Incoming Supplies opens on the sheet: one line per SIV, arranged as the AR's Payment
 // page is (SivSheet.jsx). A line opens its SIV's truckload. There is no step to start a
@@ -105,11 +106,14 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
     if (location.state?.openAr) navigate(location.pathname, { replace: true, state: null });
   }, [location, navigate]);
   const [arCheck, setArCheck] = useState(null);
+  const startRead        = useLatestRead();
+  const startToEnterRead = useLatestRead();
 
   // ADR 0015 §9 — both lists read offline from the copy held last. The find box and
   // the filters work on the sheet's lines here, online or not.
   const load = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
     let truckloadsError = null;
     const [held, sivs, ar] = await Promise.all([
       loadWithCache(TRUCKLOADS_CACHE, () => api.get('/incoming/truckloads'), { dateField: 'received_at' })
@@ -124,16 +128,21 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
       // An older server, or nothing held offline: no line, nothing else changes.
       loadPartnerKonnectCheck().catch(() => null),
     ]);
+    const fromHeld = Boolean(held?.fromCache || sivs.fromCache);
+    if (website && (fromHeld || truckloadsError) && !isLatest()) {
+      if (!silent) setLoading(false);
+      return;
+    }
     setArCheck(ar?.data || null);
     if (held) setTruckloads(Array.isArray(held.data) ? held.data : []);
     else if (!website) addToast('Offline and this device has no deliveries saved yet — connect once to set it up.', 'error');
     const failed = website ? (sivs.error || truckloadsError) : null;
     setLoadError(failed ? failed.message || 'Failed to load the SIVs.' : '');
     setSivRows(sivs.rows);
-    setFromCache(Boolean(held?.fromCache || sivs.fromCache));
+    setFromCache(fromHeld);
     setCachedAt(sivs.cachedAt || held?.cachedAt || null);
     if (!silent) setLoading(false);
-  }, [addToast, website]);
+  }, [addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
   // Hold the remembered article matches while the line is up, so an SIV entered here
@@ -173,10 +182,13 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
     () => expireOldPhotos({ now: nowProp || new Date() }).catch(() => {}),
     [nowProp],
   );
-  const countToEnter = useCallback(
-    () => loadToEnter().then((out) => setToEnter(website && out.error ? null : out.sets.length)).catch(() => {}),
-    [website],
-  );
+  const countToEnter = useCallback(() => {
+    const isLatest = startToEnterRead();
+    return loadToEnter().then((out) => {
+      if (website && out.error && !isLatest()) return;
+      setToEnter(website && out.error ? null : out.sets.length);
+    }).catch(() => {});
+  }, [website, startToEnterRead]);
   useEffect(() => {
     expirePhotos().then(countToEnter);
     runPhotoSets().catch(() => {});

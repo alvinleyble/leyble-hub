@@ -87,7 +87,7 @@ let asked;
 // Requests a test left unanswered. Let go at the end, so a tablet-style download one test
 // started is not still "running" in the next.
 let hung = [];
-const letGo = () => { for (const reject of hung.splice(0)) reject(new Error('Failed to fetch')); };
+const letGo = (error = () => new Error('Failed to fetch')) => { for (const reject of hung.splice(0)) reject(error()); };
 
 /**
  * A stand-in server. Records every path asked for; `orders` is what it holds. The
@@ -455,6 +455,82 @@ test('on the website a refresh that cannot reach the server says the order scree
   await refresh();
   await settle(20);
   assert.match(view.container.textContent, /Open Order Store/, 'a refresh that works shows the order again');
+  view.unmount();
+});
+
+// A read still waiting when a newer read of the same list answered, then failing.
+const failLate = () => act(async () => { letGo(noConnection); });
+const tapTab = (view, tab) => act(async () => {
+  view.container.querySelector(`[data-testid="orders-tab-${tab}"]`).dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+});
+
+test('on the website the All tab\'s read failing late leaves the Pending tab\'s rows', async () => {
+  stubServer({ orders: [order(1), order(2)], hang: ['/orders?page='] });
+  const view = mountList(true);
+  await settle(60);
+  await tapTab(view, 'pending');
+  await settle(60);
+  assert.match(view.container.textContent, /Customer 1/);
+
+  await failLate();
+  await settle(60);
+  assert.match(view.container.textContent, /Customer 1/, 'the rows the newer read returned stay');
+  assert.equal(view.container.querySelector('[data-testid="orders-load-error"]'), null);
+  view.unmount();
+});
+
+test('on the website the Drafts tab\'s read failing late leaves the Pending tab\'s rows', async () => {
+  stubServer({ orders: [order(1), order(2)], hang: ['/orders?status=draft'] });
+  const view = mountList(true);
+  await settle(60);
+  await tapTab(view, 'draft');
+  await tapTab(view, 'pending');
+  await settle(60);
+  assert.match(view.container.textContent, /Customer 1/);
+
+  await failLate();
+  await settle(60);
+  assert.match(view.container.textContent, /Customer 1/, 'the rows the newer read returned stay');
+  assert.equal(view.container.querySelector('[data-testid="orders-load-error"]'), null);
+  view.unmount();
+});
+
+test('on the website a read of the parked drafts failing late puts no held copy over the newer ones', async () => {
+  const one = [order(1), order(601, { status: 'draft' })];
+  stubServer({ orders: one });
+  const earlier = mountList(true);
+  await settle(60);
+  assert.match(earlier.container.textContent, /1 parked draft/);
+  earlier.unmount();
+
+  stubServer({ orders: one, hang: ['/orders?status=draft'] });
+  const view = mountList(true);
+  await settle(60);
+  stubServer({ orders: [...one, order(602, { status: 'draft' })] });
+  await refresh();
+  await settle(20);
+  assert.match(view.container.textContent, /2 parked drafts/);
+
+  await failLate();
+  await settle(60);
+  assert.match(view.container.textContent, /2 parked drafts/, 'the drafts the newer read returned stay');
+  assert.equal(view.container.textContent.includes(WEBSITE_OFFLINE_BANNER), false, 'read from the server: no line');
+  view.unmount();
+});
+
+test('on the website an order\'s read failing late leaves the order a newer read returned', async () => {
+  const orders = [order(7, { customer_name: 'Open Order Store' })];
+  stubServer({ orders, hang: ['/orders/7'] });
+  const view = mountOrder(7, true);
+  await settle(60);
+  stubServer({ orders });
+  await refresh();
+  await settle(20);
+
+  await failLate();
+  await settle(60);
+  assert.match(view.container.textContent, /Open Order Store/);
+  assert.equal(view.container.querySelector('[data-testid="order-recovery-card"]'), null);
   view.unmount();
 });
 

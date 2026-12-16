@@ -379,7 +379,7 @@ the rest is recorded so later pieces start from it.
 - **The website holds only what its screens have read** (decision 15). With no download
   at a start, the copy shown when the line is down is as old as the last screen that read
   it: the product, customer and staff lists are kept when a draft or an order's Edit
-  opens. On the website a read that failed always says so, and never says or implies that
+  opens. On the website a list's read that failed says so, and never says or implies that
   there is nothing. With a copy held, the copy shows under "No connection · Showing the
   last copy held": on Inventory, on Customers, in a draft and an order's Edit (its lists
   and the customer's prices), in the SIV form, on the parked drafts and on the back-office
@@ -387,7 +387,11 @@ the rest is recorded so later pieces start from it.
   order screens do: on those screens, on a customer's panel, its order history and its
   prices, and on Tickets, the Audit Log, the Coca-Cola articles, Incoming Supplies and To
   enter. No held-copy line stands beside it. On the Audit Log each of its two lists says
-  only what its own read left.
+  only what its own read left. A read that fails after a newer read of the same list was
+  started changes nothing on screen. Three reads of the product list do not say so yet:
+  the article panel's product picker, the To enter review's product question and the
+  Audit Log's product filter still fall back to the held copy, or to none, with no line.
+  A later piece settles held copies on the website as a whole.
 - **On the website a line is priced only from prices that were read** (decision 15). In a
   draft and an order's Edit, until the customer's prices have been read, or a held copy of
   them applied, no product can be added. When their read fails and no copy is held (a

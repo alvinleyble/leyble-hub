@@ -30,6 +30,7 @@ import { subscribeOutbox } from '../../offline/outbox.js';
 import { checkIsOnline } from '../../offline/status.js';
 import { useShowEverything } from '../../config/showEverything';
 import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 
 // Reserves the same vertical space the category-chip row and the stock-filter
 // segmented control occupy once categories are known, so their appearance after load
@@ -125,6 +126,7 @@ export default function InventoryPage({ website = WEBSITE } = {}) {
   // while it is open leaves them, and is read again once the form is closed.
   const batchEditOpenRef = useRef(false);
   const [pendingReload, setPendingReload] = useState(false);
+  const startRead = useLatestRead();
 
   const [fromCache, setFromCache]       = useState(false);
   const [queuedProducts, setQueued]     = useState([]);
@@ -137,10 +139,12 @@ export default function InventoryPage({ website = WEBSITE } = {}) {
   // from; this page just never asked for it, so a blind tablet showed a blank grid.
   const load = useCallback((silent = false) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
     return api.get(`/products${showInactive ? '?include_inactive=true' : ''}`)
       .then((rows) => { setProducts(rows); setFromCache(false); setLoadError(''); })
       .catch(async (err) => {
         const cached = showInactive ? await getCachedEntity('products') : await getCachedProducts();
+        if (website && !isLatest()) return;
         if (cached.length === 0) {
           if (website) {
             if (silent && batchEditOpenRef.current) { setPendingReload(true); return; }
@@ -159,7 +163,7 @@ export default function InventoryPage({ website = WEBSITE } = {}) {
       .finally(() => {
         if (!silent) setLoading(false);
       });
-  }, [showInactive, addToast, website]);
+  }, [showInactive, addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => { batchEditOpenRef.current = batchEditOpen; }, [batchEditOpen]);

@@ -719,3 +719,111 @@ test('a back-office list on the website shows its rows again once a read works',
   assert.match(view.text(), /No open tickets/, 'the server said there are none');
   view.unmount();
 });
+
+// ── A read that fails after a newer one was started ──────────────────────────
+
+// A server whose first read under `path` gets no answer until the returned function ends
+// it, as a read that got no answer in time. Every other read is answered at once.
+function firstReadWaits(path, answer = served) {
+  let fail = null;
+  api.get = async (asked) => {
+    if (!fail && asked.startsWith(path)) return new Promise((_, reject) => { fail = () => reject(FAILURES[1][1]()); });
+    return answer(asked);
+  };
+  return () => act(async () => { fail(); });
+}
+function served(path) {
+  if (path.startsWith('/products')) return [PRODUCT];
+  if (/^\/customers(\?|$)/.test(path)) return [CUSTOMER];
+  if (path.startsWith('/audit?')) return [STOCK_ROW];
+  if (path.startsWith('/incoming/articles')) return { items: [], matches: [] };
+  if (path.startsWith('/incoming/photo-sets')) return { sets: [] };
+  return [];
+}
+// The held-copy line, as the website words it and as the shared banner does in a test.
+const SAYS_HELD_COPY = /last copy held|Viewing offline data|Last updated/;
+
+// Each list, the read that waits, the line a failed read leaves, and what the server's
+// answer puts on screen.
+const LISTS = [
+  ['Inventory', InventoryPage, '/products', 'inventory-load-error', /Cola 200ml/],
+  ['Customers', CustomersPage, '/customers', 'customers-load-error', /Corner Store/],
+  ['Tickets', TicketsPage, '/tickets', 'tickets-load-error', /No open tickets/],
+  ['the Audit Log', AuditPage, '/audit?', 'audit-load-error', /Recount of the shelf/],
+  ['Coca-Cola articles', ArticlesPage, '/incoming/articles', 'articles-load-error', /No Coca-Cola articles yet/],
+  ['Incoming Supplies', IncomingPage, '/incoming/sivs', 'siv-list-load-error', /No SIVs entered yet/],
+  ['To enter', ToEnterPage, '/incoming/photo-sets', 'toenter-load-error', /Nothing to enter/],
+];
+
+for (const [name, Page, path, lineId, shows] of LISTS) {
+  test(`${name} on the website: a read that fails after a newer one answered leaves what the newer one read`, async () => {
+    const failLate = firstReadWaits(path);
+    const view = page(Page, true);
+    await settle(80);
+    await act(async () => { await refreshApp(); });
+    await settle(80);
+
+    await failLate();
+    await settle(80);
+    assert.match(view.text(), shows);
+    assert.equal($(lineId), null);
+    assert.doesNotMatch(view.text(), SAYS_HELD_COPY, 'the newer read came from the server, not from a copy');
+    view.unmount();
+  });
+}
+
+test('Customers on the website with a copy held: a read that fails late puts no held copy over the newer rows', async () => {
+  await nativeStore.setJson(CUSTOMERS_KEY, [OTHER]);
+  const failLate = firstReadWaits('/customers');
+  const view = page(CustomersPage, true);
+  await settle();
+  await act(async () => { await refreshApp(); });
+  await settle();
+
+  await failLate();
+  await settle();
+  assert.match(view.text(), /Corner Store/);
+  assert.doesNotMatch(view.text(), /Other Store/);
+  assert.doesNotMatch(view.text(), SAYS_HELD_COPY);
+  view.unmount();
+});
+
+test('Customers outside the website: a read that fails late still falls back to the held copy (Android unchanged)', async () => {
+  await nativeStore.setJson(CUSTOMERS_KEY, [OTHER]);
+  const failLate = firstReadWaits('/customers');
+  const view = page(CustomersPage, false);
+  await settle();
+  await act(async () => { await refreshApp(); });
+  await settle();
+
+  await failLate();
+  await settle();
+  assert.match(view.text(), /Other Store/);
+  assert.doesNotMatch(view.text(), /Corner Store/);
+  view.unmount();
+});
+
+test('the customer panel on the website: one tab\'s prices failing late leave the other tab\'s prices as read', async () => {
+  let failPickup = null;
+  api.get = async (path) => {
+    if (path === '/customers/5') return { ...CUSTOMER, orders: [] };
+    if (path.includes('order_type=pickup')) return new Promise((_, reject) => { failPickup = () => reject(FAILURES[1][1]()); });
+    if (path.includes('order_type=delivery')) return [AGREED];
+    return [];
+  };
+  const view = mount(React.createElement(CustomerDetailPanel, {
+    customerId: 5, website: true, onClose: () => {}, onSaved: () => {},
+  }));
+  await settle();
+  const tab = (label) => view.all('button').find((b) => b.textContent.trim() === label);
+  await view.click(tab('Pickup'));
+  await view.click(tab('Delivery'));
+  await settle();
+  assert.match(view.text(), /280\.00/);
+
+  await act(async () => { failPickup(); });
+  await settle();
+  assert.match(view.text(), /280\.00/, 'the Delivery prices that were read stay');
+  assert.equal($('customer-prices-error'), null);
+  view.unmount();
+});

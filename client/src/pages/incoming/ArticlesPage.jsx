@@ -15,6 +15,7 @@ import FormField from '../../components/ui/FormField';
 import Combobox from '../../components/ui/Combobox';
 import OfflineBanner from '../../components/ui/OfflineBanner';
 import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 import NavIcon from '../../components/layout/NavIcon';
 import PriceChart from '../../components/priceHistory/PriceChart.jsx';
 import PriceHistoryList from '../../components/priceHistory/PriceHistoryList.jsx';
@@ -255,17 +256,22 @@ export default function ArticlesPage({ website = WEBSITE } = {}) {
   const [query, setQuery] = useState('');
   const [openKey, setOpenKey] = useState(null);
   const [products, setProducts] = useState([]);
+  const startRead = useLatestRead();
 
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
     return loadArticlePrices()
-      .then((res) => { setData(res.data); setFromCache(res.fromCache); setCachedAt(res.cachedAt); setLoadError(''); })
+      .then((res) => {
+        if (website && res.fromCache && !isLatest()) return;
+        setData(res.data); setFromCache(res.fromCache); setCachedAt(res.cachedAt); setLoadError('');
+      })
       .catch((err) => {
-        if (website) setLoadError(err?.message || 'Failed to load the articles.');
+        if (website) { if (isLatest()) setLoadError(err?.message || 'Failed to load the articles.'); }
         else if (!silent) addToast('Offline, and this device has not read the Coca-Cola articles yet. Connect once to see them.', 'error');
       })
       .finally(() => { if (!silent) setLoading(false); });
-  }, [addToast, website]);
+  }, [addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => {

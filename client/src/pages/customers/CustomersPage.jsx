@@ -19,6 +19,7 @@ import { subscribeOutbox, queuedCustomersFromOutbox, pendingCustomerEditIds } fr
 import { getCachedCustomers, getCachedEntity } from '../../offline/catalogue.js';
 import { customerMatches } from '../../utils/customerSearch';
 import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 import OfflineBanner from '../../components/ui/OfflineBanner';
 
 
@@ -90,6 +91,7 @@ export default function CustomersPage({ website = WEBSITE } = {}) {
   // G7 — an existing customer carrying an undrained offline EDIT, mirroring
   // InventoryPage.jsx's pendingEditIds for products.
   const [pendingEditIds, setPendingEditIds] = useState(() => new Set());
+  const startRead = useLatestRead();
 
   // Debounce search so we don't fire on every keystroke
   useEffect(() => {
@@ -102,6 +104,7 @@ export default function CustomersPage({ website = WEBSITE } = {}) {
   // from; this page just never asked for it, so a blind tablet showed a blank table.
   const load = useCallback((silent = false) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
     const params = new URLSearchParams();
     if (showInactive) params.set('include_inactive', 'true');
     if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
@@ -110,6 +113,7 @@ export default function CustomersPage({ website = WEBSITE } = {}) {
       .then((rows) => { setCustomers(rows); setLoadError(''); setFromCache(false); })
       .catch(async (err) => {
         const cached = showInactive ? await getCachedEntity('customers') : await getCachedCustomers();
+        if (website && !isLatest()) return;
         if (cached.length === 0) {
           if (website) {
             setCustomers([]);
@@ -129,7 +133,7 @@ export default function CustomersPage({ website = WEBSITE } = {}) {
       .finally(() => {
         if (!silent) setLoading(false);
       });
-  }, [showInactive, debouncedSearch, addToast, website]);
+  }, [showInactive, debouncedSearch, addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
 

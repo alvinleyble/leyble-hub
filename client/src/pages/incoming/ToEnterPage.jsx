@@ -32,6 +32,7 @@ import { makeFindDuplicate } from './findDuplicate.js';
 import { fmtDay } from './TruckloadDialogs.jsx';
 import { plural } from './truckloadStatus.js';
 import { WEBSITE, WEBSITE_NO_CONNECTION_READ_MESSAGE } from '../../config/website.js';
+import useLatestRead from '../../utils/useLatestRead.js';
 import { openWebSet, throwAwayWebSet } from './photo/web/webSets.js';
 import WebSetScreen from './photo/web/WebSetScreen.jsx';
 
@@ -231,11 +232,14 @@ function WebToEnterPage({ now: nowProp } = {}) {
   const [opened, setOpened] = useState(null); // the set's session (webSets.js)
   const { isOnline } = useOfflineStatus();
   const ctx = useEnteringContext();
+  const startRead = useLatestRead();
 
   const load = useCallback(async () => {
+    const isLatest = startRead();
     const out = await loadToEnter().catch(() => null);
-    if (out) setList(out);
-  }, []);
+    if (!out || ((out.fromCache || out.error) && !isLatest())) return;
+    setList(out);
+  }, [startRead]);
   useEffect(() => {
     load();
     const timer = setInterval(() => { if (checkIsOnline()) load(); }, LIST_REFRESH_MS);

@@ -24,6 +24,7 @@ import { formatCardDateTime } from '../../utils/dateFormat';
 import { handleStaleOrderWrite, orderStatusLabel } from './orderConcurrency.js';
 import { useShowEverything } from '../../config/showEverything';
 import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 import { WEBSITE_OFFLINE_BANNER } from '../../components/ui/OfflineBanner';
 import {
   listRecords, subscribeOutbox, getReceipt, listReceipts, putOrderSnapshot,
@@ -224,6 +225,8 @@ export default function OrdersPage({ website = WEBSITE }) {
   // operator happens to switch tabs.
   const loadRef       = useRef(null);
   const statusTabRef  = useRef(null);
+  const startRead       = useLatestRead();
+  const startDraftsRead = useLatestRead();
 
   const loadLocalUnsyncedOrders = useCallback(async () => {
     try {
@@ -255,6 +258,7 @@ export default function OrdersPage({ website = WEBSITE }) {
 
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
 
     // ADR 0027 #15 — the website keeps no order history, so there is no copy to show:
     // a failed read says its one line where the list would be, on a first read and on
@@ -278,6 +282,7 @@ export default function OrdersPage({ website = WEBSITE }) {
     if (statusTab === 'draft') {
       return loadParkedOrders()
         .then(({ drafts: parked, fromCache, error }) => {
+          if (website && fromCache && !isLatest()) return;
           if (website && fromCache && parked.length === 0) { showReadFailure(error); return; }
           setFromLocalHistory(fromCache);
           setLoadError('');
@@ -319,7 +324,7 @@ export default function OrdersPage({ website = WEBSITE }) {
         }
       })
       .catch(async (err) => {
-        if (website) { showReadFailure(err); return; }
+        if (website) { if (isLatest()) showReadFailure(err); return; }
         // Slice 3.2 — the Orders Amnesia fix. This used to be a bare error toast that
         // left the directory empty, so relaunching the tablet during an outage erased
         // every past sale from view. The device now syncs the FULL order history ahead
@@ -342,7 +347,7 @@ export default function OrdersPage({ website = WEBSITE }) {
         }
       })
       .finally(() => { if (!silent) setLoading(false); });
-  }, [statusTab, fromDate, toDate, debouncedSearch, page, pageSize, addToast, website]);
+  }, [statusTab, fromDate, toDate, debouncedSearch, page, pageSize, addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => { loadRef.current = load; }, [load]);
@@ -352,10 +357,15 @@ export default function OrdersPage({ website = WEBSITE }) {
   // outage instead of silently emptying (criterion 5.1). It used to fall back to this
   // device's synced order history, which by construction never contains a draft.
   const loadDrafts = useCallback(() => {
+    const isLatest = startDraftsRead();
     return loadParkedOrders()
-      .then(({ drafts: parked, fromCache }) => { setDrafts(parked); setDraftsHeld(fromCache); })
+      .then(({ drafts: parked, fromCache }) => {
+        if (website && fromCache && !isLatest()) return;
+        setDrafts(parked);
+        setDraftsHeld(fromCache);
+      })
       .catch(() => setDrafts([]));
-  }, []);
+  }, [website, startDraftsRead]);
 
   useEffect(() => { loadDrafts(); }, [loadDrafts]);
   useEffect(() => { loadDraftsRef.current = loadDrafts; }, [loadDrafts]);

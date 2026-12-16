@@ -19,6 +19,7 @@ import { useShowEverything } from '../../config/showEverything';
 import PrinterPicker from './PrinterPicker';
 import { orderRef } from '../../utils/orderRef';
 import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 import {
   getReceipt, putOrderSnapshot, updateLocalOrder, transitionLocalOrder,
   canTransitionOffline, isOrderUnsynced,
@@ -208,6 +209,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
   // The same gate, as it stands when a re-read that was already under way comes back.
   const hasUnsavedEditsRef = useRef(hasUnsavedEdits);
   useEffect(() => { hasUnsavedEditsRef.current = hasUnsavedEdits; }, [hasUnsavedEdits]);
+  const startRead = useLatestRead();
 
   const {
     handlePrint, printing,
@@ -238,6 +240,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
   // operator is actively looking at.
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
     return api.get(`/orders/${id}`)
       .then((o) => {
         // ADR 0015 §4 — every order this device has ever SEEN is held in full, not just
@@ -275,6 +278,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
         }
         if (err.status === 404) setNotFound(true);
         else if (website) {
+          if (!isLatest()) return;
           // The website holds no copy: a read that failed, first or repeated, leaves its
           // one line in place of the order (the card below), never an order it could
           // not re-read. One that fails behind unsaved input waits for the screen to be
@@ -288,7 +292,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
         }
       })
       .finally(() => { if (!silent) setLoading(false); });
-  }, [id, addToast, adoptAuthoritativeOrder, website]);
+  }, [id, addToast, adoptAuthoritativeOrder, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
 
