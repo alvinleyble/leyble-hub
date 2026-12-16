@@ -18,7 +18,8 @@
 //   reading.old    the last good reading is older than the last weekday reading that should
 //                  have happened (arDaily/schedule.js latestClosedWeekday), or the daily
 //                  reading has failed or stopped since it (arDaily/job.js dailyStatus)
-//   last_payment   the store's newest payment the AR has shown (Q9)
+//   last_payment   the store's newest payment the AR has shown, applied or still held
+//                  open (Q9)
 //   weeks          billed and paid, week by week (Monday to Sunday), from the week of the
 //                  first statement the AR was read for (Q2, Q11). Billed: the bills under a
 //                  Delivery No. by Doc. Date, less that Delivery No.'s credits — a line the
@@ -118,16 +119,18 @@ function weeklyHistory({ check, documents, from, today }) {
   return weeks;
 }
 
-/** The store's newest payment among every document the AR has shown. */
-function lastPayment(documents, unapplied = []) {
-  // A payment the AR still holds open has not been taken off any bill yet, so it is not
-  // "already deducted" (Q9): the line names the last one the AR has applied.
-  const held = new Set(unapplied.map((p) => p.document_no));
+/**
+ * The store's newest payment among every document the AR has shown, applied or not (Q9).
+ * One the AR still holds open counts too: its ticked bills are already out of the AR's
+ * total, so it is already deducted. Once applied the AR re-numbers it but keeps its
+ * Reference No. and Doc. Date, so the two copies name the same day and amount: one line.
+ */
+function lastPayment(documents) {
   let best = null;
   for (const d of documents || []) {
     const amount = cents(d.invoice_amount);
     const day = dayOf(d.doc_date);
-    if (!day || held.has(d.document_no) || !isOwnPayment({ ...d, amount })) continue;
+    if (!day || !isOwnPayment({ ...d, amount })) continue;
     if (!best || day > best.doc_date) best = { amount: -amount, doc_date: day };
   }
   return best;
@@ -174,7 +177,7 @@ function arDashboard({ check, documents = [], readings = [], daily = null, now }
     past_due: null,
     unapplied: false,
     badge: null,
-    last_payment: lastPayment(documents, check?.payments?.payment_documents || []),
+    last_payment: lastPayment(documents),
     weeks: weeklyHistory({ check, documents, from: first, today }),
   };
   if (!check?.statement || !check.payments) return base;
