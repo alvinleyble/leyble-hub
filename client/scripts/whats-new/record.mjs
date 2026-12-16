@@ -4,6 +4,7 @@
 //
 //   cd client && node scripts/whats-new/record.mjs            # remake every clip
 //   cd client && node scripts/whats-new/record.mjs --frames /tmp/frames   # keep frames
+//   cd client && node scripts/whats-new/record.mjs --only 8-the-ar-tab.webp  # one clip, the rest kept
 //
 // Drives the real app in Chrome at 1280 × 800 (the tablet held sideways), against the
 // made-up server in mockApi.mjs and the stand-in text reader, draws the arrows, boxes and
@@ -27,6 +28,8 @@ const CLIPS_DIR = path.join(CLIENT_ROOT, 'src/whatsNew/clips');
 // Written here first, and moved over the old clips only once every clip is made.
 const NEW_CLIPS_DIR = path.join(os.tmpdir(), `whats-new-clips-${process.pid}`);
 const argFrames = process.argv.indexOf('--frames');
+const argOnly = process.argv.indexOf('--only');
+const ONLY = argOnly > 0 ? process.argv[argOnly + 1] : null;
 const FRAMES_DIR = argFrames > 0 ? process.argv[argFrames + 1] : path.join(os.tmpdir(), `whats-new-frames-${process.pid}`);
 
 // ── The made-up papers ───────────────────────────────────────────────────────
@@ -122,127 +125,151 @@ async function main() {
   const { page } = h;
   const rec = recorder(page);
   try {
-    await page.goto(`${h.url}/incoming`);
-    await page.waitForSelector('[data-testid="new-siv"]');
-    await useStandInReader(page, truck.papers, { readMs: 900 });
-    await page.waitForTimeout(300);
+    // With --only 8-the-ar-tab.webp, slides 1–7 are skipped and their clips kept.
+    if (ONLY !== '8-the-ar-tab.webp') {
+      await page.goto(`${h.url}/incoming`);
+      await page.waitForSelector('[data-testid="new-siv"]');
+      await useStandInReader(page, truck.papers, { readMs: 900 });
+      await page.waitForTimeout(300);
 
-    // 1 — + New SIV, then Camera or Gallery, then Done: the photos go to To enter, and
-    // Open there reads them.
-    await rec.hold(1200);
-    await rec.draw([{ box: '[data-testid="new-siv"]', label: 'Tap here', side: 'below', gap: 120 }], 1600);
-    await rec.tap('[data-testid="new-siv"]');
-    await page.waitForSelector('[data-testid="new-siv-menu"]');
-    await rec.hold(500);
-    await rec.draw([{ box: '[data-testid="new-siv-camera"]', label: 'Take photos', side: 'left', gap: 90 }], 1300);
-    await rec.draw([{ box: '[data-testid="new-siv-gallery"]', label: 'Or choose them', side: 'left', gap: 90 }], 1300);
-    await rec.tap('[data-testid="new-siv-gallery"]');
-    await page.waitForSelector('[data-testid="phototake-photos"]');
-    await rec.hold(700);
-    await waitForText(page, '[data-testid="phototake-status"]', 'Sent to To enter.');
-    await page.waitForTimeout(300);
-    await rec.tap('[data-testid="phototake-done"]', { before: [{ box: '[data-testid="phototake-done"]', label: 'Then Done', side: 'left', gap: 90 }], ms: 1400 });
-    await waitForText(page, '[data-testid="incoming-to-enter"]', 'To enter (1)');
-    await page.waitForTimeout(300);
-    await rec.draw([{ box: '[data-testid="incoming-to-enter"]', label: 'They wait here', side: 'right', gap: 90 }], 1800);
-    await rec.tap('[data-testid="incoming-to-enter"]');
-    await page.waitForSelector('[data-testid="toenter-open"]');
-    await page.waitForTimeout(800);
-    await rec.hold(700);
-    await rec.tap('[data-testid="toenter-open"]', { before: [{ box: '[data-testid="toenter-open"]', label: 'Open, on any device', side: 'right', gap: 90 }], ms: 1600 });
-    await page.waitForSelector('[data-testid="photofill-page"]', { timeout: 30000 });
-    for (let i = 0; i < 4; i += 1) { await page.waitForTimeout(250); await rec.hold(450); }
-    await page.waitForSelector('[data-testid="photofill-picked-ready"]', { timeout: 30000 });
+      // 1 — + New SIV, then Camera or Gallery, then Done: the photos go to To enter, and
+      // Open there reads them.
+      await rec.hold(1200);
+      await rec.draw([{ box: '[data-testid="new-siv"]', label: 'Tap here', side: 'below', gap: 120 }], 1600);
+      await rec.tap('[data-testid="new-siv"]');
+      await page.waitForSelector('[data-testid="new-siv-menu"]');
+      await rec.hold(500);
+      await rec.draw([{ box: '[data-testid="new-siv-camera"]', label: 'Take photos', side: 'left', gap: 90 }], 1300);
+      await rec.draw([{ box: '[data-testid="new-siv-gallery"]', label: 'Or choose them', side: 'left', gap: 90 }], 1300);
+      await rec.tap('[data-testid="new-siv-gallery"]');
+      await page.waitForSelector('[data-testid="phototake-photos"]');
+      await rec.hold(700);
+      await waitForText(page, '[data-testid="phototake-status"]', 'Sent to To enter.');
+      await page.waitForTimeout(300);
+      await rec.tap('[data-testid="phototake-done"]', { before: [{ box: '[data-testid="phototake-done"]', label: 'Then Done', side: 'left', gap: 90 }], ms: 1400 });
+      await waitForText(page, '[data-testid="incoming-to-enter"]', 'To enter (1)');
+      await page.waitForTimeout(300);
+      await rec.draw([{ box: '[data-testid="incoming-to-enter"]', label: 'They wait here', side: 'right', gap: 90 }], 1800);
+      await rec.tap('[data-testid="incoming-to-enter"]');
+      await page.waitForSelector('[data-testid="toenter-open"]');
+      await page.waitForTimeout(800);
+      await rec.hold(700);
+      await rec.tap('[data-testid="toenter-open"]', { before: [{ box: '[data-testid="toenter-open"]', label: 'Open, on any device', side: 'right', gap: 90 }], ms: 1600 });
+      await page.waitForSelector('[data-testid="photofill-page"]', { timeout: 30000 });
+      for (let i = 0; i < 4; i += 1) { await page.waitForTimeout(250); await rec.hold(450); }
+      await page.waitForSelector('[data-testid="photofill-picked-ready"]', { timeout: 30000 });
+      await page.waitForTimeout(600);
+      await rec.hold(1500);
+      rec.finish('1-add-papers.webp');
+
+      // 2 — What was picked: the summary over the photos.
+      await rec.hold(800);
+      await rec.draw([{ box: '[data-testid="photofill-picked"]', label: 'What the app found', side: 'below', gap: 300, dx: 120 }], 2600);
+      await rec.draw([{ box: '[data-testid="photofill-page"]', label: 'Set aside, not entered', side: 'below', gap: 210, dx: 260 }], 2600);
+      rec.finish('2-what-was-picked.webp');
+
+      // 3 — One card per SIV.
+      await scrollTo(page, '[data-testid="review-siv"]');
+      await rec.hold(900);
+      await rec.draw([{ box: '[data-testid="review-paper-status"]', label: 'Clean', side: 'left', gap: 90 }], 2200);
+      await rec.draw([{ box: '[data-testid="review-delivery-no"]', label: 'Its Delivery No', side: 'right', gap: 90 }], 2200);
+      await rec.draw([{ box: '[data-testid="review-siv-toggle"]', label: 'Every value, to check', side: 'below', gap: 70, dx: 320 }], 2200);
+      rec.finish('3-one-card-per-siv.webp');
+
+      // 4 — Returns suggested from the handwritten box.
+      await scrollTo(page, '[data-testid="suggested-returns"]', 'center');
+      await rec.hold(900);
+      await rec.draw([{ box: '[data-testid="suggested-returns"]', label: 'Read from the RETURNS box', side: 'above', gap: 40 }], 2600);
+      await rec.tap('[data-testid="suggested-returns-use"]', { before: [{ box: '[data-testid="suggested-returns-use"]', label: 'Tap to use them', side: 'right', gap: 90 }] });
+      await page.waitForTimeout(500);
+      await scrollTo(page, '[data-testid="returns-section"]', 'start');
+      await rec.hold(900);
+      await rec.draw([{ box: '[data-testid="returns-section"]', label: 'Now in Returns', side: 'left', gap: -620 }], 2400);
+      rec.finish('4-returns-suggested.webp');
+
+      // 5 — What the AR should ask.
+      await scrollTo(page, '[data-testid="amount-to-pay"]', 'center');
+      await rec.hold(900);
+      await rec.draw([{ box: '[data-testid="amount-result"]', label: 'Compare with the AR', side: 'above', gap: 40, dx: -200 }], 2800);
+      await rec.draw([{ box: '[data-testid="amount-due"]', label: 'Due date', side: 'above', gap: 40, dx: 200 }], 2200);
+      rec.finish('5-what-the-ar-should-ask.webp');
+
+      // 6 — Confirm, and the one product question.
+      await rec.draw([{ box: '[data-testid="photofill-confirm"]', label: 'Tap Confirm', side: 'left', gap: 90 }], 1800);
+      await rec.tap('[data-testid="photofill-confirm"]');
+      await page.waitForSelector('[data-testid="siv-match-question"]');
+      await page.waitForTimeout(400);
+      await rec.hold(900);
+      const pick = (await page.$('[data-testid="siv-match-suggested"]')) ? '[data-testid="siv-match-suggested"]' : '[data-testid="siv-match-candidate"]';
+      await rec.draw([{ box: pick, label: 'The likely product', side: 'left', gap: 90 }], 2200);
+      await rec.tap(pick);
+      await page.waitForTimeout(200);
+      await rec.tap('[data-testid="siv-match-remember"]', { before: [{ box: '[data-testid="siv-match-remember"]', label: 'Remembered', side: 'right', gap: 90 }], ms: 1400 });
+      await page.waitForSelector('[data-testid="photofill-result"]', { timeout: 30000 });
+      await page.waitForTimeout(500);
+      await rec.hold(900);
+      await rec.draw([{ box: '[data-testid="photofill-result"] > div', label: 'Entered, stock is up', side: 'right', gap: 60 }], 2800);
+      rec.finish('6-confirm.webp');
+
+      // 7 — Finish later: another SIV's photos, taken as on slide 1 (not recorded again),
+      // opened from To enter and closed before Confirm; they wait in To enter, Open here.
+      await page.click('[data-testid="photofill-done"]');
+      await page.waitForSelector('[data-testid="toenter-empty"]');
+      await page.getByRole('button', { name: 'Incoming Supplies' }).click();
+      await page.waitForSelector('[data-testid="new-siv"]');
+      await useStandInReader(page, later.papers, { readMs: 400 });
+      await page.click('[data-testid="new-siv"]');
+      await page.waitForSelector('[data-testid="new-siv-gallery"]');
+      await page.click('[data-testid="new-siv-gallery"]');
+      await waitForText(page, '[data-testid="phototake-status"]', 'Sent to To enter.');
+      await page.click('[data-testid="phototake-done"]');
+      await waitForText(page, '[data-testid="incoming-to-enter"]', 'To enter (1)');
+      await page.click('[data-testid="incoming-to-enter"]');
+      await page.waitForSelector('[data-testid="toenter-open"]');
+      await page.waitForTimeout(800);
+      await rec.hold(900);
+      await rec.tap('[data-testid="toenter-open"]');
+      await page.waitForSelector('[data-testid="photofill-picked-ready"]', { timeout: 30000 });
+      await page.waitForTimeout(600);
+      await rec.hold(1200);
+      await rec.tap('[data-testid="photofill-close"]', { before: [{ box: '[data-testid="photofill-close"]', label: 'Not now? Close it', side: 'left', gap: 90 }], ms: 1600 });
+      await waitForText(page, '[data-testid="toenter-set-status"]', 'Open here');
+      await page.waitForTimeout(600);
+      await rec.hold(800);
+      await rec.draw([{ box: '[data-testid="toenter-set"]', label: 'Waiting in To enter', side: 'right', gap: 90 }], 2200);
+      await rec.draw([{ box: '[data-testid="toenter-open"]', label: 'Pick up where you left off', side: 'below', gap: 90 }], 3000);
+      rec.finish('7-finish-later.webp');
+    }
+
+    // 8 — The Dashboard's AR tab: what the AR asks, what to pay by the week's last
+    // banking day, a bill gone late, and billed and paid by week.
+    await page.goto(`${h.url}/dashboard`);
+    await page.waitForSelector('[data-testid="dashboard-tab-ar"]');
     await page.waitForTimeout(600);
-    await rec.hold(1500);
-    rec.finish('1-add-papers.webp');
-
-    // 2 — What was picked: the summary over the photos.
-    await rec.hold(800);
-    await rec.draw([{ box: '[data-testid="photofill-picked"]', label: 'What the app found', side: 'below', gap: 300, dx: 120 }], 2600);
-    await rec.draw([{ box: '[data-testid="photofill-page"]', label: 'Set aside, not entered', side: 'below', gap: 210, dx: 260 }], 2600);
-    rec.finish('2-what-was-picked.webp');
-
-    // 3 — One card per SIV.
-    await scrollTo(page, '[data-testid="review-siv"]');
     await rec.hold(900);
-    await rec.draw([{ box: '[data-testid="review-paper-status"]', label: 'Clean', side: 'left', gap: 90 }], 2200);
-    await rec.draw([{ box: '[data-testid="review-delivery-no"]', label: 'Its Delivery No', side: 'right', gap: 90 }], 2200);
-    await rec.draw([{ box: '[data-testid="review-siv-toggle"]', label: 'Every value, to check', side: 'below', gap: 70, dx: 320 }], 2200);
-    rec.finish('3-one-card-per-siv.webp');
-
-    // 4 — Returns suggested from the handwritten box.
-    await scrollTo(page, '[data-testid="suggested-returns"]', 'center');
-    await rec.hold(900);
-    await rec.draw([{ box: '[data-testid="suggested-returns"]', label: 'Read from the RETURNS box', side: 'above', gap: 40 }], 2600);
-    await rec.tap('[data-testid="suggested-returns-use"]', { before: [{ box: '[data-testid="suggested-returns-use"]', label: 'Tap to use them', side: 'right', gap: 90 }] });
+    await rec.draw([{ box: '[data-testid="dashboard-tab-ar"]', label: 'Tap AR', side: 'below', gap: 90 }], 1800);
+    await rec.tap('[data-testid="dashboard-tab-ar"]');
+    await page.waitForSelector('[data-testid="dashboard-ar"]');
     await page.waitForTimeout(500);
-    await scrollTo(page, '[data-testid="returns-section"]', 'start');
     await rec.hold(900);
-    await rec.draw([{ box: '[data-testid="returns-section"]', label: 'Now in Returns', side: 'left', gap: -620 }], 2400);
-    rec.finish('4-returns-suggested.webp');
-
-    // 5 — What the AR should ask.
-    await scrollTo(page, '[data-testid="amount-to-pay"]', 'center');
-    await rec.hold(900);
-    await rec.draw([{ box: '[data-testid="amount-result"]', label: 'Compare with the AR', side: 'above', gap: 40, dx: -200 }], 2800);
-    await rec.draw([{ box: '[data-testid="amount-due"]', label: 'Due date', side: 'above', gap: 40, dx: 200 }], 2200);
-    rec.finish('5-what-the-ar-should-ask.webp');
-
-    // 6 — Confirm, and the one product question.
-    await rec.draw([{ box: '[data-testid="photofill-confirm"]', label: 'Tap Confirm', side: 'left', gap: 90 }], 1800);
-    await rec.tap('[data-testid="photofill-confirm"]');
-    await page.waitForSelector('[data-testid="siv-match-question"]');
-    await page.waitForTimeout(400);
-    await rec.hold(900);
-    const pick = (await page.$('[data-testid="siv-match-suggested"]')) ? '[data-testid="siv-match-suggested"]' : '[data-testid="siv-match-candidate"]';
-    await rec.draw([{ box: pick, label: 'The likely product', side: 'left', gap: 90 }], 2200);
-    await rec.tap(pick);
-    await page.waitForTimeout(200);
-    await rec.tap('[data-testid="siv-match-remember"]', { before: [{ box: '[data-testid="siv-match-remember"]', label: 'Remembered', side: 'right', gap: 90 }], ms: 1400 });
-    await page.waitForSelector('[data-testid="photofill-result"]', { timeout: 30000 });
-    await page.waitForTimeout(500);
-    await rec.hold(900);
-    await rec.draw([{ box: '[data-testid="photofill-result"] > div', label: 'Entered, stock is up', side: 'right', gap: 60 }], 2800);
-    rec.finish('6-confirm.webp');
-
-    // 7 — Finish later: another SIV's photos, taken as on slide 1 (not recorded again),
-    // opened from To enter and closed before Confirm; they wait in To enter, Open here.
-    await page.click('[data-testid="photofill-done"]');
-    await page.waitForSelector('[data-testid="toenter-empty"]');
-    await page.getByRole('button', { name: 'Incoming Supplies' }).click();
-    await page.waitForSelector('[data-testid="new-siv"]');
-    await useStandInReader(page, later.papers, { readMs: 400 });
-    await page.click('[data-testid="new-siv"]');
-    await page.waitForSelector('[data-testid="new-siv-gallery"]');
-    await page.click('[data-testid="new-siv-gallery"]');
-    await waitForText(page, '[data-testid="phototake-status"]', 'Sent to To enter.');
-    await page.click('[data-testid="phototake-done"]');
-    await waitForText(page, '[data-testid="incoming-to-enter"]', 'To enter (1)');
-    await page.click('[data-testid="incoming-to-enter"]');
-    await page.waitForSelector('[data-testid="toenter-open"]');
-    await page.waitForTimeout(800);
-    await rec.hold(900);
-    await rec.tap('[data-testid="toenter-open"]');
-    await page.waitForSelector('[data-testid="photofill-picked-ready"]', { timeout: 30000 });
-    await page.waitForTimeout(600);
-    await rec.hold(1200);
-    await rec.tap('[data-testid="photofill-close"]', { before: [{ box: '[data-testid="photofill-close"]', label: 'Not now? Close it', side: 'left', gap: 90 }], ms: 1600 });
-    await waitForText(page, '[data-testid="toenter-set-status"]', 'Open here');
-    await page.waitForTimeout(600);
+    await rec.draw([{ box: '[data-testid="dashboard-ar-owed"]', label: 'What the AR asks', side: 'below', gap: 70 }], 2400);
+    await rec.draw([{ box: '[data-testid="dashboard-ar-week"]', label: 'Pay this by that day', side: 'below', gap: 70 }], 2600);
+    await rec.draw([{ box: '[data-testid="dashboard-ar-past-due"]', label: 'A bill gone late', side: 'below', gap: 90 }], 2400);
+    await scrollTo(page, '[data-testid="dashboard-ar-weeks"]', 'start');
     await rec.hold(800);
-    await rec.draw([{ box: '[data-testid="toenter-set"]', label: 'Waiting in To enter', side: 'right', gap: 90 }], 2200);
-    await rec.draw([{ box: '[data-testid="toenter-open"]', label: 'Pick up where you left off', side: 'below', gap: 90 }], 3000);
-    rec.finish('7-finish-later.webp');
+    await rec.draw([{ box: '[data-testid="dashboard-ar-weeks"] > div:nth-child(2)', label: 'Billed and paid, each week', side: 'above', gap: 30 }], 2800);
+    rec.finish('8-the-ar-tab.webp');
   } finally {
     if (h.unknown.length) console.log(`Requests the made-up server had no answer for:\n  ${h.unknown.join('\n  ')}`);
     await h.close();
     if (argFrames < 0) rmSync(FRAMES_DIR, { recursive: true, force: true });
   }
-  // Only the latest showcase is kept (ADR 0025 decision 2): the old clips go, all of them.
+  // Only the latest showcase is kept (ADR 0025 decision 2): the old clips go, all of them
+  // (with --only, just the one clip is replaced).
   mkdirSync(CLIPS_DIR, { recursive: true });
-  for (const f of readdirSync(CLIPS_DIR)) rmSync(path.join(CLIPS_DIR, f));
+  if (!ONLY) for (const f of readdirSync(CLIPS_DIR)) rmSync(path.join(CLIPS_DIR, f));
   for (const f of readdirSync(NEW_CLIPS_DIR)) {
+    if (ONLY && f !== ONLY) continue;
     writeFileSync(path.join(CLIPS_DIR, f), readFileSync(path.join(NEW_CLIPS_DIR, f)));
   }
   rmSync(NEW_CLIPS_DIR, { recursive: true, force: true });

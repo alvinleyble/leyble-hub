@@ -34,7 +34,9 @@ It starts the app's own Vite server, drives it in Chrome (`/usr/bin/google-chrom
 1280 × 800 — the tablet held sideways — and writes one looping animated WebP per slide.
 Only once every clip is made does it delete **all** the old clips in
 `client/src/whatsNew/clips/` and put the new ones there. `--frames` keeps the frames, to
-look through; without it they are thrown away. It needs ffmpeg built with libwebp.
+look through; without it they are thrown away. `--only <clip>` writes just that one clip
+and keeps every other clip as it is; `--only 8-the-ar-tab.webp` also skips the paper scenes
+before it, since the Dashboard's AR tab needs none. It needs ffmpeg built with libwebp.
 
 What the script gives you:
 

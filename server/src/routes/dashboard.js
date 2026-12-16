@@ -2,6 +2,7 @@ const express = require('express');
 const db = require('../db');
 const { requireAuth } = require('../middleware/auth');
 const { computeSalesDashboard } = require('../lib/salesDashboard');
+const { loadArDashboard } = require('../lib/arDashboard');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -24,6 +25,18 @@ router.get('/', async (req, res, next) => {
       ),
     ]);
     res.json({ ...sales, low_stock: lowStock });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/dashboard/ar — the AR tab (lib/arDashboard.js): what the AR asks, what to
+// pay by the paying week's last banking day, past due, and billed and paid by week. Its
+// own read, apart from GET / so paging the Sales months never reads the AR again; the
+// client asks for it on every Dashboard load, since the tab button carries its badge.
+router.get('/ar', async (req, res, next) => {
+  try {
+    res.json(await loadArDashboard(db));
   } catch (err) {
     next(err);
   }

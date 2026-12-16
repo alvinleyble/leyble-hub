@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useRefreshListener } from '../../offline/refresh';
 import { api } from '../../api/client';
 import { useToast } from '../../components/ui/Toast';
@@ -92,7 +92,13 @@ export default function IncomingPage({ now: nowProp } = {}) {
   // papers again and shows the ones just added.
   const [photosClosed, setPhotosClosed] = useState(0);
   // The AR itself, inside the app: sign in, and its statement is read and kept.
-  const [partnerKonnect, setPartnerKonnect] = useState(false);
+  // The Dashboard's AR tab opens it straight from its "Read AR now" link.
+  const location = useLocation();
+  const [partnerKonnect, setPartnerKonnect] = useState(Boolean(location.state?.openAr));
+  useEffect(() => {
+    // Once opened, forget the ask, so going back to Incoming later does not reopen it.
+    if (location.state?.openAr) navigate(location.pathname, { replace: true, state: null });
+  }, [location, navigate]);
   const [arCheck, setArCheck] = useState(null);
 
   // ADR 0015 §9 — both lists read offline from the copy held last. The find box and
