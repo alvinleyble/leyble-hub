@@ -5,9 +5,12 @@
 // signed-out visit. As on the real site, a sign-in lands on the portal home on the sign-in
 // port (/Default), and the pages under /arssc_new/ open only after its "View Invoices &
 // Make Payments" link (/arssc_new/Default.aspx?t=…) has been loaded: straight from the
-// home, the statement answers with SessionExpired.aspx. Its "Log out" link
-// (/Logout.aspx) ends the session. Every login, customer, document number and amount
-// here is invented.
+// home, the statement answers with SessionExpired.aspx. The link redirects to
+// meps_ar_acct_payable_blnk.aspx, which, as on the real site, answers 403 ("Access is
+// denied", before any session is looked at) to a request that carries no Referer: the
+// phone's loadUrl sends none, nor does the server's reading, and both go on to the
+// statement. Its "Log out" link (/Logout.aspx) ends the session. Every login, customer,
+// document number and amount here is invented.
 //
 // Its statement is the sample one and one more ordinary bill, 0819000104, with the same
 // day and amount as the line an offset left under 0819000099: the on-device test enters
@@ -23,8 +26,8 @@
 //   node fixtures/partnerkonnect-site.mjs            listens on 18007 and 18443
 //
 // Test controls, on the signed-in port: GET /__test/state (what the site saw: sign-ins,
-// sign-outs, every request and whether it carried a session, every post's field NAMES),
-// POST /__test/config { password, statement: 'normal' | 'changed-header',
+// sign-outs, every request and whether it carried a session and a Referer, every post's
+// field NAMES), POST /__test/config { password, statement: 'normal' | 'changed-header',
 // signInPage: 'normal' | 'changed', signInAnswer: 'normal' | 'unclear' | 'drop' |
 // 'elsewhere', loginRedirect: 'none' | 'elsewhere', formAction, signInDelayMs (the
 // sign-in answers that much later, at most 20 s), signOut: 'link' | 'postback' (the
@@ -45,6 +48,13 @@ export const STATEMENT_ROWS = [
 ];
 export const STATEMENT_TOTALS = { ...SAMPLE_TOTALS, invoice_amount: '98,040.35', open_amount: '88,040.35' };
 export const STATEMENT_AS_OF = '12/01/26';
+
+// IIS's own page for a 403, as the real site sends it for the landing page above.
+const accessDeniedPage = () => `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml"><head><meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1"/>
+<title>403 - Forbidden: Access is denied.</title></head><body><div id="header"><h1>Server Error</h1></div>
+<div id="content"><fieldset><h2>403 - Forbidden: Access is denied.</h2>
+<h3>You do not have permission to view this directory or page using the credentials that you supplied.</h3></fieldset></div></body></html>`;
 
 const CHANGED_HEADERS = ['Doc. Date', 'Document No.', 'Reference No.', 'Assignment No.', 'Due Date',
   'Invoice Amount', 'Amount Paid', 'Offsetting Amount', 'Balance', 'Payment Amount'];
@@ -84,7 +94,7 @@ export async function startMadeUpAr({ loginPort = 18007, appPort = 18443, listen
     entries: new Map(),  // the link's one-time query → its session
     signIns: [],      // { ok, at }
     signOuts: 0,
-    requests: [],     // { port, path, method, query, session: 'none' | 'valid' | 'stale' }
+    requests: [],     // { port, path, method, query, referer, session: 'none' | 'valid' | 'stale' }
     posts: [],        // { port, path, fields: [names only] }
   };
   let LOGIN_PORT = loginPort;
@@ -111,7 +121,9 @@ export async function startMadeUpAr({ loginPort = 18007, appPort = 18443, listen
   }
 
   function note(req, port, url, session) {
-    state.requests.push({ port, path: url.pathname, method: req.method, query: Boolean(url.search), session: session.kind });
+    state.requests.push({
+      port, path: url.pathname, method: req.method, query: Boolean(url.search), referer: Boolean(req.headers.referer), session: session.kind,
+    });
   }
 
   const loginServer = http.createServer(async (req, res) => {
@@ -194,6 +206,9 @@ export async function startMadeUpAr({ loginPort = 18007, appPort = 18443, listen
     }
     if (p === '/arssc_new/sessionexpired.aspx') return send(res, 200, sessionExpiredPage());
     if (!p.startsWith('/arssc_new/')) return send(res, 404, 'Not found');
+    // The real site refuses this one page without a Referer, signed in or not, ahead of
+    // its own session check (its 403 carries no ASP.NET version header).
+    if (p === '/arssc_new/meps_ar_acct_payable_blnk.aspx' && !req.headers.referer) return send(res, 403, accessDeniedPage());
     const expired = () => send(res, 302, '', { Location: `http://${HOST}:${APP_PORT}/arssc_new/SessionExpired.aspx` });
     if (session.kind !== 'valid') return expired();
     if (p === '/arssc_new/default.aspx') {

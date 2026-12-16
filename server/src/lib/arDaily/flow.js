@@ -278,7 +278,13 @@ async function readTheAr({ site, http, login, beforePost }) {
       if (href && site.isAppEntry(href)) {
         const entered = await http.get(href);
         lastPage = entered;
-        if (!isSignedIn(site.kindOf(entered.url)) || entered.status >= 400) throw new ArPageError('the way in did not open');
+        // Where the link lands is checked, not how that page answers: the phone goes on
+        // to the statement from any signed-in page it lands on short of a server error
+        // (PartnerKonnectPlugin's onReceivedHttpError), and so does this. The real AR's
+        // landing page (meps_ar_acct_payable_blnk.aspx) answers 403 to a request with no
+        // Referer, which neither the phone's loadUrl nor this sends; the session is made
+        // by the link itself, and the statement next is the check.
+        if (!isSignedIn(site.kindOf(entered.url)) || entered.status >= 500) throw new ArPageError('the way in did not open');
         signOutPages.push(entered);
       }
     } else {
