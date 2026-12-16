@@ -153,6 +153,8 @@ export function filterActivityRows(rows, { entityType, fromDate, toDate }) {
   );
 }
 
+const NOT_READ = { fromCache: false, cachedAt: null, error: '' };
+
 export default function AuditPage({ website = WEBSITE } = {}) {
   const { addToast } = useToast();
 
@@ -168,11 +170,11 @@ export default function AuditPage({ website = WEBSITE } = {}) {
   const [fromDate, setFromDate]       = useState('');
   const [toDate, setToDate]           = useState('');
 
-  const [fromCache, setFromCache] = useState(false);
-  const [cachedAt, setCachedAt]   = useState(null);
-  // The website only: the one line the open list's failed read left when no copy is
-  // held, shown where that list would be.
-  const [loadError, setLoadError] = useState('');
+  // What each list's own last read left: whether its rows are a held copy and of when,
+  // and, on the website only, the one line of a failed read with no copy held, shown
+  // where that list would be.
+  const [inventoryRead, setInventoryRead] = useState(NOT_READ);
+  const [activityRead, setActivityRead]   = useState(NOT_READ);
 
   // Load product list once (including inactive — old logs may reference them).
   // Offline this comes from the catalogue the tablet already holds, so the product
@@ -209,12 +211,10 @@ export default function AuditPage({ website = WEBSITE } = {}) {
       .then(({ data, fromCache: cached, cachedAt: at }) => {
         const rows = Array.isArray(data) ? data : [];
         setEntries(cached ? filterInventoryRows(rows, { productId, actionType, fromDate, toDate }) : rows);
-        setFromCache(cached);
-        setCachedAt(at);
-        setLoadError('');
+        setInventoryRead({ fromCache: cached, cachedAt: at, error: '' });
       })
       .catch((err) => {
-        if (website) setLoadError(err?.message || 'Failed to load the audit log.');
+        if (website) setInventoryRead({ ...NOT_READ, error: err?.message || 'Failed to load the audit log.' });
         else addToast('Offline and this device has no audit log saved yet — connect once to set it up.', 'error');
       })
       .finally(() => { if (!silent) setLoading(false); });
@@ -247,12 +247,10 @@ export default function AuditPage({ website = WEBSITE } = {}) {
         setActivityEntries(cached
           ? filterActivityRows(rows, { entityType, fromDate: activityFromDate, toDate: activityToDate })
           : rows);
-        setFromCache(cached);
-        setCachedAt(at);
-        setLoadError('');
+        setActivityRead({ fromCache: cached, cachedAt: at, error: '' });
       })
       .catch((err) => {
-        if (website) setLoadError(err?.message || 'Failed to load the activity log.');
+        if (website) setActivityRead({ ...NOT_READ, error: err?.message || 'Failed to load the activity log.' });
         else addToast('Offline and this device has no activity log saved yet — connect once to set it up.', 'error');
       })
       .finally(() => { if (!silent) setActivityLoading(false); });
@@ -291,6 +289,7 @@ export default function AuditPage({ website = WEBSITE } = {}) {
     activityFromDate && { key: 'from', label: `From ${fmtFilterDate(activityFromDate)}`, onRemove: () => setActivityFromDate('') },
     activityToDate && { key: 'to', label: `To ${fmtFilterDate(activityToDate)}`, onRemove: () => setActivityToDate('') },
   ].filter(Boolean);
+  const openRead = tab === 'activity' ? activityRead : inventoryRead;
 
   return (
     <Page>
@@ -319,7 +318,7 @@ export default function AuditPage({ website = WEBSITE } = {}) {
         </Chip>
       </ChipRow>
 
-      {fromCache && !loadError && <OfflineBanner cachedAt={cachedAt} />}
+      {openRead.fromCache && <OfflineBanner cachedAt={openRead.cachedAt} />}
 
       {tab === 'inventory' ? (
         <>
@@ -366,8 +365,8 @@ export default function AuditPage({ website = WEBSITE } = {}) {
             <div className="flex items-center justify-center h-64">
               <Spinner size="lg" />
             </div>
-          ) : loadError ? (
-            <p role="alert" data-testid="audit-load-error" className="text-center text-slate-700 text-base py-20">{loadError}</p>
+          ) : inventoryRead.error ? (
+            <p role="alert" data-testid="audit-load-error" className="text-center text-slate-700 text-base py-20">{inventoryRead.error}</p>
           ) : entries.length === 0 ? (
             <p className="text-center text-slate-500 text-base py-20">
               {hasFilters ? 'No entries match your filters.' : 'No audit entries yet.'}
@@ -513,8 +512,8 @@ export default function AuditPage({ website = WEBSITE } = {}) {
             <div className="flex items-center justify-center h-64">
               <Spinner size="lg" />
             </div>
-          ) : loadError ? (
-            <p role="alert" data-testid="audit-activity-load-error" className="text-center text-slate-700 text-base py-20">{loadError}</p>
+          ) : activityRead.error ? (
+            <p role="alert" data-testid="audit-activity-load-error" className="text-center text-slate-700 text-base py-20">{activityRead.error}</p>
           ) : activityEntries.length === 0 ? (
             <p className="text-center text-slate-500 text-base py-20">
               {hasActivityFilters ? 'No entries match your filters.' : 'No activity recorded yet.'}

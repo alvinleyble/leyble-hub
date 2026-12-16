@@ -384,9 +384,10 @@ the rest is recorded so later pieces start from it.
   last copy held": on Inventory, on Customers, in a draft and an order's Edit (its lists
   and the customer's prices), in the SIV form, on the parked drafts and on the back-office
   screens. With no copy held, the read says its one line where the list would be, as the
-  order screens do: on those screens, on a customer's order history and prices, and on
-  Tickets, the Audit Log, the Coca-Cola articles, Incoming Supplies and To enter. No
-  held-copy line stands beside it.
+  order screens do: on those screens, on a customer's panel, its order history and its
+  prices, and on Tickets, the Audit Log, the Coca-Cola articles, Incoming Supplies and To
+  enter. No held-copy line stands beside it. On the Audit Log each of its two lists says
+  only what its own read left.
 - **On the website a line is priced only from prices that were read** (decision 15). In a
   draft and an order's Edit, until the customer's prices have been read, or a held copy of
   them applied, no product can be added. When their read fails and no copy is held (a

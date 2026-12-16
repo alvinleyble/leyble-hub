@@ -47,8 +47,9 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
   const [saving, setSaving]         = useState(false);
   const [mergeOpen, setMergeOpen]   = useState(false);
   const [fromCache, setFromCache]   = useState(false);
-  // The website only: the one line a failed read of the order history, or of the saved
-  // prices, left, shown in its section.
+  // The website only: the one line a failed read left. Of the customer with no copy held,
+  // in place of the customer; of the order history, or of the saved prices, in its section.
+  const [loadError, setLoadError]     = useState('');
   const [ordersError, setOrdersError] = useState('');
   const [pricesError, setPricesError] = useState('');
 
@@ -104,7 +105,15 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
         // server; the profile itself does not.
         const held = (await getCachedEntity('customers'))
           .find((c) => String(c.id) === String(customerId));
-        if (!held) { addToast('Failed to load customer.', 'error'); return; }
+        if (!held) {
+          if (website) {
+            setCustomer(null);
+            setLoadError(err?.message || 'Failed to load customer.');
+          } else {
+            addToast('Failed to load customer.', 'error');
+          }
+          return;
+        }
         setCustomer(held);
         setOrders([]);
         if (website) setOrdersError(err?.message || 'Failed to load orders.');
@@ -286,7 +295,11 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
           <div className="flex-1 flex items-center justify-center"><Spinner size="lg" /></div>
         ) : !customer ? (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
-            <p className="text-base font-medium text-slate-500">Customer details not available offline.</p>
+            {loadError ? (
+              <p role="alert" data-testid="customer-load-error" className="text-base text-slate-700">{loadError}</p>
+            ) : (
+              <p className="text-base font-medium text-slate-500">Customer details not available offline.</p>
+            )}
             <Button variant="secondary" className="mt-4" onClick={onClose}>
               Close
             </Button>

@@ -25,6 +25,7 @@ import {
 
 const InventoryPage = (await import('../src/pages/inventory/InventoryPage.jsx')).default;
 const CustomersPage = (await import('../src/pages/customers/CustomersPage.jsx')).default;
+const CustomerDetailPanel = (await import('../src/pages/customers/CustomerDetailPanel.jsx')).default;
 const OrderCreateModal = (await import('../src/pages/orders/OrderCreateModal.jsx')).default;
 const DeliveryFormModal = (await import('../src/pages/incoming/DeliveryFormModal.jsx')).default;
 const TicketsPage = (await import('../src/pages/tickets/TicketsPage.jsx')).default;
@@ -103,7 +104,7 @@ const STATES_A_COUNT = /\(0\)|Showing \d|Page \d+ of|\d+ (products?|entr(y|ies))
 let saved = {};
 
 beforeEach(async () => {
-  saved = { get: api.get, post: api.post, patch: api.patch, del: api.del };
+  saved = { get: api.get, post: api.post, patch: api.patch, del: api.del, request: api.request };
   await __resetMemoryBackend();
   await __clearOutbox();
   await __clearBackOfficeCache();
@@ -230,6 +231,61 @@ test('the customer panel outside the website keeps its offline sections (Android
   assert.match(document.body.textContent, /No orders yet\./);
   assert.equal($('customer-orders-error'), null);
   assert.equal($('customer-prices-error'), null);
+  view.unmount();
+});
+
+for (const [how, make, line] of FAILURES) {
+  test(`the customer panel on the website, no copy held, ${how}: one line where the customer would be`, async () => {
+    api.get = async () => [CUSTOMER];
+    const view = page(CustomersPage, true);
+    await settle();
+    failingWith(make);
+    await view.click(view.container.querySelector('[data-testid="customers-row"]'));
+    await settle();
+    assert.equal($('customer-load-error')?.textContent, line);
+    assert.equal(document.body.textContent.split(line).length - 1, 1, 'said once: no toast beside it');
+    assert.doesNotMatch(document.body.textContent, /not available offline|Failed to load customer/);
+    assert.doesNotMatch(document.body.textContent, TABLET_WORDING);
+    view.unmount();
+  });
+}
+
+test('the customer panel on the website: a re-read that fails after a save, no copy held, says its one line in place of the customer', async () => {
+  api.get = async (path) => (path === '/customers/5' ? { ...CUSTOMER, address: 'Old Road', orders: [] } : []);
+  api.request = async (path, options) => {
+    if (options?.method === 'PATCH' && path === '/customers/5') failingWith(FAILURES[0][1]);
+    return {};
+  };
+  const view = mount(React.createElement(CustomerDetailPanel, {
+    customerId: 5, website: true, onClose: () => {}, onSaved: () => {},
+  }));
+  await settle();
+  assert.match(view.text(), /Old Road/);
+  await view.click($('customer-edit-details'));
+  const address = view.container.querySelector('input[value="Old Road"]');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(address, 'New Road');
+    const props = Object.keys(address).find((k) => k.startsWith('__reactProps'));
+    address[props].onChange({ target: { value: 'New Road', type: 'text' } });
+  });
+  await view.click(view.all('button').find((b) => b.textContent.includes('Save Changes')));
+  await settle(80);
+  assert.equal($('customer-load-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.equal(document.body.textContent.split(WEBSITE_NO_CONNECTION_READ_MESSAGE).length - 1, 1, 'said once: no toast beside it');
+  assert.doesNotMatch(document.body.textContent, /Old Road/, 'the details from before the save are not passed off as current');
+  view.unmount();
+});
+
+test('the customer panel outside the website, no copy held, keeps what the tablet says (Android unchanged)', async () => {
+  api.get = async () => [CUSTOMER];
+  const view = page(CustomersPage, false);
+  await settle();
+  api.get = async () => { throw new TypeError('Failed to fetch'); };
+  await view.click(view.container.querySelector('[data-testid="customers-row"]'));
+  await settle();
+  assert.match(document.body.textContent, /Customer details not available offline\./);
+  assert.match(document.body.textContent, /Failed to load customer\./);
+  assert.equal($('customer-load-error'), null);
   view.unmount();
 });
 
@@ -555,6 +611,73 @@ test('the Audit Log on the website: a list with no copy held shows no held-copy 
   await view.click($('audit-tab-inventory'));
   await settle(80);
   assert.match(heldCopyLine(), /Last updated/, 'back on the held list, its line is back');
+  view.unmount();
+});
+
+// The Audit Log with one list's read left waiting: `settle(list)` ends it, here as a
+// read that got no answer. The other list answers at once with its one row.
+const STOCK_ROW = { id: 31, product_name: 'Cola 200ml', sku: 'C-8', action_type: 'manual_adjustment', delta: 2,
+  previous_value: 8, new_value: 10, reason: 'Recount of the shelf', created_at: '2026-12-10T02:00:00.000Z' };
+const ACTIVITY_ROW = { id: 41, entity_type: 'customer', entity_id: 5, action: 'updated',
+  summary: 'Changed the phone number', created_at: '2026-12-10T02:00:00.000Z' };
+function auditWithOneReadWaiting(waiting) {
+  const fail = {};
+  const answer = (list, row) => (list === waiting
+    ? new Promise((_, reject) => { fail[list] = () => reject(FAILURES[1][1]()); })
+    : [row]);
+  api.get = async (path) => {
+    if (path.startsWith('/audit/activity')) return answer('activity', ACTIVITY_ROW);
+    if (path.startsWith('/audit')) return answer('stock', STOCK_ROW);
+    return [];
+  };
+  return (list) => act(async () => { fail[list](); });
+}
+
+test('the Audit Log on the website: the stock list\'s read failing late leaves the activity list as it was read', async () => {
+  const failLate = auditWithOneReadWaiting('stock');
+  const view = page(AuditPage, true);
+  await settle();
+  await view.click($('audit-tab-activity'));
+  await settle(80);
+  assert.match(view.text(), /Changed the phone number/);
+
+  await failLate('stock');
+  await settle(80);
+  assert.match(view.text(), /Changed the phone number/, 'the list that was read stays');
+  assert.equal($('audit-activity-load-error'), null);
+  assert.doesNotMatch(document.body.textContent, new RegExp(WEBSITE_NO_ANSWER_MESSAGE));
+  view.unmount();
+});
+
+test('the Audit Log on the website: the activity list\'s read failing late leaves the stock list as it was read', async () => {
+  const failLate = auditWithOneReadWaiting('activity');
+  const view = page(AuditPage, true);
+  await settle(80);
+  await view.click($('audit-tab-activity'));
+  await view.click($('audit-tab-inventory'));
+  await settle(80);
+  assert.match(view.text(), /Recount of the shelf/);
+
+  await failLate('activity');
+  await settle(80);
+  assert.match(view.text(), /Recount of the shelf/, 'the list that was read stays');
+  assert.equal($('audit-load-error'), null);
+  assert.doesNotMatch(document.body.textContent, new RegExp(WEBSITE_NO_ANSWER_MESSAGE));
+  view.unmount();
+});
+
+test('the Audit Log on the website: a held copy of one list answering late puts no held-copy line over the other', async () => {
+  await writeBackOfficeCache(AUDIT_INVENTORY_CACHE, [STOCK_ROW]);
+  const failLate = auditWithOneReadWaiting('stock');
+  const view = page(AuditPage, true);
+  await settle();
+  await view.click($('audit-tab-activity'));
+  await settle(80);
+
+  await failLate('stock');
+  await settle(80);
+  assert.match(view.text(), /Changed the phone number/);
+  assert.doesNotMatch(view.text(), /Last updated/, 'the activity list was read from the server, not from a copy');
   view.unmount();
 });
 
