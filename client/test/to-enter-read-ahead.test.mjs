@@ -104,7 +104,7 @@ function fakeServer() {
     async request(path, opts = {}) {
       const method = opts.method || 'GET';
       const body = typeof opts.body === 'string' ? JSON.parse(opts.body) : null;
-      calls.push({ method, path, body });
+      calls.push({ method, path, body, timeoutMs: opts.timeoutMs });
       if (!server.online) throw new TypeError('Failed to fetch');
       const url = new URL(path, 'http://x');
       if (method === 'GET' && url.pathname === '/incoming/photo-sets') return server.list();
@@ -624,7 +624,7 @@ test('a page read ahead whose photo another device took out: it is not sent agai
   await retrySecondReadings([page.id]); // its wait is over
   await runSecondReadings();
   await runSecondReadings();
-  const uploads = server.calls.filter((c) => c.method === 'POST' && c.path.startsWith('/incoming/photos?'));
+  const uploads = server.calls.filter((c) => c.method === 'POST' && c.path.startsWith('/incoming/photos?')).map((c) => c.path);
   assert.deepEqual(uploads, [], 'the photo is not sent again');
   assert.deepEqual(server.strays, [], 'no photo is kept on its own');
   assert.equal(server.readCalls.length, before, 'no second reading is paid for again');
@@ -661,6 +661,7 @@ test('a paper the server kept is not sent to be taken out again on every pass', 
   await runReadAhead();
   await runReadAhead();
   assert.equal(dropCalls().length, 1, 'asked once: the server compared the figures and kept it');
+  assert.ok(dropCalls()[0].timeoutMs >= 30_000, 'and given longer than the app\'s usual 5 seconds: the server deletes photos while it answers');
   assert.equal(s.pages.length, 2);
   assert.equal((await toEnterSet(s)).readAhead, true, 'and the set is read, ready to check');
 });

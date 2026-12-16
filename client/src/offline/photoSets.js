@@ -58,6 +58,10 @@ import { listPrepared, loadPrepared, releasePrepared, removePrepared, takePrepar
 const recordKey = (key) => `${PHOTO_SET_PREFIX}${key}`;
 const UPLOAD_TIMEOUT_MS = 60_000;
 const DOWNLOAD_TIMEOUT_MS = 60_000;
+// Taking papers out deletes their photos' bytes on the server, one after another: given
+// the app's usual 5 seconds, a larger one would be told "failed" here while the server
+// went on and took the photos out.
+const DROP_TIMEOUT_MS = 60_000;
 
 /** How many photos the server is told the set has: one more while still being taken. */
 export const photoCount = (rec) => rec.photos.filter((p) => p.state !== 'gone').length + (rec.taking ? 1 : 0);
@@ -717,6 +721,7 @@ export async function dropEnteredPapers(set, found, device = null) {
         device_key: device || await deviceKey(),
         papers: found.map((f) => ({ photo_ids: f.photoIds, figures: f.figures })),
       }),
+      timeoutMs: DROP_TIMEOUT_MS,
     });
     const removed = Array.isArray(out?.removed) ? out.removed : [];
     const answers = Array.isArray(out?.papers) ? out.papers : [];
