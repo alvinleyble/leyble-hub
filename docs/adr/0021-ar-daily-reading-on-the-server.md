@@ -95,10 +95,15 @@ sign-in is unchanged.
 
 ## Not proven against the real AR
 
-Everything here was run against the made-up AR (`e2e/appium/fixtures/partnerkonnect-site.mjs`).
-Taken from the repository and not yet tried on the real site: that it accepts a sign-in
-from where the server lives and from a plain request without the page's scripts; how it
-signs out (the server follows a plain "Log out" link with a GET if the portal shows one,
-and otherwise drops its cookies: if the real AR signs out only through a form, the
-session on the AR is left to expire); and that every box the page hides is hidden by
-the page's own markup rather than by a separate stylesheet the server does not load.
+Everything here was first run against the made-up AR (`e2e/appium/fixtures/partnerkonnect-site.mjs`).
+The first attempt on the real AR (a login saved in Settings) showed three things. The
+AR accepts the server's sign-in, a plain request without the page's scripts, from where
+the server lives. The page the portal home's link lands on
+(`meps_ar_acct_payable_blnk.aspx`) answers 403 to a request with no Referer, signed in
+or not; the phone's screen sends none either and goes on to the statement, and the
+server now does the same instead of stopping there. And the portal signs out only
+through a form (a postback, on the portal home and in the statement's part), so the
+server's session on the AR is left to expire, as the phone's is when its screen drops its
+cookies. Not yet tried on the real site: the statement read by the server, and that every
+box the page hides is hidden by the page's own markup rather than by a separate
+stylesheet the server does not load.
