@@ -380,6 +380,20 @@ export function isParkedForServerError(record) {
   return record?.status === NEEDS_ATTENTION && record.parked_for === PARKED_FOR_SERVER_ERROR;
 }
 
+// The supplier papers: an SIV (`delivery`) and a load manifest. They have no customer,
+// so the customer re-point means nothing for them.
+const PAPER_ENTITIES = new Set(['delivery', 'load_manifest']);
+
+export function isPaperRecord(record) {
+  return PAPER_ENTITIES.has(record?.entity_type);
+}
+
+// A paper the server REFUSED for its data (a 4xx): nothing on the server and nothing
+// added to stock there.
+export function isRefusedPaper(record) {
+  return isPaperRecord(record) && record.status === NEEDS_ATTENTION && !isParkedForServerError(record);
+}
+
 // A 5xx is the server ANSWERING, so it says nothing about the line and never marks the
 // device offline by itself (it used to: the /health watcher then marked the device
 // online again ~7 seconds later and drained into the same 5xx, flipping the status
@@ -800,6 +814,26 @@ export async function patchQueuedPayload(id, patch) {
 }
 
 /**
+ * A person changed their own email (Settings > Profile, ADR 0024). Every record they
+ * saved still names them by the old one in `profile_key`, and the drain looks their token
+ * up by that name — so the records are re-filed under the new email rather than left to
+ * drain under whoever happens to be signed in later. Nothing else about a record changes,
+ * and a record of anyone else is not touched.
+ */
+export async function renameRecordAuthor(fromKey, toKey) {
+  if (!fromKey || !toKey || fromKey === toKey) return 0;
+  let renamed = 0;
+  for (const record of await listRecords()) {
+    if (record.profile_key !== fromKey) continue;
+    const saved = await saveDrainOutcome(record, (current) => (
+      current.profile_key === fromKey ? { profile_key: toKey } : {}
+    ));
+    if (saved) renamed += 1;
+  }
+  return renamed;
+}
+
+/**
  * Re-points a refused outbox record (in the needs-attention list) to a new customer
  * (or applies payload fixes) and re-queues it for the next drain pass (D8). With no
  * updates it re-queues the record exactly as it is ("Send again as is").
@@ -831,6 +865,25 @@ export async function repointRecord(id, { customerId, payloadUpdates } = {}) {
   await saveRecord(record);
   notifyOutboxListeners({ type: 'repoint', record });
   return record;
+}
+
+/**
+ * Removes a paper the server refused (isRefusedPaper) from the attention list — the one
+ * record this list may take away. The refusal means the server holds nothing of it and
+ * added nothing to stock, so removing it loses nothing there (a Delivery No already
+ * entered is the usual reason: the SIV that holds it stays exactly as it is). Anything
+ * else is refused: an order, or a paper still queued or parked for a server error, is
+ * never removed here.
+ */
+export async function removeRefusedPaper(id) {
+  const record = await nativeStore.getJson(outboxKey(id));
+  if (!record) return false;
+  if (!isRefusedPaper(record)) {
+    throw new Error('Only an SIV or load manifest the server refused can be removed.');
+  }
+  await removeRecord(id);
+  notifyOutboxListeners({ type: 'discard' });
+  return true;
 }
 
 // Both answers keep the same durable record and its dependency identity. Only the

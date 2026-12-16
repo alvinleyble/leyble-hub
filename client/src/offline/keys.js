@@ -155,10 +155,15 @@ export function reconcileKey(id) {
 }
 
 // The Settings "Show everything" switch: 'on' brings back every screen and control the
-// trimmed app hides (later order stages, stock counts, Incoming, Personnel, Tickets,
-// Audit Log). Anything else, including no value at all, is off. A device preference,
+// trimmed app hides (later order stages, stock counts, Tickets, Audit Log). Anything else, including no value at all, is off. A device preference,
 // not an account setting: it is never synced and survives logout like the keys above.
 export const SHOW_EVERYTHING_KEY = `${NS}showEverything`;
+
+// The "What's new" showcase (ADR 0025): which showcase each account has already been
+// shown on this device, `{ [account]: showcaseId }`. Device state kept per account, so
+// it survives sign-out and switching like the keys above, and a second person on the
+// same tablet still gets their own once.
+export const WHATS_NEW_SEEN_KEY = `${NS}whatsNew.seen`;
 
 // ── Photo fill (Incoming) — photos of a truckload's papers, kept on this device ──
 //
@@ -170,3 +175,26 @@ export const PHOTO_SESSION_PREFIX = `${NS}photofill.`;
 // storage to its truckload and to the SIV or load manifest it belongs to. The photo
 // files themselves stay where the TextReader bridge put them (files/photos/).
 export const PAPER_PHOTO_PREFIX = `${NS}paperphoto.`;
+// Each read page's trip to the server (offline/secondReadings.js): the id the server
+// kept its photo under, and the second reading of an SIV page, or why there is none yet.
+// One key per page, written only by that module, so it never races the session's own.
+export const SECOND_READING_PREFIX = `${NS}secondread.`;
+// What the server last said: its second reader is off (true) or reads (false).
+export const SECOND_READER_OFF_KEY = `${NS}secondReaderOff`;
+// "To enter" (offline/photoSets.js, migration 071): one key per photo set this device
+// still has work for — photos taken here not yet on the server, a set it holds open, a
+// close not yet sent. The photo files stay where the TextReader bridge put them.
+export const PHOTO_SET_PREFIX = `${NS}photoset.`;
+// This device's own key for holding a set open (never a person: one per install).
+export const PHOTO_SET_DEVICE_KEY = `${NS}photoSetDevice`;
+// What the server last said: its photos are kept for years (R2, ADR 0026), so a waiting
+// paper's photos are not removed here after 14 days.
+export const PHOTOS_KEPT_FOR_YEARS_KEY = `${NS}photosKeptForYears`;
+
+// ── PartnerKonnect (Incoming) — readings that could not reach the server yet ──
+//
+// One key per reading of Coca-Cola's PartnerKonnect statement, kept until the server
+// has it, and sent the next time the PartnerKonnect screen opens. Never the
+// PartnerKonnect login: that is kept only by the native screen, encrypted by Android
+// (PartnerKonnectPlugin.java), and never reaches this storage.
+export const PK_PENDING_PREFIX = `${NS}partnerkonnect.pending.`;

@@ -1,0 +1,22 @@
+-- 067 — Whether each AR document's checkbox is locked, as of the reading that last saw it.
+--
+-- On the AR's Statement of Account every bill row has a checkbox the owners tick to choose
+-- what to pay. A greyed-out (locked) checkbox means the row can no longer be ticked: it is
+-- paid already, or it was ticked for a payment that is still on its way. The page reader
+-- now reads that (and only that — whether a box is ticked is still never read), and the
+-- app works out from it whether a bill is still to pay, has a payment on its way, or is
+-- paid (lib/partnerKonnectPayment.js), on every read and never stored.
+--
+--   partnerkonnect_documents.checkbox_locked   TRUE locked, FALSE not locked, NULL not
+--                                              known: a document last seen by a reading
+--                                              made before this, or by an older phone.
+--
+-- The column follows the same rule as every other document column: a newer reading's
+-- value replaces it, an older reading sent late never does (lib/partnerKonnectReadings.js).
+-- Each reading's own rows (partnerkonnect_readings.rows, JSONB) carry it as `locked`.
+-- Nothing is backfilled: older rows stay NULL, meaning unknown.
+--
+-- Additive and correct standing alone (ADR 0014): a server running the previous code
+-- never reads or writes the column. Guarded so a re-run is a no-op (reference: 040).
+
+ALTER TABLE partnerkonnect_documents ADD COLUMN IF NOT EXISTS checkbox_locked BOOLEAN;

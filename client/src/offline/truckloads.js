@@ -130,6 +130,29 @@ export async function logManifestLocalFirst(payload, target, { profileKey }) {
   return { record, synced: !after, truckloadFields: fields };
 }
 
+/**
+ * Change the day a truck came, for every SIV on it. A truckload on the server is changed
+ * there (it needs a connection); one this device started and has not synced yet carries
+ * the day on each of its waiting papers.
+ *
+ * @param {object} target  { id } on the server, or { client_key } for one started here
+ * @param {string} day     'YYYY-MM-DD'
+ * @param {object} io      { patch: (url, body) => Promise } — api.patch
+ */
+export async function changeTruckloadDay(target, day, { patch }) {
+  if (target && !target._local && target.id && !String(target.id).startsWith('local-')) {
+    return patch(`/incoming/truckloads/${target.id}`, { received_at: day });
+  }
+  const records = await listRecords().catch(() => []);
+  for (const r of records) {
+    if (r.status === QUEUED && target?.client_key && r.payload?.truckload_key === target.client_key) {
+      // A day a person set: never a first guess the AR may replace (migration 060).
+      await patchQueuedPayload(r.id, { received_at: day, day_source: 'person' });
+    }
+  }
+  return null;
+}
+
 /** Load manifests this device entered that have not reached the server yet. */
 export async function queuedManifestsFromOutbox() {
   try {
@@ -167,7 +190,7 @@ const sivSummary = (d) => ({
   id: d.id, delivery_no: d.delivery_no, delivery_no_key: d.delivery_no_key || paperNumberKey(d.delivery_no),
   load_no: d.load_no, load_no_key: d.load_no_key || paperNumberKey(d.load_no), order_no: d.order_no,
   delivery_ref: d.delivery_ref, supplier_name: d.supplier_name, printed_total: d.printed_total,
-  total_rule: d.total_rule, cases_total: d.cases_total, _unsynced: true,
+  total_rule: d.total_rule, cases_total: d.cases_total, created_at: d.created_at || d.queued_at || null, _unsynced: true,
 });
 
 const differs = (s) => Boolean(s.delivery_no && s.printed_total != null && !s.total_rule);
@@ -253,6 +276,45 @@ export async function rememberTruckloadDetail(detail) {
     await writeBackOfficeCache(TRUCKLOAD_DETAILS_CACHE, [detail, ...rest].slice(0, HELD_DETAILS));
   } catch {
     // Convenience only.
+  }
+}
+
+/**
+ * A voided truckload or a voided SIV can be deleted for good (migration 065), on any
+ * device. The list and the list by SIV are held whole and replaced at every live read,
+ * so a deleted one leaves them by itself; the truckloads this device holds opened are
+ * held one by one and would keep it. Given the whole truckload list just read live,
+ * drop the held truckloads it no longer has, and from the rest the voided SIVs it no
+ * longer names (`voided_siv_ids`; a row from an older server carries none and is left
+ * as it is). Never throws.
+ * @param {object[]} liveRows GET /incoming/truckloads, unfiltered
+ */
+export async function forgetDeletedTruckloads(liveRows) {
+  if (!Array.isArray(liveRows)) return;
+  try {
+    const held = await readBackOfficeCache(TRUCKLOAD_DETAILS_CACHE);
+    const details = held?.value;
+    if (!Array.isArray(details) || !details.length) return;
+    const rows = new Map(liveRows.map((r) => [String(r.id), r]));
+    let changed = false;
+    const kept = [];
+    for (const d of details) {
+      const row = rows.get(String(d.id));
+      if (!row) { changed = true; continue; }
+      if (Array.isArray(row.voided_siv_ids) && Array.isArray(d.voided_sivs)) {
+        const still = new Set(row.voided_siv_ids.map(String));
+        const voided = d.voided_sivs.filter((v) => still.has(String(v.id)));
+        if (voided.length !== d.voided_sivs.length) {
+          changed = true;
+          kept.push({ ...d, voided_sivs: voided });
+          continue;
+        }
+      }
+      kept.push(d);
+    }
+    if (changed) await writeBackOfficeCache(TRUCKLOAD_DETAILS_CACHE, kept);
+  } catch {
+    // Convenience only: the next live read tries again.
   }
 }
 

@@ -62,6 +62,9 @@ const COOKIE_ACCOUNT_KEY = 'cookieAccount';
 export const SESSION_SUPERSEDED = 'session_superseded';
 export const SIGNED_OUT_REASON_KEY = 'leyble_signed_out_reason';
 
+// The screens a signed-out device is meant to be on, which a 401 leaves where they are.
+export const SIGNED_OUT_PATHS = ['/login', '/signup'];
+
 // Reads and clears the reason this device was bounced to the login screen, if there was
 // one. One-shot on purpose: it explains the sign-out that just happened, and must not
 // still be sitting there the next time someone opens the app.
@@ -191,7 +194,13 @@ async function request(path, options = {}) {
   // rather than the impersonation header ADR 0017 §5 deleted. A 401 on such a request
   // forgets THAT account's token and nothing else: it is a stale credential for someone
   // who is not even using the device, not a reason to sign the current person out.
-  const { profileKey: _localAuthor, accountKey, ...fetchOptions } = options;
+  //
+  // `timeoutMs` gives one request a longer deadline than REQUEST_TIMEOUT_MS — only for a
+  // call that is slow by its nature (a photo's second reading), never for an order write.
+  // `binary: true` answers with the body as a Blob (a kept photo) instead of JSON.
+  const {
+    profileKey: _localAuthor, accountKey, timeoutMs = REQUEST_TIMEOUT_MS, binary = false, ...fetchOptions
+  } = options;
   const asAccount = Boolean(accountKey);
   const appVer = getAppVersion();
   const appBld = getAppBuild();
@@ -213,7 +222,11 @@ async function request(path, options = {}) {
   // Sign-in and sign-out are the exception in both directions: the login response IS how
   // the browser gets its cookie (it is never stored on a request sent without
   // credentials), and logout has to send the one it is clearing.
-  const isAuthTransition = path === '/auth/login' || path === '/auth/logout';
+  // Sign-up is a sign-in (ADR 0024), and changing your own account answers a fresh
+  // cookie naming the new identity, so both are transitions too.
+  const isSignIn = path === '/auth/login' || path === '/auth/signup';
+  const isOwnAccountChange = path === '/auth/me' && (fetchOptions.method || 'GET').toUpperCase() === 'PATCH';
+  const isAuthTransition = isSignIn || isOwnAccountChange || path === '/auth/logout';
   const cookieAccount = getCookieAccount();
   const cookieNamesSomeoneElse = !isAuthTransition && Boolean(cookieAccount)
     && cookieAccount !== (await getActiveProfile());
@@ -254,7 +267,7 @@ async function request(path, options = {}) {
     let timedOut = false;
     let callerAborted = false;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, REQUEST_TIMEOUT_MS);
+    const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
     let onCallerAbort;
     if (callerSignal) {
       if (callerSignal.aborted) {
@@ -353,7 +366,9 @@ async function request(path, options = {}) {
     await setActiveProfile(null);
     setCookieAccount(null);
     await forgetAccountToken(signedOut);
-    if (window.location.pathname !== '/login') {
+    // The sign-up form (ADR 0024) is a signed-out screen too: the start-up /auth/me
+    // check answers 401 there, and bouncing to /login would make it unreachable.
+    if (!SIGNED_OUT_PATHS.includes(window.location.pathname)) {
       window.location.href = '/login';
     }
     const err = new Error('Unauthenticated');
@@ -362,6 +377,7 @@ async function request(path, options = {}) {
   }
 
   const contentType = res.headers.get('Content-Type') || '';
+  if (binary && res.ok && !contentType.includes('application/json')) return res.blob();
   const data = contentType.includes('application/json') ? await res.json() : null;
 
   if (!res.ok) {
@@ -380,7 +396,7 @@ async function request(path, options = {}) {
   // Persist / clear the token around auth transitions. AuthContext is what files the
   // account into the remembered list (offline/accounts.js); this only moves the ACTIVE
   // token, which is the one every ordinary request rides on.
-  if (path === '/auth/login' && data?.token) {
+  if ((isSignIn || isOwnAccountChange) && data?.token) {
     await setToken(data.token);
     if (data.email) setCookieAccount(data.email);
   }

@@ -6,6 +6,8 @@ import { runSync } from './sync.js';
 import { screenProductMutations } from './productMutations.js';
 import { startForegroundOrderSync, stopForegroundOrderSync } from './foregroundOrderSync.js';
 import { startStuckRecordCleanup } from './stuckRecordCleanup.js';
+import { runSecondReadings } from './secondReadings.js';
+import { runPhotoSets } from './photoSets.js';
 
 // The V2.5 offline core's entry point. startOfflineCore() itself runs unconditionally
 // (G30); individual UI surfaces (the marker, orderRef's receipt-number display) still
@@ -107,6 +109,13 @@ export async function startOfflineCore({ label } = {}) {
       const res = await drainOutbox();
       if (res && res.sent > 0) resetOfflineAdvisory();
     } catch {}
+    // Photos of papers waiting to go to the server, and their second readings
+    // (secondReadings.js): sent by themselves once the line is back. Not awaited — a
+    // reading takes a while, and nothing else here waits on it.
+    runSecondReadings().catch(() => {});
+    // "To enter": photos taken here and not on the server yet, and sets closed here
+    // (photoSets.js) — sent the same way.
+    runPhotoSets().catch(() => {});
   }
 
   if (!timer && typeof setInterval === 'function') {
