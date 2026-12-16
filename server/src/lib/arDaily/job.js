@@ -22,6 +22,15 @@
 //   - A weekday whose window passed with no attempt is recorded as "did not run", for
 //     the latest such day only.
 //
+// A reading started on request (the website's "Read now", migration 076, ADR 0027 #10)
+// is the same attempt, run by the same code, so a refused sign-in forgets the login and
+// stops everything exactly as above. What is its own:
+//   - It never claims its day, so the day's own reading still runs once, by its own rule.
+//   - One reading at a time: it starts nothing while any attempt is unfinished, and the
+//     day's own reading waits for one to end before it claims its day (the two claims
+//     are made under one database lock, so neither can slip past the other).
+//   - Its record says 'read_now' started it, and who asked.
+//
 // Nothing here logs a value: the login exists only inside one attempt, between opening
 // it and building the sign-in post.
 
@@ -155,6 +164,51 @@ async function claim(runner, { day, startedBy, generation }) {
     [day, generation]
   );
   return extra.id;
+}
+
+// The one lock both claims below are made under: a reading started on request, and the
+// day's own. Held only for the claim itself, never for a reading.
+const CLAIM_LOCK = 7610761;
+
+async function underClaimLock(pool, fn) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock($1)', [CLAIM_LOCK]);
+    const out = await fn(client);
+    await client.query('COMMIT');
+    return out;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** Is a reading started on request still unfinished? */
+async function requestRunning(runner) {
+  const { rows } = await runner.query(
+    `SELECT 1 FROM ar_daily_attempts WHERE started_by = 'read_now' AND result IS NULL LIMIT 1`
+  );
+  return rows.length > 0;
+}
+
+/**
+ * Claim a reading started on request. → the attempt's id, or null (a reading is
+ * running: any unfinished attempt, the day's own included). Never claims the day.
+ */
+async function claimRequest(pool, { day, userId, generation }) {
+  return underClaimLock(pool, async (c) => {
+    const { rows: [row] } = await c.query(
+      `INSERT INTO ar_daily_attempts (manila_day, claims_day, started_by, requested_by, login_generation)
+       SELECT $1, FALSE, 'read_now', $2, $3
+        WHERE NOT EXISTS (SELECT 1 FROM ar_daily_attempts WHERE result IS NULL)
+       RETURNING id`,
+      [day, userId ?? null, generation]
+    );
+    return row?.id ?? null;
+  });
 }
 
 async function finish(runner, id, out) {
@@ -296,6 +350,25 @@ async function saveLogin(pool, { user, password, userId, env = process.env, fetc
   return { attemptId, done };
 }
 
+/**
+ * Read the AR now, on a person's request (the website's "Read now"). Refused, with
+ * nothing started, where the reading is off, no usable login is kept, or a reading is
+ * already running. The reading itself finishes in the background, as a save's does.
+ * → { attemptId, done } where `done` settles when the reading has been recorded.
+ */
+async function readNow(pool, { userId, env = process.env, fetch, now = new Date() }) {
+  const cfg = settings(env);
+  if (!cfg.available) throw refuse(409, 'AR reading is off on this server.', 'not_available');
+  const login = await loadLogin(pool);
+  if (login?.stop_reason) throw refuse(409, 'AR readings have stopped. Type the AR login again in Settings.', 'stopped');
+  if (!usable(login)) throw refuse(409, 'No AR login is saved. Type it in Settings.', 'no_login');
+  const day = schedule.manilaParts(now).day;
+  const attemptId = await claimRequest(pool, { day, userId, generation: login.generation });
+  if (!attemptId) throw refuse(409, 'A reading is running.', 'reading_running');
+  const done = runClaimed(pool, { id: attemptId, generation: login.generation, env, fetch });
+  return { attemptId, done };
+}
+
 async function removeLogin(pool) {
   await pool.query('DELETE FROM ar_daily_login WHERE id = 1');
 }
@@ -340,7 +413,7 @@ async function tick(pool, { env = process.env, now = new Date(), fetch } = {}) {
     await pool.query(
       `INSERT INTO ar_daily_attempts (manila_day, claims_day, started_by, started_at, finished_at, login_generation, result)
        SELECT $1, TRUE, 'schedule', $2, $2, $3, 'did_not_run'
-        WHERE NOT EXISTS (SELECT 1 FROM ar_daily_attempts WHERE manila_day = $1)
+        WHERE NOT EXISTS (SELECT 1 FROM ar_daily_attempts WHERE manila_day = $1 AND started_by <> 'read_now')
        ON CONFLICT (manila_day) WHERE claims_day DO NOTHING`,
       [missed, now, login.generation]
     );
@@ -348,7 +421,11 @@ async function tick(pool, { env = process.env, now = new Date(), fetch } = {}) {
 
   const day = schedule.dueDay(now, cfg.salt);
   if (!day) return null;
-  const id = await claim(pool, { day, startedBy: 'schedule', generation: login.generation });
+  // One reading at a time: while a reading started on request is running, the day is
+  // left unclaimed, and the next look at the clock claims it.
+  const id = await underClaimLock(pool, async (c) => (
+    await requestRunning(c) ? null : claim(c, { day, startedBy: 'schedule', generation: login.generation })
+  ));
   if (!id) return null;
   return runClaimed(pool, { id, generation: login.generation, env, fetch });
 }
@@ -381,5 +458,5 @@ function startDailyReading(pool, { env = process.env, everyMs = TICK_MS } = {}) 
 }
 
 module.exports = {
-  settings, dailyStatus, saveLogin, removeLogin, tick, startDailyReading, readingBody, latestFailure, claim,
+  settings, dailyStatus, saveLogin, readNow, removeLogin, tick, startDailyReading, readingBody, latestFailure, claim,
 };
