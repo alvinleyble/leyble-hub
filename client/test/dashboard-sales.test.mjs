@@ -472,7 +472,7 @@ test('offline: a copy held from the old counters Dashboard is not drawn as blank
   r.unmount();
 });
 
-test('three sub-tabs: Sales opens by default, as a real tablist', async () => {
+test('four sub-tabs: Sales opens by default, as a real tablist', async () => {
   serve();
   const r = renderPage();
   await settle();
@@ -480,9 +480,9 @@ test('three sub-tabs: Sales opens by default, as a real tablist', async () => {
   const list = r.container.querySelector('[role="tablist"]');
   assert.equal(list.getAttribute('aria-label'), 'Dashboard sections');
   const tabs = [...list.querySelectorAll('[role="tab"]')];
-  assert.deepEqual(tabs.map((t) => t.textContent), ['Sales', 'Products', 'Stock']);
-  assert.deepEqual(tabs.map((t) => t.getAttribute('aria-selected')), ['true', 'false', 'false']);
-  assert.deepEqual(tabs.map((t) => t.tabIndex), [0, -1, -1], 'only the selected tab is in the Tab order');
+  assert.deepEqual(tabs.map((t) => t.textContent), ['Sales', 'Products', 'Stock', 'AR']);
+  assert.deepEqual(tabs.map((t) => t.getAttribute('aria-selected')), ['true', 'false', 'false', 'false']);
+  assert.deepEqual(tabs.map((t) => t.tabIndex), [0, -1, -1, -1], 'only the selected tab is in the Tab order');
   for (const t of tabs) {
     assert.ok(t.className.includes('min-h-[48px]'), `${t.textContent} is a 48px target`);
     const panel = r.container.querySelector(`#${t.getAttribute('aria-controls')}`);
@@ -522,14 +522,15 @@ test('the tabs answer the keyboard: arrows wrap, Home and End jump, focus follow
   assert.equal(document.activeElement, r.q('dashboard-tab-products'));
   await key('ArrowRight');
   await key('ArrowRight');
+  await key('ArrowRight');
   assert.equal(document.activeElement, r.q('dashboard-tab-sales'), 'wraps from the last to the first');
   await key('ArrowLeft');
-  assert.equal(document.activeElement, r.q('dashboard-tab-stock'), 'and back');
+  assert.equal(document.activeElement, r.q('dashboard-tab-ar'), 'and back');
   await key('Home');
   assert.equal(r.q('dashboard-tab-sales').getAttribute('aria-selected'), 'true');
   await key('End');
-  assert.equal(r.q('dashboard-tab-stock').getAttribute('aria-selected'), 'true');
-  assert.equal(r.q('dashboard-panel-stock').hidden, false);
+  assert.equal(r.q('dashboard-tab-ar').getAttribute('aria-selected'), 'true');
+  assert.equal(r.q('dashboard-panel-ar').hidden, false);
   r.unmount();
 });
 

@@ -16,17 +16,22 @@ import {
   monthShort, monthKey, pagerBounds, niceCeiling, isSalesPayload, normalizeDashboard,
   padToMonthEnd, productRanking, productMetrics,
 } from '../utils/salesDashboard';
-import { loadWithCache, readBackOfficeCache, DASHBOARD_CACHE } from '../offline/backOfficeCache.js';
+import { loadWithCache, readBackOfficeCache, DASHBOARD_CACHE, DASHBOARD_AR_CACHE } from '../offline/backOfficeCache.js';
+import ArPanel from './dashboard/ArPanel.jsx';
+import { arForToday, isArPayload } from '../utils/arDashboard';
 import { nativeStore } from '../offline/nativeStore.js';
 import { DASHBOARD_TAB_KEY } from '../offline/keys.js';
 
 // The Dashboard is sales and products (captain's grill, 2026-11-09; comparisons and
-// history reworked 2026-11-10), in three sub-tabs:
+// history reworked 2026-11-10) and the AR (2026-12-16), in four sub-tabs:
 //   Sales     three gross-sales totals, each split into the period still running and
 //             the last one finished; the month day by day, paged back to June 2026;
 //             and the month-by-month trend.
 //   Products  its own month pager, and that month's best sellers and slow movers.
 //   Stock     the low-stock list, as of right now.
+//   AR        what the AR asks, what to pay by the week's last banking day, past due,
+//             and billed and paid by week (pages/dashboard/ArPanel.jsx; the server's
+//             lib/arDashboard.js). Its tab button carries the past-due badge.
 // Every figure — and what counts as a sale — is computed on the server
 // (server/src/lib/salesDashboard.js); this screen only lays them out.
 //
@@ -512,6 +517,7 @@ export const DASHBOARD_TABS = [
   { key: 'sales', label: 'Sales' },
   { key: 'products', label: 'Products' },
   { key: 'stock', label: 'Stock' },
+  { key: 'ar', label: 'AR' },
 ];
 const TAB_KEYS = DASHBOARD_TABS.map((t) => t.key);
 
@@ -522,7 +528,7 @@ export function isDashboardTab(value) {
 // A real tablist (WAI-ARIA tabs, automatic activation): ← → move and select, Home and
 // End jump to the ends, and only the selected tab is in the Tab order. Styled as the
 // design standard's chips (Q4): 48px pills, 16px text, blue when selected.
-function DashboardTabs({ tab, onChange, lowStockCount }) {
+function DashboardTabs({ tab, onChange, lowStockCount, arBadge }) {
   const refs = useRef({});
   const move = (e) => {
     const i = TAB_KEYS.indexOf(tab);
@@ -538,7 +544,9 @@ function DashboardTabs({ tab, onChange, lowStockCount }) {
   };
   return (
     <div role="tablist" aria-label="Dashboard sections" onKeyDown={move}
-         className={`flex flex-nowrap gap-2 overflow-x-auto no-scrollbar ${SECTION_GAP}`}>
+         // Two rows of two on a phone, so the AR chip and its badge are never off the
+         // edge (a 390px screen holds three chips at most); one row from sm: up.
+         className={`grid grid-cols-2 gap-2 sm:flex sm:flex-nowrap sm:overflow-x-auto no-scrollbar ${SECTION_GAP}`}>
       {DASHBOARD_TABS.map((t) => {
         const selected = t.key === tab;
         return (
@@ -553,7 +561,7 @@ function DashboardTabs({ tab, onChange, lowStockCount }) {
             tabIndex={selected ? 0 : -1}
             onClick={() => onChange(t.key)}
             data-testid={`dashboard-tab-${t.key}`}
-            className={`shrink-0 inline-flex items-center gap-2 min-h-[48px] px-5 rounded-full border text-base
+            className={`shrink-0 inline-flex items-center justify-center gap-2 min-h-[48px] px-3 sm:px-5 rounded-full border text-base
                         font-semibold whitespace-nowrap transition-colors focus-visible:outline-none
                         focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1
                         ${selected ? 'bg-blue-700 text-white border-blue-700' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'}`}
@@ -563,6 +571,14 @@ function DashboardTabs({ tab, onChange, lowStockCount }) {
               // Amber: "look at this" (Q5). The word travels with the number.
               <span className={`${PILL} ${toneClass('amber')}`} data-testid="dashboard-tab-stock-count">
                 {lowStockCount} low
+              </span>
+            )}
+            {t.key === 'ar' && arBadge?.count > 0 && (
+              // Red when a bill has gone late; amber while the AR holds a payment it has
+              // not applied yet (grill.md Q7, Q7b). Never counted from an old reading.
+              <span className={`${PILL} ${toneClass(arBadge.tone === 'red' ? 'red' : 'amber')}`} data-testid="dashboard-tab-ar-count"
+                    data-tone={arBadge.tone}>
+                {arBadge.count} past due
               </span>
             )}
           </button>
@@ -849,8 +865,8 @@ function DashboardSkeleton() {
       <div className={SECTION_GAP}>
         <Skeleton className="h-8 w-40" />
       </div>
-      <div className={`flex gap-2 ${SECTION_GAP}`}>
-        {[0, 1, 2].map((i) => <Skeleton key={i} className="h-12 w-28 rounded-full" />)}
+      <div className={`grid grid-cols-2 sm:flex gap-2 ${SECTION_GAP}`}>
+        {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-12 w-28 rounded-full" />)}
       </div>
       <div className={`grid grid-cols-1 lg:grid-cols-3 gap-3 md:gap-4 ${SECTION_GAP}`}>
         {[0, 1, 2].map((i) => (
@@ -892,11 +908,17 @@ export default function DashboardPage() {
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt]   = useState(null);
   const [tab, setTab] = useState('sales');
+  const [ar, setAr] = useState(null);
 
   // ADR 0015 §9 — the Dashboard reads from a quietly-kept local copy when the line is
   // down, behind a banner naming when the copy was true, never the raw fetch failure.
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) { setLoading(true); setError(''); }
+    // The AR tab is its own read, beside the sales one: the tab button's badge needs it
+    // on every load. An older server, or nothing held offline: no AR figures.
+    loadWithCache(DASHBOARD_AR_CACHE, () => api.get('/dashboard/ar'))
+      .then(({ data: payload }) => { if (isArPayload(payload)) setAr(payload); })
+      .catch(() => {});
     return loadWithCache(DASHBOARD_CACHE, () => api.get('/dashboard'))
       .then(({ data: payload, fromCache: cached, cachedAt: at }) => {
         // A copy held from before the sales Dashboard cannot be drawn here.
@@ -918,8 +940,10 @@ export default function DashboardPage() {
     Promise.all([
       readBackOfficeCache(DASHBOARD_CACHE).catch(() => null),
       nativeStore.getString(DASHBOARD_TAB_KEY).catch(() => null),
-    ]).then(([held, savedTab]) => {
+      readBackOfficeCache(DASHBOARD_AR_CACHE).catch(() => null),
+    ]).then(([held, savedTab, heldAr]) => {
       if (cancelled) return;
+      if (heldAr && isArPayload(heldAr.value)) setAr(heldAr.value);
       if (isDashboardTab(savedTab)) setTab(savedTab);
       if (held && isSalesPayload(held.value)) {
         setData(normalizeDashboard(held.value));
@@ -969,6 +993,8 @@ export default function DashboardPage() {
   }
 
   const asOf = formatAsOf(data.as_of);
+  // A copy worked out on an earlier day keeps its amounts, never its "by Fri" or past due.
+  const arToday = arForToday(ar);
 
   return (
     <Page>
@@ -976,11 +1002,12 @@ export default function DashboardPage() {
 
       {fromCache && <OfflineBanner cachedAt={cachedAt}>{offlineLink}</OfflineBanner>}
 
-      <DashboardTabs tab={tab} onChange={chooseTab} lowStockCount={data.low_stock.length} />
+      <DashboardTabs tab={tab} onChange={chooseTab} lowStockCount={data.low_stock.length} arBadge={arToday?.badge} />
 
       <TabPanel id="sales" tab={tab}><SalesPanel data={data} mv={salesMonth} asOf={asOf} /></TabPanel>
       <TabPanel id="products" tab={tab}><ProductsPanel mv={productsMonth} /></TabPanel>
       <TabPanel id="stock" tab={tab}><StockPanel lowStock={data.low_stock} /></TabPanel>
+      <TabPanel id="ar" tab={tab}><ArPanel ar={arToday} /></TabPanel>
     </Page>
   );
 }

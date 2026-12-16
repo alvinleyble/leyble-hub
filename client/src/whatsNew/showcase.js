@@ -14,6 +14,7 @@ import returnsSuggested from './clips/4-returns-suggested.webp';
 import whatTheArShouldAsk from './clips/5-what-the-ar-should-ask.webp';
 import confirm from './clips/6-confirm.webp';
 import finishLater from './clips/7-finish-later.webp';
+import theArTab from './clips/8-the-ar-tab.webp';
 
 export const SHOWCASE = {
   // A new showcase needs a new id: the id is what each account is remembered to have seen.
@@ -56,6 +57,11 @@ export const SHOWCASE = {
       clip: finishLater,
       description: 'Photos of another SIV are opened from To enter and read, then the screen is closed; To enter shows them still waiting, Open here, with the Open button marked.',
       text: 'If you are not finished, close the screen and the photos wait in To enter. Tap Open there to pick up where you left off.',
+    },
+    {
+      clip: theArTab,
+      description: 'The Dashboard with the AR tab marked, its red 1 past due badge beside it; AR is tapped and Still to pay, To pay by Friday with its past due bill, and Billed and paid by week are marked in turn.',
+      text: 'On the Dashboard, tap AR to see what the AR still asks and what to pay by the week\'s last banking day. A red past due means a bill has gone late.',
     },
   ],
 };

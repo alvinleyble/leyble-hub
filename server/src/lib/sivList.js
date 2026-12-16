@@ -140,4 +140,4 @@ async function loadPartnerKonnectCheck(runner, { now = new Date() } = {}) {
   return { check, sivs };
 }
 
-module.exports = { listSivs, loadPartnerKonnectCheck };
+module.exports = { listSivs, loadPartnerKonnectCheck, loadPartnerKonnectKept };

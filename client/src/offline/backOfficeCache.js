@@ -30,6 +30,10 @@ import { backOfficeKey } from './keys.js';
 // receiptHistory.js, not here.
 
 export const DASHBOARD_CACHE   = 'dashboard';
+// The Dashboard's AR tab (GET /dashboard/ar), held apart so paging Sales months never
+// touches it. Its day-dependent words are dropped from a copy of an earlier day
+// (utils/arDashboard.js arForToday).
+export const DASHBOARD_AR_CACHE = 'dashboard.ar';
 export const TICKETS_CACHE     = 'tickets';
 export const DELIVERIES_CACHE  = 'deliveries';
 export const AUDIT_INVENTORY_CACHE = 'audit.inventory';
