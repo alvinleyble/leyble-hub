@@ -10,6 +10,8 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { toSivReading, toManifestReading } = require('../../../server/src/lib/secondReader/index.js');
+const { payingWeek, mondayOf, addDays } = require('../../../server/src/lib/bankDays.js');
+import { salesDashboardPayload } from '../../test/dashboard-fixture.mjs';
 
 export const USER = { id: 901, email: 'ana@example.com', full_name: 'Ana', role: 'admin' };
 
@@ -33,6 +35,36 @@ export const MATCHES = [
 // What "The AR should ask" came to on the review for each synthetic SIV (after the
 // suggested Returns on the first), shown again on the Incoming Supplies sheet, in centavos.
 const SHEET_AMOUNTS = { '800000101': 1274960, '800000102': 350000 };
+
+/**
+ * The Dashboard's AR tab (GET /dashboard/ar), invented, dated around the day it is
+ * recorded so its paying week is the real one the server would name. Centavos.
+ */
+function arDashboard() {
+  const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const pw = payingWeek(today);
+  const thisMonday = mondayOf(today);
+  const weeks = [5, 4, 3, 2, 1, 0].map((back, i) => ({
+    week: addDays(thisMonday, -7 * back),
+    billed: [41250000, 52800000, 48700000, 61300000, 66900000, 23400000][i],
+    paid: [38000000, 45500000, 51200000, 49800000, 60400000, 0][i],
+    current: back === 0,
+  }));
+  return {
+    today,
+    reading: { read_at: new Date(Date.now() - 14 * 3600 * 1000).toISOString(), statement_as_of: addDays(today, -1), old: false, why: null },
+    known: true,
+    still_to_pay: { count: 14, total: 98765400 },
+    not_in_hub: { count: 1, total: 1234500 },
+    week: { pay_by: pw.pay_by, due_to: pw.due_to, closed: pw.closed, count: 9, total: 61234500 },
+    next_week: { pay_by: pw.next.pay_by, count: 3, total: 18765400 },
+    past_due: { count: 1, total: 845000, tone: 'red' },
+    unapplied: false,
+    badge: { count: 1, tone: 'red' },
+    last_payment: { amount: 60400000, doc_date: addDays(thisMonday, -4) },
+    weeks,
+  };
+}
 
 const CUSTOMERS = [
   { id: 11, name: 'Sample Sari-Sari Store', customer_type: 'regular', is_active: true, updated_at: '2026-12-01T00:00:00.000Z' },
@@ -70,6 +102,8 @@ export function createMockServer({ answers = new Map(), log = () => {} } = {}) {
     if (path === '/stations/register') {
       return { station_number: null, person: 7, device_letter: 'A', seller_name: USER.full_name, registered_at: now, device_key: body?.device_key };
     }
+    if (path === '/dashboard') return salesDashboardPayload();
+    if (path === '/dashboard/ar') return arDashboard();
     if (path === '/products') return PRODUCTS;
     if (path === '/customers') return CUSTOMERS;
     if (path === '/personnel') return [];
