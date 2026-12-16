@@ -1,11 +1,12 @@
 # The Website: a Back-office Client on Cloudflare, Never a Station
 
-**Status:** Settled (2026-12-17). Pieces 1, 2 and 3 of 6 built; pieces 4–6 to come, each on the owner's word.  
+**Status:** Settled (2026-12-17). Pieces 1, 2, 3 and 4 of 6 built; pieces 5–6 to come, each on the owner's word.  
 **Origin:** The owner, 2026-12-17: "i want to start a website client for leyble-hub, currently we only have android. i have a domain leyblestore.com, we can have hub.leyblestore.com subdomain for it." The plan was settled question by question; the answers are quoted below.  
 **Amends:** [ADR 0011](0011-tablets-as-stations-browser-as-dev-tier.md) — the browser is no longer only a development tier: the website is a second production client. What ADR 0011 settled about stations stands, and is made stricter for the website: it is never a station.  
 **Code (piece 1):** the switch [`client/src/config/website.js`](../../client/src/config/website.js); the site [`web/worker.js`](../../web/worker.js), [`web/forwarder.js`](../../web/forwarder.js) and [`web/wrangler.jsonc`](../../web/wrangler.jsonc); the server's side [`server/src/lib/websiteClient.js`](../../server/src/lib/websiteClient.js), [`server/src/lib/allowedOrigins.js`](../../server/src/lib/allowedOrigins.js), the version rule in [`server/src/middleware/version.js`](../../server/src/middleware/version.js) and the backstop in `POST /stations/register` ([`server/src/routes/stations.js`](../../server/src/routes/stations.js)); the test print [`client/src/utils/webSerialPrinter.js`](../../client/src/utils/webSerialPrinter.js) and [`client/src/pages/settings/PrinterSection.jsx`](../../client/src/pages/settings/PrinterSection.jsx). Tests: [`client/test/website-client.test.mjs`](../../client/test/website-client.test.mjs), [`server/test/website-client.test.js`](../../server/test/website-client.test.js), [`web/test/worker.test.mjs`](../../web/test/worker.test.mjs).  
 **Code (piece 2):** the words and the no-connection rule in [`client/src/config/website.js`](../../client/src/config/website.js), applied in [`client/src/api/client.js`](../../client/src/api/client.js); `enqueue()`'s website branch in [`client/src/offline/outbox.js`](../../client/src/offline/outbox.js); the draft form in [`client/src/pages/orders/OrderCreateModal.jsx`](../../client/src/pages/orders/OrderCreateModal.jsx); the backstop `refuseWebsiteOrder` in [`server/src/routes/orders.js`](../../server/src/routes/orders.js); the forwarder's `hub_unreachable` in [`web/forwarder.js`](../../web/forwarder.js). Tests: [`client/test/website-limits.test.mjs`](../../client/test/website-limits.test.mjs), and piece 2's part of the three files above.  
 **Code (piece 3):** the website's "To enter" in [`client/src/pages/incoming/photo/web/webSets.js`](../../client/src/pages/incoming/photo/web/webSets.js) (no React), its review [`WebSetScreen.jsx`](../../client/src/pages/incoming/photo/web/WebSetScreen.jsx) and photo pane [`WebPhotoPane.jsx`](../../client/src/pages/incoming/photo/web/WebPhotoPane.jsx), and the website's list in [`client/src/pages/incoming/ToEnterPage.jsx`](../../client/src/pages/incoming/ToEnterPage.jsx); the SIV saved with no device reference in [`client/src/offline/deliveries.js`](../../client/src/offline/deliveries.js); `guess` and `rekind` on `POST /incoming/photos/:id/reading` in [`server/src/routes/paperPhotos.js`](../../server/src/routes/paperPhotos.js). Tests: [`client/test/website-siv-entry.test.mjs`](../../client/test/website-siv-entry.test.mjs), [`server/test/website-siv-entry.test.js`](../../server/test/website-siv-entry.test.js).
+**Code (piece 4):** the bar [`client/src/pages/dashboard/ArReadNow.jsx`](../../client/src/pages/dashboard/ArReadNow.jsx) on the AR tab ([`ArPanel.jsx`](../../client/src/pages/dashboard/ArPanel.jsx)), its words in [`client/src/utils/arReadNow.js`](../../client/src/utils/arReadNow.js), `readArNow` in [`client/src/offline/arDaily.js`](../../client/src/offline/arDaily.js); the server's `readNow` in [`server/src/lib/arDaily/job.js`](../../server/src/lib/arDaily/job.js), `POST /partnerkonnect/daily/read` in [`server/src/routes/partnerkonnect.js`](../../server/src/routes/partnerkonnect.js), migration [`076_ar_read_now.sql`](../../server/db/migrations/076_ar_read_now.sql). Tests: [`client/test/website-ar-read-now.test.mjs`](../../client/test/website-ar-read-now.test.mjs), [`server/test/ar-read-now.test.js`](../../server/test/ar-read-now.test.js). The rules are [ADR 0021](0021-ar-daily-reading-on-the-server.md)'s amendment.  
 **Owner's steps:** [docs/operations/website.md](../operations/website.md).
 
 ## Context
@@ -48,6 +49,8 @@ the rest is recorded so later pieces start from it.
    **Piece 2** walked Dashboard, Outgoing Orders, an order and its Edit, Incoming Supplies and
    its typed SIV form, Inventory, Customers and Settings at 1440 and 1920 wide: the pages keep
    their width and centre, nothing overlaps or is cut off, so again nothing was changed.
+   **Piece 4** checked the Dashboard's AR tab and Settings' AR daily reading at 1440 and
+   1920 wide: the same, and nothing was changed.
 2. **No new orders on the website.** "ideally the website user isn't gonna create new orders,
    but editing orders should be possible. deleting should be possible, editing and deleting
    drafts should be possible but they cannot create order on the drafted order."
@@ -78,7 +81,8 @@ the rest is recorded so later pieces start from it.
 8. **The AR on the website shows only what the daily reading and the tablets read** (AR tab,
    each SIV's check). The live AR screen cannot exist on a website: a browser does not let one
    site read another site's page. **Built in piece 2:** Incoming's **Check AR** and the AR
-   tab's **Read AR now** (both open the live AR) are not shown on the website.
+   tab's **Read AR now** (both open the live AR) are not shown on the website. Decision 10
+   adds the website's own **Read now** to the AR tab; the live AR screen stays out.
 9. **The website needs a connection.** Without one it says so and saves nothing; nothing waits
    unsent in the browser (browser storage can be wiped, ADR 0007). **Built in piece 2:**
    `enqueue()` on the website sends the write at once and stores nothing — no outbox record,
@@ -96,7 +100,7 @@ the rest is recorded so later pieces start from it.
 10. **"Read now" on the website's AR tab:** the server signs in to the AR and reads on the spot
     (ADR 0021's flow, started on request; one reading at a time; the daily reading keeps
     running; a refused password stops readings as today). This changes decision 8 on that one
-    point. **Piece 4.**
+    point. **Built in piece 4** (below).
 
 ### Where it lives
 
@@ -180,6 +184,31 @@ the rest is recorded so later pieces start from it.
 - **Kept in memory only.** A set being worked on lives in the page: closing the review and
   opening the set again keeps what was typed; a reload starts from the server's readings,
   and what was already entered shows as already entered.
+
+### "Read now" on the AR tab (piece 4)
+
+- **The tab is the tablet's,** with one bar above it on the website only: one line and one
+  button. The line says when the AR was last read ("Read Thu, Dec 17, 4:37 PM"),
+  **Reading…** while a reading runs, or why the last one failed. The button is **Read
+  now**.
+- **Read now** asks the server once (`POST /partnerkonnect/daily/read`). The server answers
+  at once with the reading already running and reads in the background; the bar asks every
+  two seconds until it has ended, then the tab and its badge are loaded again. A reading
+  someone else started, the day's own included, shows as **Reading…** too, with the button
+  off.
+- **A reading that fails says why in one line:** "Not read: the AR did not answer.",
+  "Not read: the AR's page was not as expected.", "Not read: the reading did not run.",
+  "Not read: the reading could not be saved." A request that did not reach the server says
+  "No connection." or "No answer from the server. Try again."
+- **Nothing to read with: Settings in place of the button.** "No AR login saved."; after a
+  refused sign-in, "The AR refused the login. Type it again in Settings." (the login is
+  forgotten and readings stop, as the daily reading has always handled it); for any other
+  stop, "AR readings have stopped. Type the AR login again in Settings." Where the server
+  has the reading off, "AR reading is off on this server." and no button.
+- **The login is typed in Settings > AR daily reading,** which shows and works on the
+  website as on the tablet; nothing was changed there.
+- **The server's side** is ADR 0021's amendment: from a website request only, one reading
+  at a time, recorded as started by Read now with who asked, never the day's own reading.
 
 ### How piece 1 is built
 
@@ -266,7 +295,12 @@ the rest is recorded so later pieces start from it.
   website branch; the server's Android rule and station registration are as before, and the
   tests pin both sides. Piece 2 holds to it too: the server's order refusals read only the
   forwarder's mark with no Bearer, which an Android request never matches, and the
-  forwarder's `hub_unreachable` code is read only in the website build.
+  forwarder's `hub_unreachable` code is read only in the website build. Piece 4 too: the
+  Read now bar is drawn only in the website build, the tablet's tab keeps its own "Read AR
+  now", and the server refuses `POST /partnerkonnect/daily/read` from anything but a
+  website request (`403 website_only`).
+- **A Read now is a sign-in to the AR from the server,** like the daily one. It can be asked
+  as often as a person presses it; no limit was built.
 - **An SIV entered on the website has no device reference** (piece 3): typed ("+ New SIV" >
   Type) or from To enter, it is saved with none. A tablet's SIV keeps its own.
 - **On the website a page with no reading is its own form.** A two-page SIV whose pages

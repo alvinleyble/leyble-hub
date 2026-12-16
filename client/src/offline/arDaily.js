@@ -64,6 +64,23 @@ export async function saveArLogin(user, password) {
   return status;
 }
 
+/**
+ * The website's "Read now" (ADR 0027 #10): ask the server to sign in to the AR and read
+ * on the spot. The answer is the status with the reading already running; a request that
+ * starts nothing (one is running, no login is kept, readings have stopped) carries the
+ * status too, which is put in place before the error is thrown on.
+ */
+export async function readArNow() {
+  try {
+    const status = await api.post('/partnerkonnect/daily/read', {});
+    setArDailyStatus(status);
+    return status;
+  } catch (err) {
+    if (err?.data?.status) setArDailyStatus(err.data.status);
+    throw err;
+  }
+}
+
 export async function removeArLogin() {
   const status = await api.del('/partnerkonnect/daily/login');
   setArDailyStatus(status);

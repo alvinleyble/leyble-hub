@@ -36,6 +36,7 @@ const SECRET = 'throwaway-test-secret-for-the-daily-reading-0001';
 const OTHER_SECRET = 'a-different-throwaway-secret-for-the-daily-0002';
 const MIGRATION = fs.readFileSync(path.join(__dirname, '../db/migrations/061_ar_daily_reading.sql'), 'utf8');
 const MIGRATION_074 = fs.readFileSync(path.join(__dirname, '../db/migrations/074_ar_daily_not_saved.sql'), 'utf8');
+const MIGRATION_076 = fs.readFileSync(path.join(__dirname, '../db/migrations/076_ar_read_now.sql'), 'utf8');
 
 // The job's made-up clock is compared with times the database stamps with its real
 // NOW() (a login's saved_at, an attempt's started_at), so its days are always ahead of
@@ -467,6 +468,7 @@ describe('the daily reading job', () => {
     await db.query(MIGRATION); // a second run changes nothing
     await db.query(MIGRATION_074); // 061 re-run above takes 074's result back out; this restores it
     await db.query(MIGRATION_074);
+    await db.query(MIGRATION_076); // and 076's 'read_now', which 061 takes back out the same way
   });
   beforeEach(async () => {
     ar.reset();

@@ -5,6 +5,7 @@ const { READING_COLUMNS, saveReading } = require('../lib/partnerKonnectReadings'
 const { loadPartnerKonnectCheck } = require('../lib/sivList');
 const { guessCount } = require('../lib/truckDays');
 const daily = require('../lib/arDaily/job');
+const { isWebsiteRequest } = require('../lib/websiteClient');
 
 // PartnerKonnect readings (migration 056): what was read off Coca-Cola's portal (the AR).
 //
@@ -19,6 +20,9 @@ const daily = require('../lib/arDaily/job');
 //   PUT    /api/v1/partnerkonnect/daily/login      save or replace the AR login and read
 //                                                  the AR once straight away
 //   DELETE /api/v1/partnerkonnect/daily/login      remove the saved AR login
+//   POST   /api/v1/partnerkonnect/daily/read       the website's "Read now": read the AR
+//                                                  on the spot with the saved login. From
+//                                                  a website request only (ADR 0027 #10)
 //
 // The same sign-in and app-version rules as every other /api/v1 route (requireAuth),
 // and, like every other route in this app, any signed-in account may use them
@@ -109,6 +113,31 @@ router.put('/daily/login', async (req, res) => {
     user = null;
     password = null;
     return dailyError(res, err, 'save');
+  }
+});
+
+// POST /api/v1/partnerkonnect/daily/read — "Read now" on the website's AR tab. The same
+// reading the clock makes, started by a person: one at a time, never the day's own
+// reading, and a refused sign-in forgets the login as it always does (lib/arDaily/job.js).
+// The answer is the status, already showing the reading as running; a request that
+// starts nothing says why in `code` and carries the status too.
+router.post('/daily/read', async (req, res) => {
+  // Marked by the site's forwarder and signed in by cookie: the Android app has its own
+  // AR screen and never reaches this (a Bearer request is never the website's).
+  if (!isWebsiteRequest(req)) {
+    return res.status(403).json({ error: 'Read now is on the website.', code: 'website_only' });
+  }
+  try {
+    const { done } = await daily.readNow(db, { userId: req.user.id });
+    done.catch(() => {});
+    return res.status(202).json(await daily.dailyStatus(db));
+  } catch (err) {
+    if (err?.status && err.status < 500) {
+      const status = await daily.dailyStatus(db).catch(() => null);
+      return res.status(err.status).json({ error: err.message, code: err.code, status });
+    }
+    console.error(`Daily AR reading: read now failed (${err?.code || err?.name || 'error'})`);
+    return res.status(500).json({ error: 'The AR was not read.' });
   }
 });
 

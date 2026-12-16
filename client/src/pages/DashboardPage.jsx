@@ -958,6 +958,10 @@ export default function DashboardPage({ website = WEBSITE }) {
     return () => { cancelled = true; };
   }, [load]);
 
+  // The website's Read now (ADR 0027 #10): a reading has ended, so the AR tab and its
+  // badge are read again.
+  const reloadAr = useCallback(() => { load({ silent: true }); }, [load]);
+
   const chooseTab = useCallback((next) => {
     setTab(next);
     nativeStore.setString(DASHBOARD_TAB_KEY, next).catch(() => {});
@@ -1010,7 +1014,7 @@ export default function DashboardPage({ website = WEBSITE }) {
       <TabPanel id="sales" tab={tab}><SalesPanel data={data} mv={salesMonth} asOf={asOf} /></TabPanel>
       <TabPanel id="products" tab={tab}><ProductsPanel mv={productsMonth} /></TabPanel>
       <TabPanel id="stock" tab={tab}><StockPanel lowStock={data.low_stock} /></TabPanel>
-      <TabPanel id="ar" tab={tab}><ArPanel ar={arNow} /></TabPanel>
+      <TabPanel id="ar" tab={tab}><ArPanel ar={arNow} website={website} onRead={reloadAr} /></TabPanel>
     </Page>
   );
 }
