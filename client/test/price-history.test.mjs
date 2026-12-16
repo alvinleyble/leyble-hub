@@ -195,6 +195,17 @@ test('where the device cannot know the last price, no mark is shown — never a 
   assert.equal(lineMark({ items: A_ITEMS() }, { ...line, unit_price: '5x' }, '2026-12-05'), null, 'not a price');
 });
 
+test('an article number with a gap is the same article everywhere: its pair, its search and its mark', () => {
+  // A line kept with a gap before article numbers were kept without one, and its pair.
+  const gapped = [item({ delivery_id: 4, received_at: '2026-11-20', article_no: '910 003', article_key: undefined })];
+  const rows = articleRows({ items: gapped, matches: [{ article_key: '910003', article_no: '910003', product_id: 3 }] });
+  assert.deepEqual(rows.map((r) => r.key), ['910003'], 'one row, not two');
+  assert.equal(rows[0].match.product_id, 3);
+  assert.deepEqual(searchArticles(rows, '910 003').map((r) => r.key), ['910003']);
+  const mark = lineMark({ items: gapped }, { article_no: '910003', unit_price: '520.00', discount_per_case: '0' }, '2026-12-05');
+  assert.equal(mark.since, '2026-11-20');
+});
+
 // ── Our price over time ────────────────────────────────────────────────────────
 
 test('Our price, never changed: one flat line at today\'s price', () => {

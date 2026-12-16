@@ -35,12 +35,29 @@ function productRefusalReason(rec) {
 }
 
 // An SIV or a load manifest has no customer: the server refused the paper itself (most
-// often a Delivery No already entered), so it is sent again or removed.
-const paperName = (rec) => (rec.entity_type === 'load_manifest' ? 'load manifest' : 'SIV');
+// often a Delivery No already entered), so it is sent again or removed. A Report tapped
+// on an SIV is refused the same way when that SIV is no longer live.
+const isReport = (rec) => rec.entity_type === 'siv_reported';
+const paperName = (rec) => (rec.entity_type === 'load_manifest' ? 'load manifest' : isReport(rec) ? 'Report' : 'SIV');
+const reportSiv = (rec) => (rec.display?.delivery_no ? ` on SIV ${rec.display.delivery_no}` : '');
 
 function paperRefusalReason(rec) {
+  if (isReport(rec)) {
+    return `The server did not record this Report${reportSiv(rec)}: ${rec.last_error || 'Unknown validation error'}`;
+  }
   return `The server did not take this ${paperName(rec)}: ${rec.last_error || 'Unknown validation error'}`;
 }
+
+const paperNote = (rec) => (isReport(rec)
+  ? 'The SIV was voided or deleted first, so it is not marked Reported. Send it again to check, or remove it from this list.'
+  : 'Nothing from it was added to stock. Send it again to check, or remove it from this list.');
+
+const paperRemoveQuestion = (rec) => (isReport(rec)
+  ? 'Remove this Report from the list? The SIV stays as it is.'
+  : `Remove this ${paperName(rec)} from the list? Anything already entered stays as it is.`);
+
+const recordLabel = (rec) => rec.receipt_number
+  || (isReport(rec) ? `Report${rec.display?.delivery_no ? ` · SIV ${rec.display.delivery_no}` : ''}` : `#${rec.id}`);
 
 const SERVER_ERROR_REASON =
   'The server kept having an error while saving this. It is not a problem with the sale’s details — '
@@ -270,7 +287,7 @@ export default function NeedsAttentionModal({ onClose, onShowSyncDetails }) {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-base font-black text-amber-300">
-                        {rec.receipt_number || `#${rec.id}`}
+                        {recordLabel(rec)}
                       </span>
                       <span className="rounded bg-v2-raised px-2 py-0.5 text-xs text-v2-muted font-medium">
                         Saved by: {rec.profile_key || 'Unknown'}
@@ -299,12 +316,12 @@ export default function NeedsAttentionModal({ onClose, onShowSyncDetails }) {
                   {refusedPaper ? (
                   <div className="space-y-3" data-testid={`attention-paper-${rec.id}`}>
                     <p className="text-base text-v2-text">
-                      Nothing from it was added to stock. Send it again to check, or remove it from this list.
+                      {paperNote(rec)}
                     </p>
                     {confirmRemoveId === rec.id ? (
                       <div className="space-y-2 rounded-lg border border-v2-border p-3">
                         <p className="text-base font-semibold text-v2-text">
-                          Remove this {paperName(rec)} from the list? Anything already entered stays as it is.
+                          {paperRemoveQuestion(rec)}
                         </p>
                         <div className="flex flex-wrap items-center justify-end gap-3">
                           <button

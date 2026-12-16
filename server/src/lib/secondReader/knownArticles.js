@@ -18,10 +18,10 @@ const ARTICLE = /^1\d{5}$/;
 async function knownArticles(db) {
   const { rows } = await db.query(
     `WITH seen AS (
-       SELECT LTRIM(BTRIM(m.article_no), '0') AS article_no, m.description, m.updated_at AS seen_at, 1 AS rank
+       SELECT LTRIM(REGEXP_REPLACE(m.article_no, '\\s+', '', 'g'), '0') AS article_no, m.description, m.updated_at AS seen_at, 1 AS rank
          FROM supplier_article_matches m
        UNION ALL
-       SELECT LTRIM(BTRIM(i.article_no), '0'), i.description, d.received_at, 2
+       SELECT LTRIM(REGEXP_REPLACE(i.article_no, '\\s+', '', 'g'), '0'), i.description, d.received_at, 2
          FROM supplier_delivery_items i
          JOIN supplier_deliveries d ON d.id = i.delivery_id
         WHERE NULLIF(BTRIM(i.article_no), '') IS NOT NULL

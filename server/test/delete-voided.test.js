@@ -1,7 +1,8 @@
-// Deleting a voided SIV or a voided truckload for good (migration 065,
+// Deleting a voided SIV or a voided truckload for good (migrations 065, 073,
 // lib/deleteForGood.js): only a voided record, everything still in it goes, stock and
-// the stock history stay, one activity-log line is appended, the second reader's
-// spending total does not move.
+// the stock history stay — every row untouched, still pointing at its SIV, whose header
+// stays behind as a tombstone shown nowhere — one activity-log line is appended, the
+// second reader's spending total does not move.
 //
 // Every number here is invented. Nothing comes from a real paper.
 const { describe, it, before, after } = require('node:test');
@@ -22,7 +23,9 @@ const incomingRoutes = require('../src/routes/incoming');
 const { errorHandler } = require('../src/middleware/errorHandler');
 const spending = require('../src/lib/secondReader/spending');
 
-const MIGRATION = fs.readFileSync(path.join(__dirname, '../db/migrations/065_delete_voided_for_good.sql'), 'utf8');
+const migration = (f) => fs.readFileSync(path.join(__dirname, '../db/migrations', f), 'utf8');
+const MIGRATION_065 = migration('065_delete_voided_for_good.sql');
+const MIGRATION_073 = migration('073_keep_stock_history_links.sql');
 
 describe('deleting a voided record for good', () => {
   let server;
@@ -168,6 +171,9 @@ describe('deleting a voided record for good', () => {
     const stockRows = await count(
       'SELECT COUNT(*)::int AS n FROM inventory_audit_logs WHERE related_delivery_id = ANY($1::int[])', [[s1.id, s2.id]]);
     assert.ok(stockRows >= 4, 'each SIV added stock and its void took it back');
+    const { rows: historyBefore } = await db.query(
+      `SELECT id, related_delivery_id, reason, delta FROM inventory_audit_logs
+        WHERE related_delivery_id = ANY($1::int[]) ORDER BY id`, [[s1.id, s2.id]]);
     const spent = await spending.spentThisMonth(db);
 
     const del = await call(`/incoming/truckloads/${t}`, { method: 'DELETE' });
@@ -178,8 +184,12 @@ describe('deleting a voided record for good', () => {
     const gone = async (table, col, ids) => assert.equal(
       await count(`SELECT COUNT(*)::int AS n FROM ${table} WHERE ${col} = ANY($1::int[])`, [ids]), 0, `${table} emptied`);
     await gone('supplier_truckloads', 'id', [t]);
-    await gone('supplier_deliveries', 'id', [s1.id, s2.id]);
     await gone('supplier_delivery_items', 'delivery_id', [s1.id, s2.id]);
+    const { rows: tombs } = await db.query(
+      'SELECT id, truckload_id, deleted_at, deleted_by FROM supplier_deliveries WHERE id = ANY($1::int[]) ORDER BY id', [[s1.id, s2.id]]);
+    assert.equal(tombs.length, 2, 'each SIV header stays behind as a tombstone');
+    assert.ok(tombs.every((d) => d.truckload_id === null && d.deleted_at && d.deleted_by === userId));
+    for (const s of [s1, s2]) assert.equal((await call(`/incoming/${s.id}`)).status, 404, 'shown nowhere');
     await gone('supplier_load_manifests', 'truckload_id', [t]);
     await gone('supplier_load_manifest_lines', 'manifest_id', [manifestId]);
     await gone('supplier_truckload_keys', 'truckload_id', [t]);
@@ -188,15 +198,14 @@ describe('deleting a voided record for good', () => {
     assert.equal((await call(`/incoming/truckloads/${t}`)).status, 404);
     assert.equal(await listRow(t), null, 'gone from the list every device reads');
 
-    // Stock unchanged; the stock history kept, every row, only its pointer cleared.
+    // Stock unchanged; the stock history kept, every row exactly as written, still
+    // pointing at its SIV (inventory_audit_logs is append-only).
     assert.deepEqual([await stock(productIds[0]), await stock(productIds[1])], afterVoid);
     const { rows: kept } = await db.query(
-      `SELECT related_delivery_id, reason, delta FROM inventory_audit_logs
-        WHERE product_id = ANY($1::int[]) AND reason LIKE ANY($2::text[])`,
-      [productIds, [`%${s1.delivery_no}%`, `%${s2.delivery_no}%`]]
-    );
-    assert.equal(kept.length, stockRows, 'no stock-history row removed');
-    assert.ok(kept.every((r) => r.related_delivery_id === null && r.reason), 'their own words, no dangling link');
+      `SELECT id, related_delivery_id, reason, delta FROM inventory_audit_logs
+        WHERE related_delivery_id = ANY($1::int[]) ORDER BY id`, [[s1.id, s2.id]]);
+    assert.deepEqual(kept, historyBefore, 'no stock-history row removed or changed');
+    assert.equal(kept.length, stockRows, 'every row still points at its SIV');
 
     // One activity-log line, naming it and who; the lines written before are kept.
     const { rows: logs } = await db.query(
@@ -230,8 +239,11 @@ describe('deleting a voided record for good', () => {
     assert.equal(del.status, 200, JSON.stringify(del.body));
     assert.equal(del.body.truckload_id, t);
 
-    assert.equal(await count('SELECT COUNT(*)::int AS n FROM supplier_deliveries WHERE id = $1', [s1.id]), 0);
     assert.equal(await count('SELECT COUNT(*)::int AS n FROM supplier_delivery_items WHERE delivery_id = $1', [s1.id]), 0);
+    assert.equal((await call(`/incoming/${s1.id}`)).status, 404, 'its tombstone is shown nowhere');
+    assert.equal((await call(`/incoming/sivs/${s1.id}`, { method: 'DELETE' })).status, 404, 'deleted once only');
+    assert.ok(await count('SELECT COUNT(*)::int AS n FROM inventory_audit_logs WHERE related_delivery_id = $1', [s1.id]) >= 2,
+      'its stock history still points at it');
     assert.equal(await count('SELECT COUNT(*)::int AS n FROM paper_photos WHERE id = $1', [sivPhoto]), 0);
     assert.equal(await count('SELECT COUNT(*)::int AS n FROM paper_photos WHERE id = $1', [livePhoto]), 1, 'the live SIV keeps its photo');
     assert.deepEqual([await stock(productIds[0]), await stock(productIds[1])], stockBefore, 'stock unchanged');
@@ -274,11 +286,18 @@ describe('deleting a voided record for good', () => {
     assert.notEqual(late.body.truckload_id, t);
   });
 
-  it('migration 065 runs twice and leaves the stock history pointing SET NULL', async () => {
-    await db.query(MIGRATION);
-    await db.query(MIGRATION);
+  it('migrations 065 then 073 run twice and leave the stock history refusing a delete', async () => {
+    await db.query(MIGRATION_065);
+    await db.query(MIGRATION_073);
+    await db.query(MIGRATION_073);
     const { rows: [fk] } = await db.query(
       `SELECT confdeltype FROM pg_constraint WHERE conname = 'inventory_audit_logs_related_delivery_id_fkey'`);
-    assert.equal(fk.confdeltype, 'n');
+    assert.equal(fk.confdeltype, 'a', 'NO ACTION: the database never rewrites a stock-history row');
+  });
+
+  it('the database refuses to remove an SIV header the stock history points at', async () => {
+    const { s1 } = await enterTruck();
+    await voidSiv(s1.id);
+    await assert.rejects(db.query('DELETE FROM supplier_deliveries WHERE id = $1', [s1.id]), { code: '23503' });
   });
 });

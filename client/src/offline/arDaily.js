@@ -133,6 +133,7 @@ export const FAILURE_WORDS = {
   page: "the AR's page was not as expected",
   did_not_run: 'the daily reading did not run',
   login_unreadable: 'the saved AR login could not be read',
+  not_saved: 'the AR was read, but the reading could not be saved',
 };
 
 /** Why the daily reading stopped itself, by the server's stop reason, in a few words. */

@@ -16,7 +16,9 @@
 //     sign-in on (its step is written just before the post). A login that can no longer
 //     be read (AR_LOGIN_SECRET changed) is forgotten and stops it too. A failure BEFORE
 //     the post (no connection, including one never made for the post itself; a changed
-//     sign-in page; an attempt cut off before it) leaves it for the next weekday.
+//     sign-in page; an attempt cut off before it) leaves it for the next weekday. So
+//     does a reading that cannot be saved after a clear sign-in (`not_saved`, migration
+//     074): the AR answered, so nothing about the login is in doubt.
 //   - A weekday whose window passed with no attempt is recorded as "did not run", for
 //     the latest such day only.
 //
@@ -80,6 +82,7 @@ const KIND_OF = {
   page: 'page',
   did_not_run: 'did_not_run',
   login_unreadable: 'login_unreadable',
+  not_saved: 'not_saved',
 };
 
 /** The latest failure and the day it fell on; null when the latest finished attempt read. */
@@ -170,6 +173,11 @@ async function markSigningIn(runner, id) {
   await runner.query(`UPDATE ar_daily_attempts SET step = 'sign-in' WHERE id = $1`, [id]);
 }
 
+/** Signed in clearly and read: from here on, a cut-off attempt is a reading not saved, never no answer. */
+async function markRead(runner, id) {
+  await runner.query(`UPDATE ar_daily_attempts SET step = 'reading' WHERE id = $1`, [id]);
+}
+
 async function stopLogin(runner, generation, reason, { forget = false } = {}) {
   await runner.query(
     `UPDATE ar_daily_login
@@ -210,6 +218,7 @@ async function runClaimed(pool, { id, generation, env, fetch, now = () => new Da
     Object.assign(out, { result: read.result, step: read.step, record: read.record, signedOut: read.signedOut });
     if (read.statement) {
       try {
+        await markRead(pool, id);
         const saved = await saveReading(pool, {
           body: readingBody({ statement: read.statement, offsetting: read.offsetting, readAt: now() }),
           readBy: null,
@@ -217,9 +226,13 @@ async function runClaimed(pool, { id, generation, env, fetch, now = () => new Da
         });
         out.readingId = saved.reading?.id ?? null;
       } catch (err) {
-        if (!err?.status) throw err;
         // The server's own check refused what the page gave: the page is not as expected.
-        out.result = 'page';
+        // Anything else is this side's database: the AR answered and was read, so the
+        // attempt finishes as not saved and the job runs again the next weekday.
+        out.result = err?.status ? 'page' : 'not_saved';
+        if (!err?.status) {
+          console.error(`Daily AR reading: attempt ${id} read the AR but could not save it (${err?.code || err?.name || 'error'})`);
+        }
       }
     }
     // After the post, anything but a clear sign-in stops the job. Stopped before the
@@ -299,18 +312,22 @@ async function tick(pool, { env = process.env, now = new Date(), fetch } = {}) {
 
   // An attempt that never finished (the server stopped mid-reading, or recording what
   // happened failed), with or without a login kept now. Before the sign-in it did not
-  // run; from the sign-in on, the login may have been sent with no answer, which stops
-  // the job as a live no-answer does.
+  // run; at the sign-in, the login may have been sent with no answer, which stops the
+  // job as a live no-answer does; after a clear sign-in and a reading (step 'reading',
+  // markRead) the AR did answer, so it is a reading not saved and the job goes on.
   await pool.query(
     `WITH cut_off AS (
        UPDATE ar_daily_attempts
-          SET result = CASE WHEN step IS NULL THEN 'did_not_run' ELSE 'no_connection' END, finished_at = NOW()
+          SET result = CASE WHEN step IS NULL THEN 'did_not_run'
+                            WHEN step = 'reading' THEN 'not_saved'
+                            ELSE 'no_connection' END,
+              finished_at = NOW()
         WHERE result IS NULL AND started_at < $1
         RETURNING step, login_generation
      )
      UPDATE ar_daily_login SET stopped_at = NOW(), stop_reason = 'no_answer'
       WHERE id = 1 AND stop_reason IS NULL
-        AND generation IN (SELECT login_generation FROM cut_off WHERE step IS NOT NULL)`,
+        AND generation IN (SELECT login_generation FROM cut_off WHERE step IS NOT NULL AND step <> 'reading')`,
     [new Date(now.getTime() - STALE_ATTEMPT_MS)]
   );
   const login = await loadLogin(pool);

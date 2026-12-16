@@ -20,6 +20,7 @@ const incomingRoutes = require('../src/routes/incoming');
 const { errorHandler } = require('../src/middleware/errorHandler');
 const { articleKey } = require('../src/lib/sivTotals');
 const loader = require('../scripts/load-article-suggestions');
+const { knownArticles } = require('../src/lib/secondReader/knownArticles');
 
 const SCRIPT = path.join(__dirname, '../scripts/load-article-suggestions.js');
 const stamp = String(Date.now() % 1_000_000).padStart(6, '0');
@@ -33,6 +34,7 @@ describe('suggested article pairs', () => {
   const productIds = [];
   const skus = [];
   const deliveryIds = [];
+  const truckloadIds = [];
   let deliverySeq = 0;
 
   before(async () => {
@@ -73,6 +75,12 @@ describe('suggested article pairs', () => {
       await db.query("DELETE FROM activity_logs WHERE entity_type = 'delivery' AND entity_id = ANY($1::int[])", [deliveryIds]);
       await db.query('DELETE FROM supplier_delivery_items WHERE delivery_id = ANY($1::int[])', [deliveryIds]);
       await db.query('DELETE FROM supplier_deliveries WHERE id = ANY($1::int[])', [deliveryIds]);
+    }
+    if (truckloadIds.length) {
+      await db.query("DELETE FROM activity_logs WHERE entity_type = 'truckload' AND entity_id = ANY($1::int[])", [truckloadIds]);
+      await db.query('DELETE FROM supplier_load_manifests WHERE truckload_id = ANY($1::int[])', [truckloadIds]);
+      await db.query('DELETE FROM supplier_truckload_keys WHERE truckload_id = ANY($1::int[])', [truckloadIds]);
+      await db.query('DELETE FROM supplier_truckloads WHERE id = ANY($1::int[])', [truckloadIds]);
     }
     await db.query('DELETE FROM products WHERE id = ANY($1::int[])', [productIds]);
   });
@@ -176,6 +184,42 @@ describe('suggested article pairs', () => {
     await suggest(a, productIds[0]);
     assert.equal((await suggestions()).some((x) => x.article_key === articleKey(a)), false);
     assert.equal((await pairs()).find((m) => m.article_key === articleKey(a)).product_id, productIds[1]);
+  });
+
+  it('one key form everywhere: an article kept with a gap still meets its pair', async () => {
+    // A six-digit article starting with 1, the shape the second reader's list keeps.
+    const a = `1${stamp.slice(1)}`;
+    const gapped = `${a.slice(0, 3)} ${a.slice(3)}`;
+    const { status, body: d } = await postSiv([{ product_id: productIds[1], article_no: a, cases: 1, unit_price: '100.00', match_source: 'asked' }]);
+    assert.equal(status, 201, JSON.stringify(d));
+    // An SIV line entered before article numbers were kept with no spaces in them.
+    await db.query('UPDATE supplier_delivery_items SET article_no = $1 WHERE delivery_id = $2', [gapped, d.id]);
+
+    // The list of articles: the old line and the pair are one article.
+    const { items, matches } = await (await call('/incoming/articles')).json();
+    const item = items.find((it) => it.delivery_id === d.id);
+    const pair = matches.find((m) => m.product_id === productIds[1] && m.article_key === articleKey(a));
+    assert.ok(pair, 'the pair is kept under the no-space key');
+    assert.equal(item.article_key, pair.article_key);
+
+    // A load manifest read with the gap shows the remembered product beside the line.
+    const res = await call('/incoming/manifests', {
+      method: 'POST',
+      body: JSON.stringify({
+        shipment_no: `5${stamp}`, delivery_date: '2026-12-08', printed_total_cases: 1, received_at: '2026-12-09',
+        lines: [{ article_no: gapped, cases: 1 }],
+      }),
+    });
+    const m = await res.json();
+    assert.equal(res.status, 201, JSON.stringify(m));
+    truckloadIds.push(m.truckload_id);
+    const t = await (await call(`/incoming/truckloads/${m.truckload_id}`)).json();
+    assert.equal(t.manifest.lines[0].match?.product_id, productIds[1]);
+
+    // The second reader's list names it once, with no gap.
+    const known = await knownArticles(db);
+    assert.ok(known.some((k) => k.article_no === a));
+    assert.ok(!known.some((k) => /\s/.test(k.article_no)));
   });
 
   // ── The loader ──

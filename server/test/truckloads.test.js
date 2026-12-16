@@ -104,6 +104,7 @@ describe('migration 054 on existing rows', () => {
       // Put the table back the way piece 1 left it for rows inserted here: no truckload.
       await client.query('ALTER TABLE supplier_deliveries DISABLE TRIGGER supplier_deliveries_place_in_truckload');
       await client.query('ALTER TABLE supplier_deliveries ALTER COLUMN truckload_id DROP NOT NULL');
+      await client.query('ALTER TABLE supplier_deliveries DROP CONSTRAINT IF EXISTS supplier_deliveries_truckload_unless_deleted');
       const ins = async (deliveryNo, loadNo, receivedAt, voided = false) => {
         const { rows: [r] } = await client.query(
           `INSERT INTO supplier_deliveries (supplier_name, received_at, delivery_no, load_no, voided_at)

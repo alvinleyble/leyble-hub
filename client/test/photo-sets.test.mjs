@@ -15,7 +15,7 @@ import { api } from '../src/api/client.js';
 import { listSessions, loadSession, saveSession } from '../src/offline/paperPhotos.js';
 import {
   __setPhotoSetIo, addTakenPhotos, closeSessionSet, finishTaking, listRecords, loadToEnter, newTakenSet,
-  openSet, removeTakenPhoto, runPhotoSets, sessionOffScreen, sessionOnScreen, stillHeld, throwAwaySet,
+  dropLostSession, openSet, removeTakenPhoto, runPhotoSets, sessionOffScreen, sessionOnScreen, stillHeld, throwAwaySet,
 } from '../src/offline/photoSets.js';
 import { removeSession } from '../src/offline/paperPhotos.js';
 import { __setSecondReadingIo } from '../src/offline/secondReadings.js';
@@ -440,4 +440,42 @@ test('throwing away one photo asks about this photo and keeps it; several, these
     assert.deepEqual(buttons, [keep, 'Yes, throw away']);
     r.unmount();
   }
+});
+
+test('a held set entered on another device stops sending its photos; the session still ends at its Confirm', async () => {
+  const set = newTakenSet();
+  await addTakenPhotos(set, [photo()]);
+  await finishTaking(set);
+  await runPhotoSets();
+  const { sessionId } = await openSet((await loadToEnter()).sets[0]);
+  // A page added here with no connection: it waits to go up.
+  server.online = false;
+  const s = await loadSession(sessionId);
+  await saveSession({ ...s, pages: [...s.pages, { id: 'pg-new', photo: photo(), state: 'read', kind: 'siv', added_at: new Date().toISOString() }] });
+  await runPhotoSets();
+  // Meanwhile another device takes the set over and enters it.
+  const onServer = [...server.sets.values()][0];
+  onServer.holder = { device: 'dev-other', by_name: 'Luis' };
+  onServer.closed_at = new Date().toISOString();
+  server.online = true;
+  let reads = 0;
+  __setPhotoSetIo({ readBytes: async (p) => { reads += 1; return new Blob([`file:${p.path}`], { type: 'image/jpeg' }); } });
+  await runPhotoSets();
+  const ups = () => server.calls.filter((c) => c.path.startsWith('/incoming/photos?')).length;
+  const afterFirst = { ups: ups(), reads, calls: server.calls.length };
+  assert.equal(afterFirst.reads, 1, 'tried once, and refused: the set is closed');
+  // Every later pass (the offline core's 30 s loop) sends nothing of it again.
+  await runPhotoSets();
+  await runPhotoSets();
+  assert.equal(ups(), afterFirst.ups, 'the photo is never uploaded again');
+  assert.equal(reads, afterFirst.reads, 'nor read again from its file');
+  assert.equal(server.calls.length, afterFirst.calls, 'nothing of it goes to the server at all');
+  const [rec] = await listRecords();
+  assert.equal(rec.closed_elsewhere, true);
+  const listed = (await loadToEnter()).sets.find((x) => x.key === set.key);
+  assert.equal(listed?.uploading ?? null, null, 'not listed as still sending');
+  // The session itself ends as before: Confirm finds it closed, and it goes.
+  assert.deepEqual(await stillHeld(await loadSession(sessionId)), { closed: true });
+  await dropLostSession(await loadSession(sessionId));
+  assert.deepEqual(await listRecords(), []);
 });
