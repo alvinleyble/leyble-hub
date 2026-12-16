@@ -10,12 +10,12 @@
 // side by side where they do not depend on each other (every round trip to the
 // database is ~200ms from the API).
 
-const { sivSummary } = require('./sivReturns');
-const { comparePartnerKonnect, manilaDay } = require('./partnerKonnectCheck');
+const { sivSummary, computeAmountToPay } = require('./sivReturns');
+const { comparePartnerKonnect, manilaDay, sivCredits } = require('./partnerKonnectCheck');
 const { archiveDayOf } = require('./sivArchive');
 
 /** Every live SIV (a Delivery No., not voided), newest truck first, with its summary. */
-async function listSivs(runner) {
+async function listSivs(runner, { credits = false } = {}) {
   const { rows: sivs } = await runner.query(
     `SELECT sd.id, sd.delivery_no, sd.delivery_no_key, sd.load_no, sd.order_no, sd.delivery_ref,
             sd.supplier_name, sd.truckload_id, sd.payment_terms_days, sd.printed_total,
@@ -58,21 +58,26 @@ async function listSivs(runner) {
   const itemsBy = by(items);
   const emptiesBy = by(empties);
   const returnedBy = by(returned);
-  return sivs.map(({ truckload_received_at: truckloadReceivedAt, ...d }) => ({
-    ...d,
-    // The day the 60 days count from (lib/sivArchive.js). Every SIV stays in this list
-    // archived or not, so the AR check and an older app see all of them; the device
-    // works out from this day whether the first screen shows it.
-    archive_day: archiveDayOf({ truckloadReceivedAt, printedDate: d.invoice_date }),
-    ...sivSummary({
+  return sivs.map(({ truckload_received_at: truckloadReceivedAt, ...d }) => {
+    const paper = {
       printed_total: d.printed_total,
       containers_amount: d.containers_amount,
       payment_terms_days: d.payment_terms_days,
       lines: (itemsBy.get(d.id) || []).map((it) => ({ ...it, unit_price: it.unit_cost })),
       empties: emptiesBy.get(d.id) || [],
       returned_empties: returnedBy.get(d.id) || [],
-    }, d.truck_day),
-  }));
+    };
+    return {
+      ...d,
+      // The day the 60 days count from (lib/sivArchive.js). Every SIV stays in this list
+      // archived or not, so the AR check and an older app see all of them; the device
+      // works out from this day whether the first screen shows it.
+      archive_day: archiveDayOf({ truckloadReceivedAt, printedDate: d.invoice_date }),
+      ...sivSummary(paper, d.truck_day),
+      // Each credit written on the SIV, for the Dashboard's AR tab only (`credits`).
+      ...(credits ? { credits: sivCredits(computeAmountToPay(paper)) } : {}),
+    };
+  });
 }
 
 // The rows as read of the readings either side of each of the store's own payments' first

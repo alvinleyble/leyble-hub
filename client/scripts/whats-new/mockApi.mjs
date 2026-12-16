@@ -10,7 +10,6 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { toSivReading, toManifestReading } = require('../../../server/src/lib/secondReader/index.js');
-const { payingWeek, mondayOf, addDays } = require('../../../server/src/lib/bankDays.js');
 import { salesDashboardPayload } from '../../test/dashboard-fixture.mjs';
 
 export const USER = { id: 901, email: 'ana@example.com', full_name: 'Ana', role: 'admin' };
@@ -38,31 +37,25 @@ const SHEET_AMOUNTS = { '800000101': 1274960, '800000102': 350000 };
 
 /**
  * The Dashboard's AR tab (GET /dashboard/ar), invented, dated around the day it is
- * recorded so its paying week is the real one the server would name. Centavos.
+ * recorded so the reading is today's and can be trusted. Centavos.
  */
 function arDashboard() {
-  const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-  const pw = payingWeek(today);
-  const thisMonday = mondayOf(today);
-  const weeks = [5, 4, 3, 2, 1, 0].map((back, i) => ({
-    week: addDays(thisMonday, -7 * back),
-    billed: [41250000, 52800000, 48700000, 61300000, 66900000, 23400000][i],
-    paid: [38000000, 45500000, 51200000, 49800000, 60400000, 0][i],
-    current: back === 0,
-  }));
+  const day = (back) => new Date(Date.now() + 8 * 3600 * 1000 - back * 86400000).toISOString().slice(0, 10);
+  const lines = [
+    { kind: 'more', day: day(6), delivery_no: '800000201', amount: 1873400, reason: 'empties' },
+    { kind: 'not_in_ar', day: day(8), delivery_no: '800000202', amount: 750000 },
+    { kind: 'charge', day: day(4), label: 'Late Payment Charge', amount: 150000 },
+    { kind: 'not_in_hub', day: day(5), delivery_no: '800000203', amount: 4417250 },
+  ];
   return {
-    today,
-    reading: { read_at: new Date(Date.now() - 14 * 3600 * 1000).toISOString(), statement_as_of: addDays(today, -1), old: false, why: null },
-    known: true,
-    still_to_pay: { count: 14, total: 98765400 },
-    not_in_hub: { count: 1, total: 1234500 },
-    week: { pay_by: pw.pay_by, due_to: pw.due_to, closed: pw.closed, count: 9, total: 61234500 },
-    next_week: { pay_by: pw.next.pay_by, count: 3, total: 18765400 },
-    past_due: { count: 1, total: 845000, tone: 'red' },
-    unapplied: false,
-    badge: { count: 1, tone: 'red' },
-    last_payment: { amount: 60400000, doc_date: addDays(thisMonday, -4) },
-    weeks,
+    today: day(0),
+    reading: {
+      read_at: new Date(Date.now() - 2 * 3600 * 1000).toISOString(), read_day: day(0), statement_as_of: day(1),
+      state: 'ok', failed_on: null, old_from: new Date(Date.now() + 86400000).toISOString(),
+    },
+    lines,
+    matches: 21,
+    badge: lines.length,
   };
 }
 

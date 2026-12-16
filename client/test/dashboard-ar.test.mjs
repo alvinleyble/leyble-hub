@@ -1,7 +1,8 @@
-// The Dashboard's AR tab (grill.md Q1–Q12, call A): the fourth chip and its past-due
-// badge, the tab's cards in each state, the weekly history's pager, and the held copy of
-// an earlier day losing its day-dependent words. The server works out every figure
-// (server/src/lib/arDashboard.js); every amount here is invented, in centavos.
+// The Dashboard's AR tab: one list of what is off, worst first, in the wording standard
+// (utils/arDashboard.js); the "N to check" badge; the status sentences; a held copy whose
+// reading has turned old. The server works out every line and its order
+// (server/src/lib/arDashboard.js); every Delivery No. and amount here is invented, in
+// centavos.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { React, act } from './render.mjs';
@@ -10,34 +11,39 @@ import { api } from '../src/api/client.js';
 import { __resetMemoryBackend } from '../src/offline/nativeStore.js';
 import { writeBackOfficeCache, __clearBackOfficeCache, DASHBOARD_CACHE, DASHBOARD_AR_CACHE } from '../src/offline/backOfficeCache.js';
 import {
-  arForToday, closedLine, isArPayload, manilaToday, weekLabel, weekPage,
+  arForNow, badgeWords, isArPayload, lineWords, manilaToday, shownLines, showMore, statusLine, SHOW,
 } from '../src/utils/arDashboard.js';
 import { salesDashboardPayload } from './dashboard-fixture.mjs';
 
 const { createRoot } = await import('react-dom/client');
 const DashboardPage = (await import('../src/pages/DashboardPage.jsx')).default;
 
-const norm = (t) => t.replace(/[\u00a0\u202f]/g, " ");
+const norm = (t) => t.replace(/[  ]/g, ' ');
 const settle = (ms = 30) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 const TODAY = manilaToday();
+const LATER = new Date(Date.now() + 7 * 86400000).toISOString();
+
+const LINES = [
+  { kind: 'more', day: '2026-12-11', delivery_no: '900000001', amount: 1873400, reason: 'empties' },
+  { kind: 'more', day: '2026-12-12', delivery_no: '900000002', amount: 318000, reason: null },
+  { kind: 'not_in_ar', day: '2026-12-10', delivery_no: '900000003', amount: 4417250 },
+  { kind: 'charge', day: '2026-12-15', label: 'Late Payment Charge', amount: 150000 },
+  { kind: 'not_in_hub', day: '2026-12-08', delivery_no: '900000004', amount: 19736815 },
+  { kind: 'not_in_hub', day: '2026-12-11', delivery_no: '900000005', amount: 5381429 },
+  { kind: 'less', day: '2026-12-12', delivery_no: '900000006', amount: 125000 },
+  { kind: 'due', day: '2026-12-14', delivery_no: '900000007', ar_due: '2026-12-24', siv_due: '2026-12-21' },
+];
 
 function arPayload(o = {}) {
   return {
     today: TODAY,
-    reading: { read_at: '2026-12-15T10:30:00.000Z', statement_as_of: '2026-12-14', old: false, why: null },
-    known: true,
-    still_to_pay: { count: 9, total: 4567800 },
-    not_in_hub: { count: 1, total: 12300 },
-    week: { pay_by: '2026-12-18', due_to: '2026-12-22', closed: [], count: 5, total: 2345600 },
-    next_week: { pay_by: '2026-12-23', count: 2, total: 456700 },
-    past_due: { count: 2, total: 34500, tone: 'red' },
-    unapplied: false,
-    badge: { count: 2, tone: 'red' },
-    last_payment: { amount: 1111100, doc_date: '2026-12-11' },
-    weeks: [
-      { week: '2026-12-07', billed: 3000000, paid: 1111100, current: false },
-      { week: '2026-12-14', billed: 800000, paid: 0, current: true },
-    ],
+    reading: {
+      read_at: '2026-12-16T01:13:00.000Z', read_day: '2026-12-16', statement_as_of: '2026-12-15',
+      state: 'ok', failed_on: null, old_from: LATER,
+    },
+    lines: LINES,
+    matches: 24,
+    badge: LINES.length,
     ...o,
   };
 }
@@ -50,6 +56,7 @@ function renderPage() {
   return {
     container,
     q: (id) => container.querySelector(`[data-testid="${id}"]`),
+    all: (id) => [...container.querySelectorAll(`[data-testid="${id}"]`)],
     text: (id) => norm(container.querySelector(`[data-testid="${id}"]`)?.textContent || ''),
     unmount: () => act(() => { root.unmount(); container.remove(); }),
   };
@@ -78,140 +85,156 @@ beforeEach(async () => {
 });
 afterEach(() => { Object.assign(api, saved); });
 
-test('the AR chip carries a red "past due" badge when a bill has gone late', async () => {
+test('each kind has one fixed phrase, the figure it names, and the Delivery No. under it', () => {
+  const w = LINES.map(lineWords);
+  assert.deepEqual(w.map((x) => norm(x.text)), [
+    'Dec 11 · AR asks more · empties not taken off',
+    'Dec 12 · AR asks more',
+    'Dec 10 · Not in AR',
+    'Dec 15 · Extra charge: Late Payment Charge',
+    'Dec 8 · Not in Hub',
+    'Dec 11 · Not in Hub',
+    'Dec 12 · AR asks less',
+    'Dec 14 · Due date differs',
+  ]);
+  assert.deepEqual(w.map((x) => norm(x.figure)), [
+    '₱18,734.00', '₱3,180.00', '₱44,172.50', '₱1,500.00', '₱197,368.15', '₱53,814.29', '₱1,250.00',
+    'AR Dec 24 · SIV Dec 21',
+  ]);
+  assert.equal(w[0].sub, 'Delivery No. 900000001');
+  assert.equal(w[3].sub, '', 'an extra charge has no Delivery No.');
+});
+
+test('a reason tail only on "AR asks more": one tail per credit kind, never on "AR asks less"', () => {
+  const tail = (reason, kind = 'more') => norm(lineWords({ kind, day: '2026-12-11', delivery_no: '1', amount: 100, reason }).text);
+  assert.equal(tail('empties'), 'Dec 11 · AR asks more · empties not taken off');
+  assert.equal(tail('bo'), 'Dec 11 · AR asks more · BO not taken off');
+  assert.equal(tail('cancelled'), 'Dec 11 · AR asks more · Cancelled not taken off');
+  assert.equal(tail('deposits'), 'Dec 11 · AR asks more · deposits not taken off');
+  assert.equal(tail('returns'), 'Dec 11 · AR asks more · returns not taken off');
+  assert.equal(tail(null), 'Dec 11 · AR asks more');
+  assert.equal(tail('empties', 'less'), 'Dec 11 · AR asks less');
+});
+
+test('six lines, then "Show N more", which opens the rest in place', () => {
+  assert.equal(SHOW, 6);
+  assert.equal(shownLines(LINES).shown.length, 6);
+  assert.equal(shownLines(LINES).more, 2);
+  assert.equal(shownLines(LINES, true).shown.length, 8);
+  assert.equal(shownLines(LINES, true).more, 0);
+  assert.equal(shownLines(LINES.slice(0, 6)).more, 0);
+  assert.equal(showMore(2), 'Show 2 more');
+  assert.equal(badgeWords(8), '8 to check');
+});
+
+test('every status sentence, word for word', () => {
+  const r = arPayload().reading;
+  assert.equal(norm(statusLine(arPayload()).text), '24 SIVs match · AR as of Tue, Dec 15');
+  assert.equal(statusLine(arPayload()).tone, 'ok');
+  assert.equal(norm(statusLine(arPayload({ matches: 1 })).text), '1 SIV matches · AR as of Tue, Dec 15');
+  assert.deepEqual(statusLine(arPayload({ lines: [], matches: 31 })), { tone: 'clear', text: norm('All 31 SIVs match · AR as of Tue, Dec 15') });
+  assert.equal(norm(statusLine(arPayload({ lines: [], matches: 1 })).text), '1 SIV matches · AR as of Tue, Dec 15');
+  assert.deepEqual(statusLine(arPayload({ lines: [], matches: 0 })), { tone: 'ok', text: norm('No SIVs checked yet · AR as of Tue, Dec 15') });
+  assert.deepEqual(statusLine(arPayload({ reading: { ...r, state: 'old', read_day: '2026-12-13' } })),
+    { tone: 'warn', text: norm('AR not read since Sun, Dec 13') });
+  assert.deepEqual(statusLine(arPayload({ reading: { ...r, state: 'failed', failed_on: '2026-12-16', read_day: '2026-12-15' } })),
+    { tone: 'warn', text: norm('AR reading failed on Wed, Dec 16 · last read Tue, Dec 15') });
+  assert.deepEqual(statusLine(arPayload({ reading: null, lines: [], matches: 0 })), { tone: 'warn', text: 'No reading of the AR yet' });
+  for (const s of [arPayload(), arPayload({ lines: [] }), arPayload({ reading: null })]) {
+    assert.doesNotMatch(statusLine(s).text, /nothing/i);
+  }
+});
+
+test('a held copy turns old at its old_from: it says so and loses its badge', () => {
+  const at = new Date('2026-12-17T10:00:00.000Z');
+  const copy = arPayload({ reading: { ...arPayload().reading, old_from: '2026-12-17T10:00:00.000Z' } });
+  const now = arForNow(copy, at);
+  assert.equal(now.reading.state, 'old');
+  assert.equal(now.badge, null);
+  assert.equal(arForNow(copy, new Date('2026-12-17T09:59:59.000Z')).badge, LINES.length);
+  assert.equal(arForNow({ today: TODAY, weeks: [] }), null, 'a copy from the old money view draws no tab');
+  assert.equal(isArPayload(arPayload()), true);
+});
+
+test('the AR chip carries "N to check" in amber', async () => {
   serve(arPayload());
   const r = renderPage();
   await settle();
   const badge = r.q('dashboard-tab-ar-count');
-  assert.equal(norm(badge.textContent), '2 past due');
-  assert.equal(badge.dataset.tone, 'red');
-  assert.match(badge.className, /red/);
+  assert.equal(norm(badge.textContent), '8 to check');
+  assert.match(badge.className, /amber/);
   r.unmount();
 });
 
-test('the tab: still to pay, to pay by the week\'s last banking day, past due, next week, last payment', async () => {
+test('the tab: the lines worst first, six shown, the rest opened in place, the match line under', async () => {
   serve(arPayload());
   const r = renderPage();
   await settle();
   await openAr(r);
-  assert.equal(r.q('dashboard-panel-ar').hidden, false);
-  assert.match(r.text('dashboard-ar-owed'), /Still to pay9 bills on the ARAR as of Mon, Dec 14₱45,678\.00/);
-  assert.match(r.text('dashboard-ar-not-in-hub'), /1 not in Hub₱123\.00/);
-  const week = r.text('dashboard-ar-week');
-  assert.match(week, /To pay by Fri, Dec 18/);
-  assert.match(week, /Due up to Tue, Dec 22/);
-  assert.match(week, /₱23,456\.00/);
-  assert.match(r.text('dashboard-ar-past-due'), /2 past due₱345\.00/);
-  assert.equal(r.q('dashboard-ar-past-due').dataset.tone, 'red');
-  assert.equal(r.text('dashboard-ar-next-week'), 'Next week · by Wed, Dec 23 · ₱4,567.00 · 2 bills');
-  assert.equal(r.text('dashboard-ar-last-payment'), 'Last payment ₱11,111.00 · Fri, Dec 11 · already deducted');
-  assert.equal(r.q('dashboard-ar-read-now'), null, 'no Read AR now while the reading is fresh');
-  // The page's own "as of" line does not claim the AR figures are from this morning.
-  assert.match(norm(r.container.textContent), /Sales and products · as of/);
+  let rows = r.all('dashboard-ar-line');
+  assert.equal(rows.length, 6);
+  assert.match(norm(rows[0].textContent), /^Dec 11 · AR asks more · empties not taken offDelivery No\. 900000001₱18,734\.00$/);
+  assert.equal(r.text('dashboard-ar-show-more'), 'Show 2 more');
+  assert.equal(r.text('dashboard-ar-matches'), '24 SIVs match · AR as of Tue, Dec 15');
+  assert.equal(r.q('dashboard-ar-untrusted'), null);
+  await act(async () => { r.q('dashboard-ar-show-more').click(); });
+  rows = r.all('dashboard-ar-line');
+  assert.deepEqual(rows.map((x) => x.dataset.kind), LINES.map((l) => l.kind));
+  assert.equal(r.q('dashboard-ar-show-more'), null);
   r.unmount();
 });
 
-test('amber with "payment not applied yet" while the AR holds a payment it has not applied (Q7b)', async () => {
-  serve(arPayload({ unapplied: true, past_due: { count: 1, total: 500, tone: 'amber' }, badge: { count: 1, tone: 'amber' } }));
+test('nothing listed: the all-match line, never "Nothing wrong", and no badge', async () => {
+  serve(arPayload({ lines: [], matches: 31, badge: null }));
   const r = renderPage();
   await settle();
-  assert.match(r.q('dashboard-tab-ar-count').className, /amber/);
   await openAr(r);
-  assert.match(r.text('dashboard-ar-past-due'), /1 past due₱5\.00payment not applied yet/);
-  r.unmount();
-});
-
-test('an old reading: the pill says "old", a Read AR now link, past due not red, no badge (call A)', async () => {
-  serve(arPayload({
-    reading: { read_at: '2026-12-15T10:30:00.000Z', statement_as_of: '2026-12-14', old: true, why: 'late' },
-    past_due: { count: 6, total: 99900, tone: 'grey' },
-    badge: null,
-  }));
-  const r = renderPage();
-  await settle();
+  assert.equal(r.text('dashboard-ar-clear'), '✓All 31 SIVs match · AR as of Tue, Dec 15');
   assert.equal(r.q('dashboard-tab-ar-count'), null);
-  await openAr(r);
-  assert.equal(r.text('dashboard-ar-as-of'), 'AR as of Mon, Dec 14 · old');
-  assert.match(r.q('dashboard-ar-as-of').className, /amber/);
-  const link = r.q('dashboard-ar-read-now');
-  assert.equal(link.textContent, 'Read AR now');
-  assert.equal(link.getAttribute('href'), '/incoming');
-  assert.equal(r.q('dashboard-ar-past-due').dataset.tone, 'grey');
-  assert.doesNotMatch(r.q('dashboard-ar-past-due').innerHTML, /red/);
+  assert.equal(r.q('dashboard-ar-lines'), null);
   r.unmount();
 });
 
-test('a closed day this week gets its one line', async () => {
-  serve(arPayload({ week: { pay_by: '2026-12-23', due_to: '2026-12-28', count: 1, total: 100,
-    closed: [{ day: '2026-12-24', name: 'Christmas Eve' }, { day: '2026-12-25', name: 'Christmas Day' }] } }));
+test('a reading that cannot be trusted: said first in amber with Read AR now, no badge, no match line', async () => {
+  const reading = { ...arPayload().reading, state: 'old', read_day: '2026-12-13', statement_as_of: '2026-12-12' };
+  serve(arPayload({ reading, badge: null }));
   const r = renderPage();
   await settle();
   await openAr(r);
-  assert.equal(r.text('dashboard-ar-closed'), 'Banks closed Thu, Dec 24 and Fri, Dec 25');
-  assert.match(r.text('dashboard-ar-week'), /To pay by Wed, Dec 23/);
+  assert.match(r.text('dashboard-ar-untrusted'), /^AR not read since Sun, Dec 13Read AR now$/);
+  assert.equal(r.q('dashboard-ar-read-now').getAttribute('href'), '/incoming');
+  assert.equal(r.q('dashboard-tab-ar-count'), null);
+  assert.equal(r.q('dashboard-ar-matches'), null);
+  assert.equal(r.q('dashboard-ar-clear'), null);
+  assert.equal(r.all('dashboard-ar-line').length, 6, 'the last reading\'s lines stay under it');
   r.unmount();
 });
 
-test('checkboxes not read yet, and before the first reading', async () => {
-  serve(arPayload({ known: false, still_to_pay: null, not_in_hub: null, week: null, next_week: null, past_due: null, badge: null }));
+test('never read: one amber line with Read AR now', async () => {
+  serve(arPayload({ reading: null, lines: [], matches: 0, badge: null }));
+  const r = renderPage();
+  await settle();
+  await openAr(r);
+  assert.match(r.text('dashboard-ar-untrusted'), /^No reading of the AR yetRead AR now$/);
+  assert.equal(r.q('dashboard-ar-clear'), null);
+  r.unmount();
+});
+
+test('a held copy is painted first; one from the old money view is not', async () => {
+  await writeBackOfficeCache(DASHBOARD_CACHE, salesDashboardPayload());
+  await writeBackOfficeCache(DASHBOARD_AR_CACHE, { today: '2026-12-15', weeks: [], badge: { count: 2, tone: 'red' } });
+  serve(new Error('offline'));
   let r = renderPage();
   await settle();
-  await openAr(r);
-  assert.match(r.text('dashboard-ar-not-known'), /Which bills are still to pay shows from the next reading of the AR/);
-  assert.equal(r.q('dashboard-ar-week'), null);
-  r.unmount();
-
-  serve(arPayload({ reading: null, known: false, still_to_pay: null, week: null, past_due: null, badge: null, last_payment: null, weeks: [] }));
-  r = renderPage();
-  await settle();
-  await openAr(r);
-  assert.match(r.text('dashboard-ar-none'), /No reading of the AR yet\.Read AR now/);
-  r.unmount();
-});
-
-test('no past due: no line, no badge', async () => {
-  serve(arPayload({ past_due: { count: 0, total: 0, tone: 'red' }, badge: null }));
-  const r = renderPage();
-  await settle();
   assert.equal(r.q('dashboard-tab-ar-count'), null);
   await openAr(r);
-  assert.equal(r.q('dashboard-ar-past-due'), null);
+  assert.ok(r.q('dashboard-ar-unavailable'));
   r.unmount();
-});
 
-test('a held copy from an earlier day keeps its amounts but never its "by" or past due', async () => {
-  await writeBackOfficeCache(DASHBOARD_CACHE, salesDashboardPayload());
-  await writeBackOfficeCache(DASHBOARD_AR_CACHE, arPayload({ today: '2020-01-01' }));
-  api.get = async () => { throw new TypeError('Failed to fetch'); };
-  const r = renderPage();
+  await writeBackOfficeCache(DASHBOARD_AR_CACHE, arPayload());
+  r = renderPage();
   await settle();
-  assert.equal(r.q('dashboard-tab-ar-count'), null, 'no badge from yesterday\'s past due');
-  await openAr(r);
-  assert.match(r.text('dashboard-ar-owed-total'), /₱45,678\.00/);
-  assert.match(r.text('dashboard-ar-week'), /Shows when online/);
-  assert.equal(r.q('dashboard-ar-past-due'), null);
-  r.unmount();
-});
-
-test('billed and paid by week: this week amber and still counting, eight weeks a page', async () => {
-  const weeks = Array.from({ length: 10 }, (_, i) => {
-    const d = new Date(Date.UTC(2026, 9, 5 + 7 * i)).toISOString().slice(0, 10);
-    return { week: d, billed: 100000 * (i + 1), paid: i === 9 ? 0 : 50000, current: i === 9 };
-  });
-  serve(arPayload({ weeks }));
-  const r = renderPage();
-  await settle();
-  await openAr(r);
-  const bars = r.container.querySelectorAll('[data-testid="dashboard-ar-week-bar"]');
-  assert.equal(bars.length, 8);
-  assert.equal(bars[7].dataset.current, 'true');
-  const rows = r.container.querySelectorAll('[data-testid="dashboard-ar-week-row"]');
-  assert.match(norm(rows[0].textContent), /Still counting/);
-  assert.match(norm(rows[0].textContent), /Paid—/);
-  assert.equal(r.q('dashboard-ar-weeks-next').disabled, true);
-  await act(async () => { r.q('dashboard-ar-weeks-prev').click(); });
-  assert.equal(r.container.querySelectorAll('[data-testid="dashboard-ar-week-bar"]').length, 2);
-  assert.equal(r.q('dashboard-ar-weeks-prev').disabled, true);
+  assert.equal(r.text('dashboard-tab-ar-count'), '8 to check');
   r.unmount();
 });
 
@@ -223,23 +246,4 @@ test('on a phone the four chips sit two by two, so the AR chip is never off the 
   assert.match(list.className, /grid-cols-2/);
   assert.match(list.className, /sm:flex/);
   r.unmount();
-});
-
-test('helpers: paging, week labels, the closed-day line, a copy of an earlier day', () => {
-  const ws = Array.from({ length: 10 }, (_, i) => ({ week: String(i) }));
-  assert.deepEqual(weekPage(ws, 0).weeks.map((w) => w.week), ['2', '3', '4', '5', '6', '7', '8', '9']);
-  assert.deepEqual(weekPage(ws, 1).weeks.map((w) => w.week), ['0', '1']);
-  assert.equal(weekPage(ws, 5).page, 1);
-  assert.equal(weekPage([], 0).pages, 1);
-  assert.equal(weekLabel('2026-12-07'), 'Dec 7 – 13');
-  assert.equal(weekLabel('2026-12-28'), 'Dec 28 – Jan 3');
-  assert.equal(closedLine([{ day: '2026-12-25', name: 'Christmas Day' }]), 'Fri, Dec 25 · Christmas Day · banks closed');
-  assert.equal(closedLine([]), '');
-  const old = arForToday(arPayload({ today: '2026-12-15' }), '2026-12-16');
-  assert.equal(old.stale, true);
-  assert.equal(old.week, null);
-  assert.equal(old.badge, null);
-  assert.equal(arForToday(arPayload({ today: '2026-12-16' }), '2026-12-16').stale, false);
-  assert.equal(isArPayload(salesDashboardPayload()), false);
-  assert.equal(arForToday(salesDashboardPayload(), '2026-12-16'), null);
 });

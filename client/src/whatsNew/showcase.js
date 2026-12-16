@@ -60,8 +60,8 @@ export const SHOWCASE = {
     },
     {
       clip: theArTab,
-      description: 'The Dashboard with the AR tab marked, its red 1 past due badge beside it; AR is tapped and Still to pay, To pay by Friday with its past due bill, and Billed and paid by week are marked in turn.',
-      text: 'On the Dashboard, tap AR to see what the AR still asks and what to pay by the week\'s last banking day. A red past due means a bill has gone late.',
+      description: 'The Dashboard with the AR tab marked, its 4 to check badge beside it; AR is tapped and the list of what is off is marked, worst first, then the line saying how many SIVs match.',
+      text: 'On the Dashboard, tap AR to see where the AR and your SIVs disagree, worst first. The line under the list says how many SIVs match.',
     },
   ],
 };
