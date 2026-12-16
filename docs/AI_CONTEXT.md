@@ -11,8 +11,10 @@ it*.
 Internal, **wholesale-only** admin app for a beverage distributor in Antipolo, Philippines
 ("Leyble General Merchandise"). Not customer-facing, no payments. Owners are in their late 50s →
 accessibility matters (big targets, big fonts, text+color status). Currency is the Philippine
-Peso (₱). Ships **only** as an **Android APK** (Capacitor) hitting a cloud, API-only backend
-(**Express on Northflank (prod) & Render (staging) + Postgres on Supabase**) — there is no web client.
+Peso (₱). Ships as an **Android APK** (Capacitor) hitting a cloud, API-only backend
+(**Express on Northflank (prod) & Render (staging) + Postgres on Supabase**), plus a back-office
+**website** on Cloudflare that forwards `/api/*` to that backend (`web/`, ADR 0027: sign-in only,
+no new orders, never a station).
 
 ## Mental model
 

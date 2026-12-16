@@ -3,17 +3,27 @@ import { Capacitor } from '@capacitor/core';
 import Button from '../../components/ui/Button';
 import { usePrinter } from '../../context/PrinterContext';
 import SettingsSection, { SettingRow, AndroidOnlyNote } from './SettingsSection';
+import { WEBSITE } from '../../config/website';
+import { printerTestPageEscPos } from '../shared/listEscPos';
+import {
+  sendToSerialPrinter, serialResultText, SERIAL_SENT,
+} from '../../utils/webSerialPrinter';
 
 const TRANSPORT_LABELS = { bluetooth: 'Bluetooth', wifi: 'Wi-Fi' };
 
 // Printer: the saved printer, Change printer (the same picker a first print opens) and
 // Test print. Reads and drives PrinterContext only — nothing about how a receipt prints
-// changes here. The browser build has no printer plugin, so it says so.
-export default function PrinterSection({ native = Capacitor.isNativePlatform(), deviceSeries = null }) {
+// changes here. The developer preview has no printer plugin, so it says so. The website
+// (ADR 0027) offers one test print over the browser's serial port, to prove the path.
+export default function PrinterSection({
+  native = Capacitor.isNativePlatform(), website = WEBSITE, deviceSeries = null,
+}) {
   return (
     <SettingsSection id="printer">
       {native ? (
         <ConnectedPrinterPanel deviceSeries={deviceSeries} />
+      ) : website ? (
+        <WebSerialTestPanel />
       ) : (
         <AndroidOnlyNote testId="settings-printer-web-note">
           Printer setup is available in the Android app. In a browser, receipts print
@@ -32,6 +42,62 @@ function ConnectedPrinterPanel({ deviceSeries }) {
       onChange={() => openPicker()}
       onTest={() => printTestPage({ deviceSeries })}
     />
+  );
+}
+
+// The website's test print: the test page the tablets print, sent from this computer to
+// the printer the person picks in the browser's serial port chooser. Each answer is said
+// on screen in plain words (webSerialPrinter.js); nothing fails silently, because this
+// result decides whether printing from the website is built at all.
+// `serial` stands in for navigator.serial in tests.
+export function WebSerialTestPanel({ serial }) {
+  const [sending, setSending] = useState(false);
+  const [result, setResult] = useState(null);
+
+  const handleTest = async () => {
+    setSending(true);
+    setResult(null);
+    try {
+      const bytes = printerTestPageEscPos();
+      setResult(await sendToSerialPrinter(bytes, serial === undefined ? undefined : { serial }));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const ok = result?.status === SERIAL_SENT;
+  return (
+    <>
+      <p className="text-base text-slate-700">
+        Sends a test page to the store&rsquo;s receipt printer from this computer. Pair the
+        printer with the computer by Bluetooth first, then pick it in the list the browser
+        shows. Works in Chrome or Edge.
+      </p>
+      <div className="mt-4">
+        <Button
+          variant="secondary"
+          className="w-full sm:w-auto"
+          onClick={handleTest}
+          loading={sending}
+          data-testid="settings-printer-web-test"
+        >
+          Test print
+        </Button>
+      </div>
+      {result && (
+        <p
+          role="status"
+          data-testid="settings-printer-web-result"
+          className={`mt-4 rounded-lg border px-4 py-3 text-base font-semibold ${
+            ok
+              ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+              : 'border-red-300 bg-red-50 text-red-900'
+          }`}
+        >
+          {serialResultText(result)}
+        </p>
+      )}
+    </>
   );
 }
 

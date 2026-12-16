@@ -2,8 +2,10 @@
 
 Private, internal admin app for **Leyble General Merchandise** — a wholesale beverage distributor
 in Antipolo, Philippines. Manages outgoing orders, incoming supplies, inventory, customers, and
-personnel. Not customer-facing. Ships **only** as an Android APK (Capacitor), backed by a
-cloud Express + PostgreSQL API (no web client).
+personnel. Not customer-facing. Ships as an Android APK (Capacitor) for the store's tablets,
+and as a back-office website on Cloudflare (`hub-staging.leyblestore.com`, sign-in only, no new
+orders — [ADR 0027](docs/adr/0027-website-as-a-back-office-client.md)), both backed by a cloud
+Express + PostgreSQL API that serves no pages itself.
 
 ## Tech stack
 
@@ -11,7 +13,7 @@ cloud Express + PostgreSQL API (no web client).
 |---|---|
 | Frontend | React 18, Vite, Tailwind CSS v3 |
 | Backend | Node.js + Express, raw `pg` (no ORM) |
-| Auth | JWT — Bearer token (native app) / HTTP-only SameSite=Strict cookie (local browser dev only). Single session per account. Sign-up on the sign-in screen, guarded by one store code (`SIGNUP_CODE`, off when unset — [ADR 0024](docs/adr/0024-sign-up-guarded-by-a-store-code.md)); each person changes their own name, email and password in Settings > Profile |
+| Auth | JWT — Bearer token (native app) / HTTP-only SameSite=Strict cookie (the website and local browser dev). Single session per account. Sign-up on the sign-in screen, guarded by one store code (`SIGNUP_CODE`, off when unset — [ADR 0024](docs/adr/0024-sign-up-guarded-by-a-store-code.md)); each person changes their own name, email and password in Settings > Profile |
 | Database | PostgreSQL 15+ (Row Level Security enabled across all tables) |
 | Hosting | Express on Northflank (prod) & Render (staging), Postgres on Supabase |
 

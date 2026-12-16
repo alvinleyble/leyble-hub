@@ -1033,10 +1033,12 @@ WHERE op.order_id = $1
 
 ## Deployment — Android app + cloud API
 
-There is no on-prem/Windows computer, and **no web client**. The product ships only as an
-**Android APK** (Capacitor wrap of the React app) talking to a **cloud-hosted** API + DB. The
-backend is **API-only** — it does not serve a website; opening the Northflank URL in a browser
-returns a 404 JSON. The Android APK is the only way in.
+There is no on-prem/Windows computer. The product ships as an **Android APK** (Capacitor wrap
+of the React app) talking to a **cloud-hosted** API + DB, plus a back-office **website** built
+from the same client with `VITE_WEBSITE=on` and served by Cloudflare (`web/`,
+[ADR 0027](docs/adr/0027-website-as-a-back-office-client.md): sign-in only, no new orders, never
+a station), which forwards `/api/*` to the API. The backend is **API-only** — it does not serve a
+website; opening the Northflank URL in a browser returns a 404 JSON.
 - **API:** Express on **Northflank** (production) / **Render** (staging, `leyble-hub-api`,
   repo root, `node server/src/index.js`), API-only (no `client/dist` served) — see
   [server/src/index.js](server/src/index.js).
@@ -1089,8 +1091,8 @@ returns a 404 JSON. The Android APK is the only way in.
 - **Google Play Store (Internal Testing):** Android app builds and deploys automatically via GitHub Actions on push to `main` (modifying `client/**` or `.github/workflows/deploy-play.yml`). Tablet users receive background updates automatically through the Play Store.
 - **V3.0 release sequencing:** Migrations deploy early and alone to production; server code and Android APK land together on release day ([ADR 0014](docs/adr/0014-v3-release-sequencing.md)).
 
-> Because there is no web client, **every UI change requires rebuilding + reinstalling the APK**
-> on each device — there is no web fallback to push fixes instantly.
+> **Every UI change requires rebuilding + reinstalling the APK** on each tablet — the website
+> (ADR 0027) is a separate back-office client, not a fallback for the tablets.
 
 ---
 
@@ -1116,9 +1118,10 @@ returns a 404 JSON. The Android APK is the only way in.
 - **Native Android (production):** the Capacitor app stores the JWT in `@capacitor/preferences`
   (native, app-sandboxed — *not* browser localStorage) and sends it as `Authorization: Bearer`.
   This is how the live app authenticates; see [docs/operations/android.md](docs/operations/android.md).
-- **Local browser dev only:** `npm run dev` runs in a browser, where the JWT is set as an
-  HTTP-only, SameSite=Strict cookie (never localStorage, never log the token). This path exists
-  solely so login works during local dev — production serves no web client.
+- **Browser (local dev and the website):** `npm run dev` and the website (ADR 0027) run in a
+  browser, where the JWT is set as an HTTP-only, SameSite=Strict cookie (never localStorage,
+  never log the token). The website keeps no token in the page at all and rides on the cookie
+  alone; its Cloudflare Worker forwards `/api/*` so the cookie is first-party.
 - `requireAuth` accepts both cookie and Bearer, and **Bearer wins** (ADR 0017 #7).
 - `server/.env` must never be committed or exposed — contains `JWT_SECRET` and `SEED_ADMIN_PASSWORD`
 - All API routes require `requireAuth` middleware except `POST /api/v1/auth/login` and

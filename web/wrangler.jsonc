@@ -1,0 +1,44 @@
+// The Leyble Hub website on Cloudflare (ADR 0027; owner's steps in
+// docs/operations/website.md). One Worker per address, each built by Cloudflare from its
+// own branch:
+//
+//   leyble-hub-web-staging  hub-staging.leyblestore.com  from `staging`  → Render staging
+//   leyble-hub-web-production  hub.leyblestore.com      from `main`     → Northflank (later)
+//
+// Cloudflare builds in this folder with `npm ci && npm run build` and deploys with
+// `npx wrangler deploy --env staging`. The top level below is only what both share: it
+// has no address and no server, so deploying it without --env reaches nothing.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "leyble-hub-web",
+  "main": "./worker.js",
+  "compatibility_date": "2026-12-01",
+  // No workers.dev address and no preview addresses: the only ways in are the custom
+  // addresses below, which the Cloudflare Access gate stands in front of.
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "../client/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  "env": {
+    "staging": {
+      "routes": [
+        { "pattern": "hub-staging.leyblestore.com", "custom_domain": true }
+      ],
+      "vars": {
+        "API_ORIGIN": "https://leyble-hub.onrender.com"
+      }
+    }
+    // Production is a later piece (6). Switching it on is this block, a second Worker
+    // named leyble-hub-web-production built from `main` with `--env production`, and the
+    // Access gate on its address — nothing else changes:
+    //
+    // "production": {
+    //   "routes": [{ "pattern": "hub.leyblestore.com", "custom_domain": true }],
+    //   "vars": { "API_ORIGIN": "https://site--leyble-hub--tkm4pp6r2kky.code.run" }
+    // }
+  }
+}

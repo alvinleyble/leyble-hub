@@ -4,6 +4,16 @@ import {
   STATION_KEY, SEQUENCE_KEY, DELIVERY_SEQUENCE_KEY, DEVICE_LETTERS_KEY, SESSION_KEY,
 } from './keys';
 import { formatReceiptNumber, formatDeliveryRef } from './receiptNumbers';
+import { WEBSITE, WEBSITE_NO_ORDERS_MESSAGE } from '../config/website';
+
+// ADR 0027 — the website is never a station. It makes no orders, so it never asks for a
+// device letter (a letter is permanent and never reused, so one taken by a browser would
+// be burnt for good) and never issues a receipt number. These refuse before anything is
+// read, written or sent. (A delivery reference needs a letter too, so the website cannot
+// issue one either; how the website enters supplies is a later piece.)
+function refuseOnWebsite(website) {
+  if (website) throw new Error(WEBSITE_NO_ORDERS_MESSAGE);
+}
 
 // D1 / ADR 0017 — who this device numbers receipts as, and the numbers it issues.
 //
@@ -236,7 +246,8 @@ export async function isRegistered() {
 // calls, and it burned two letters per sign-in until this landed.
 let registering = null;
 
-export async function ensureStationRegistered({ label } = {}) {
+export async function ensureStationRegistered({ label, website = WEBSITE } = {}) {
+  refuseOnWebsite(website);
   if (registering) return registering;
 
   registering = (async () => {
@@ -314,7 +325,8 @@ async function nextSequence(series, key = SEQUENCE_KEY) {
 
 // Issues the next receipt number for this person on this device, e.g. '1A-00042'. No
 // server round trip, online or offline — same code path every day (D2).
-export async function issueReceiptNumber() {
+export async function issueReceiptNumber({ website = WEBSITE } = {}) {
+  refuseOnWebsite(website);
   const run = issuing.then(async () => {
     const { person, letter, series } = await resolveIssuingSeries();
     const sequence = await nextSequence(series);
