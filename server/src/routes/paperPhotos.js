@@ -29,7 +29,10 @@
 //                            page_of } the body names (siv or manifest), and kept so.
 //                            Asked again while it is being read (two devices reading a
 //                            set ahead at once), it waits for that one reading: a page
-//                            is never sent to the reader twice.
+//                            is never sent to the reader twice. With { ahead: true } (a
+//                            device reading a set ahead, before anyone opened it) a page
+//                            the reader already answered unusably is answered no_reading
+//                            'unusable' from that call, and the reader is not paid again.
 //   GET    /?delivery_id=    the photos kept with one SIV: ids, page numbers, added_at,
 //                            and removed_at for a photo removed (no bytes behind it)
 //   GET    /:id              one photo's bytes; 410 (code photo_removed, removed_at) for
@@ -154,6 +157,9 @@ router.post('/:id/reading', async (req, res) => {
       `SELECT reading FROM second_reader_calls WHERE photo_id = $1 AND outcome = 'read'
         ORDER BY id DESC LIMIT 1`, [id])).rows[0]?.reading || null;
 
+    const readUnusable = async () => (await db.query(
+      "SELECT 1 FROM second_reader_calls WHERE photo_id = $1 AND outcome = 'unusable' LIMIT 1", [id])).rows.length > 0;
+
     // A removed photo has nothing left to read: the reading kept from before it went, or
     // none. The reader is never asked.
     if (photo.removed_at) {
@@ -171,6 +177,11 @@ router.post('/:id/reading', async (req, res) => {
     const got = await readOnce(id, async () => {
       const kept = await keptReading();
       if (kept) return { reading: kept };
+      // A device reading a set ahead, before anyone opened it: a page the reader was
+      // already paid for and whose answer could not be used is answered with that, at no
+      // cost. Every device reads ahead, so each would otherwise pay for the same failure.
+      // The device that opens the set asks without `ahead`, and the reader is asked again.
+      if (req.body?.ahead === true && await readUnusable()) return { no: secondReader.NO_READING.unusable };
 
       if (await spending.limitReached(db)) return { no: 'limit' };
 

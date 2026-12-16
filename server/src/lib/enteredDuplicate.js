@@ -93,36 +93,54 @@ function firstDifference(paper, siv) {
 
 const sameFigures = (paper, siv) => firstDifference(paper, siv) === null;
 
-/** The live SIV holding this Delivery No, with its items and EMPTIES rows, or null. */
-async function liveSivFor(q, deliveryNo) {
-  const key = paperNumberKey(deliveryNo);
-  if (!key) return null;
-  const { rows: [siv] } = await q.query(
-    `SELECT id, delivery_no, order_no, load_no, invoice_date::text AS invoice_date, payment_terms_days,
-            printed_total, containers_amount
+/**
+ * The live SIVs holding these Delivery Nos, each with its items and EMPTIES rows: a Map
+ * from the Delivery No's key (paperNumberKey) to the SIV. Three queries however many
+ * Delivery Nos are asked about — this runs inside the transaction that takes papers out of
+ * a set, where every query is a round trip to the database.
+ */
+async function liveSivsFor(q, deliveryNos) {
+  const out = new Map();
+  const keys = [...new Set(deliveryNos.map(paperNumberKey).filter(Boolean))];
+  if (!keys.length) return out;
+  const { rows: sivs } = await q.query(
+    `SELECT DISTINCT ON (delivery_no_key) delivery_no_key, id, delivery_no, order_no, load_no,
+            invoice_date::text AS invoice_date, payment_terms_days, printed_total, containers_amount
        FROM supplier_deliveries
-      WHERE delivery_no_key = $1 AND voided_at IS NULL
-      ORDER BY id LIMIT 1`, [key]);
-  if (!siv) return null;
-  const [{ rows: items }, { rows: empties }] = await Promise.all([
-    q.query('SELECT article_no, cases, unit_cost AS unit_price, discount_per_case FROM supplier_delivery_items WHERE delivery_id = $1 ORDER BY id', [siv.id]),
-    q.query('SELECT code, delivered, returned, deposit_per_case FROM supplier_delivery_empties WHERE delivery_id = $1 ORDER BY id', [siv.id]),
-  ]);
-  return { ...siv, items, empties };
+      WHERE delivery_no_key = ANY($1::text[]) AND voided_at IS NULL
+      ORDER BY delivery_no_key, id`, [keys]);
+  if (!sivs.length) return out;
+  const ids = sivs.map((v) => v.id);
+  const { rows: items } = await q.query(
+    `SELECT delivery_id, article_no, cases, unit_cost AS unit_price, discount_per_case
+       FROM supplier_delivery_items WHERE delivery_id = ANY($1::int[]) ORDER BY delivery_id, id`, [ids]);
+  const { rows: empties } = await q.query(
+    `SELECT delivery_id, code, delivered, returned, deposit_per_case
+       FROM supplier_delivery_empties WHERE delivery_id = ANY($1::int[]) ORDER BY delivery_id, id`, [ids]);
+  for (const v of sivs) {
+    out.set(v.delivery_no_key, {
+      ...v, items: items.filter((r) => r.delivery_id === v.id), empties: empties.filter((r) => r.delivery_id === v.id),
+    });
+  }
+  return out;
 }
 
 /**
- * The second reader read each of these photos, and read this Delivery No on every one.
- * A photo with no reading kept (not read yet, the reader off or at its limit) is not.
+ * The Delivery No the second reader read on each of these photos, by its key: a Map from
+ * photo id. A photo with no reading kept (not read yet, the reader off or at its limit) is
+ * not in it. One query however many photos.
  */
-async function secondReadsDeliveryNo(q, photoIds, deliveryNo) {
-  const key = paperNumberKey(deliveryNo);
-  if (!key || !photoIds.length) return false;
+async function secondReadDeliveryNos(q, photoIds) {
+  const out = new Map();
+  if (!photoIds.length) return out;
   const { rows } = await q.query(
     `SELECT DISTINCT ON (photo_id) photo_id, reading FROM second_reader_calls
       WHERE photo_id = ANY($1::int[]) AND outcome = 'read' ORDER BY photo_id, id DESC`, [photoIds]);
-  if (rows.length !== new Set(photoIds).size) return false;
-  return rows.every((r) => paperNumberKey(r.reading?.header?.delivery_no) === key);
+  for (const r of rows) out.set(r.photo_id, paperNumberKey(r.reading?.header?.delivery_no));
+  return out;
 }
 
-module.exports = { firstDifference, sameFigures, liveSivFor, secondReadsDeliveryNo };
+/** The key a Delivery No is compared by, null when there is none. */
+const deliveryNoKey = (deliveryNo) => paperNumberKey(deliveryNo) || null;
+
+module.exports = { firstDifference, sameFigures, liveSivsFor, secondReadDeliveryNos, deliveryNoKey };
