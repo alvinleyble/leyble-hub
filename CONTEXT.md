@@ -99,3 +99,37 @@ _Avoid_: all-or-nothing bulk transaction, whole-batch cancellation on one late c
 **Bulk action outcome**:
 The plain-language result shown once a bulk order action finishes, naming how many orders were updated and identifying any order skipped because it changed at the last moment, with a way to open that order and see its current state.
 _Avoid_: silent partial completion, a blocking list of every skipped order
+
+## Incoming papers
+
+**Dump**:
+Many papers, often from several trucks, photographed in one go after the fact rather than as each truck arrives.
+_Avoid_: batch, bulk upload
+
+**To enter**:
+The list, on every device, of the sets of paper photos taken with "+ New SIV" → Camera or Gallery and not yet entered, grouped by the day they were taken. A set is read and reviewed on whichever device opens it, and only that device can Confirm it until another takes it over.
+_Avoid_: inbox, queue, unfinished, drafts
+
+**Daily reading**:
+The server's own reading of the AR, once each weekday between 4 pm and 6 pm Manila time, with the AR login kept on the server; distinct from a reading a person makes by signing in to the AR from the app's AR screen.
+_Avoid_: sync, auto-login, scrape, background reading
+
+**Second reading**:
+A second, independent reading of each SIV page and each load manifest page, made away from the device, that is put together with the device's own reading so a value the two read differently is shown for a person to settle (on a manifest, left unread instead).
+_Avoid_: AI reading, cloud OCR, re-scan
+
+**Papers check**:
+A truckload's one line comparing what its load manifest lists — read by both readers, never typed — with the cases on its SIVs: "All papers in", or each article short and by how many cases. It only informs: it never asks, never blocks and is never a step, and with no manifest read there is no line.
+_Avoid_: manifest check, papers complete, confirm papers
+
+**Clean**:
+An SIV with no fix or check mark left open, whose second reading is in (or the second reader is off), and whose truck's day is not waiting on a person. Only a clean SIV can be entered.
+_Avoid_: ready, valid, approved
+
+**Confirm**:
+The one action that enters every clean SIV of a set of papers into stock and into its truckload; the rest stay for review, and the same Confirm enters them once they are clean. "Finalization" means Confirm.
+_Avoid_: submit, save all, post
+
+**Archived**:
+An SIV past 60 days after the truck came: off Incoming Supplies' first screen and reached through a filter. Nothing about it is deleted, and it still counts everywhere else. Archiving decides nothing about its photos: kept in R2, a paper photo is kept at full size for years (ADR 0026); kept in the database, it is shrunk 7 days and removed 14 days after the day it was added (ADR 0023). The real papers are kept on site.
+_Avoid_: deleted, hidden, old, expired

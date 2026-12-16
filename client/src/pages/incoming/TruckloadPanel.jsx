@@ -6,28 +6,46 @@ import Button from '../../components/ui/Button';
 import Spinner from '../../components/ui/Spinner';
 import OfflineBanner from '../../components/ui/OfflineBanner';
 import { TagBadge } from '../../components/ui/Badge';
-import { checkIsOnline } from '../../offline/status.js';
+import { useOfflineStatus } from '../../offline/status.js';
 import { patchQueuedPayload } from '../../offline/outbox.js';
 import { heldTruckloadDetail, papersFor, rememberTruckloadDetail } from '../../offline/truckloads.js';
-import { loadArticleMatches, matchFor } from '../../offline/articleMatches.js';
 import { formatPeso } from '../../utils/money';
 import { paperNumberKey } from '../../utils/sivTotals.js';
-import { computeTruckloadCheck, describeCheckRow, describeGaps } from '../../utils/truckloadCheck.js';
-import { SivDetail, fmtWhen } from './SivDetail.jsx';
-import { NOT_ON_THIS_DEVICE, PaperPhotoStrip, usePaperPhotos } from './photo/PaperPhotos.jsx';
-import DeliveryFormModal from './DeliveryFormModal';
-import ManifestFormModal from './ManifestFormModal';
-import { ConfirmPapersDialog, MoveDialog, TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
+import { SivDetail, fmtWhen, savedAmount } from './SivDetail.jsx';
+import { PaymentPill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
 import {
-  MARKS, historyLabel, plural, statusLabel, statusTone, truckloadNumber,
+  NOT_ON_THIS_DEVICE, PaperPhotoStrip, ServerPaperPhoto, ServerTruckloadPhotos, usePaperPhotos,
+} from './photo/PaperPhotos.jsx';
+import DeliveryFormModal from './DeliveryFormModal';
+import { DeleteForGoodDialog, TruckloadDayDialog, fmtDay } from './TruckloadDialogs.jsx';
+import { manifestLine } from '../../utils/truckloadCheck.js';
+import {
+  MANIFEST_LINE, MARKS, historyLabel, manifestLineWords, plural, statusLabel, statusTone, truckloadNumber,
 } from './truckloadStatus.js';
 
 const PILL = 'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-sm font-semibold border whitespace-nowrap';
 const SECTION = 'px-4 sm:px-6 py-5 border-b border-slate-400';
 const SECTION_TITLE = 'text-sm font-bold text-slate-600 uppercase tracking-widest';
+// Where the truckload's day came from (migration 060); a person's day says nothing.
+const DAY_SOURCE_WORDS = { guess: 'From the SIV’s printed date', ar: 'From the AR' };
 
 export function Pill({ tone, children, testId }) {
   return <span className={`${PILL} ${tone}`} data-testid={testId}>{children}</span>;
+}
+
+/**
+ * The papers check's one line on the truckload: "Load manifest · All papers in", or the
+ * article and the cases short. Nothing at all with no manifest read.
+ */
+export function ManifestLine({ line }) {
+  if (!line) return null;
+  const tone = line.all_in ? MANIFEST_LINE.allIn.tone : MANIFEST_LINE.gaps.tone;
+  return (
+    <p className="text-base text-slate-700 mt-1 break-words" data-testid="truckload-manifest-line"
+       data-state={line.all_in ? 'all-in' : 'gaps'}>
+      {MANIFEST_LINE.label} · <span className={`font-semibold ${tone}`}>{manifestLineWords(line)}</span>
+    </p>
+  );
 }
 
 const sivTotal = (d) => (d.printed_total != null ? d.printed_total : d.total_with_deduction ?? d.total_plain);
@@ -36,19 +54,34 @@ const sivCases = (d) => (d.items
   : Number(d.cases_total || 0));
 
 /**
- * One truckload, opened: its load manifest, the papers check, its SIVs (each opening in
- * place, several at once), its history, and what can be done to it.
+ * One truckload, opened: its day, the photos of its papers, its SIVs (each opening in
+ * place, several at once), its history, and voiding it. Once voided, it can be deleted
+ * for good, and so can a voided SIV in a live one (migration 065); both need a
+ * connection. Under its day, the papers
+ * check's one line when a manifest photo of it was read (ManifestLine). A load manifest
+ * stored by an older build stays in the database and in the history, unshown.
  *
- * @param {object}   target        a row of the Incoming list (server or `local-…`), or a
- *                                 truckload just started on this device
- * @param {object[]} truckloads    the whole list, for moving a paper and for finding this
- *                                 truckload's server row once a paper started blind syncs
+ * @param {object}   target        a row of the Incoming list (server or `local-…`)
+ * @param {object[]} truckloads    the whole list, for where a corrected Load No goes and
+ *                                 for finding this truckload's server row once a paper
+ *                                 started blind syncs
  * @param {object}   queued        this device's waiting papers ({ sivs, manifests })
  * @param {Function} findDuplicate (exceptId) → (deliveryNoKey) → SIV already holding it
  * @param {Function} onChanged     something was saved; reload the list
  * @param {Function} [onPhotos]    (truckload) add papers to it by photo
+ * @param {Function} [paymentFor]  (siv id) → its payment state on the AR ('to_pay',
+ *                                'on_way', 'paid'), or null when not known
+ * @param {number}   [reloadKey]   changes when papers were added from outside (by photo):
+ *                                 read the truckload again
+ * @param {Function} [sivRowFor]   (siv id) → its row of GET /incoming/sivs (the AR check,
+ *                                 for Report), or null
+ * @param {Function} [reportedFor] (siv id) → when Report was last tapped, or null
+ * @param {Function} [onReported]  (siv id, time) Report opened WhatsApp for it
  */
-export default function TruckloadPanel({ target, truckloads, queued, findDuplicate, onClose, onChanged, onPhotos }) {
+export default function TruckloadPanel({
+  target, truckloads, queued, findDuplicate, onClose, onChanged, onPhotos, reloadKey = 0, paymentFor = () => null,
+  sivRowFor = () => null, reportedFor = () => null, onReported,
+}) {
   const { addToast } = useToast();
 
   // A truckload started here has no server id until its first paper syncs; then the
@@ -69,13 +102,13 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt]   = useState(null);
   const [open, setOpen]           = useState(() => new Set());
-  const [matches, setMatches]     = useState(new Map());
   const [dialog, setDialog]       = useState(null); // see the bottom of this component
   const [busy, setBusy]           = useState(false);
-  const [moveError, setMoveError] = useState(null);
-  const [confirmRemove, setConfirmRemove] = useState(false);
   const [confirmVoid, setConfirmVoid]     = useState(false);
   const [showVoided, setShowVoided]       = useState(false);
+  // Deleting a voided record for good: { kind: 'truckload' } or { kind: 'siv', siv }.
+  const [toDelete, setToDelete]           = useState(null);
+  const [deleting, setDeleting]           = useState(false);
 
   const load = useCallback(async ({ quiet = false } = {}) => {
     if (!serverId) { setDetail(null); setLoading(false); return; }
@@ -102,28 +135,41 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
   }, [serverId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { loadArticleMatches().then(setMatches).catch(() => {}); }, []);
+  useEffect(() => { if (reloadKey) load({ quiet: true }); }, [reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The connection, followed live: what needs one turns on when it comes back (a copy
+  // held from offline is read again then) and off when it drops, with the panel open.
+  const { isOnline } = useOfflineStatus();
+  useEffect(() => { if (isOnline && fromCache) load({ quiet: true }); }, [isOnline]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const base = detail || localRow || {};
   const waiting = papersFor(serverRow ? { ...serverRow, client_keys: detail?.client_keys || serverRow.client_keys } : localRow, queued);
   const voided = base.status === 'voided';
-  const blocked = fromCache || !checkIsOnline();
+  const blocked = fromCache || !isOnline;
   const isLocal = !serverId;
 
   // What is on the truckload as far as this device knows: the server's papers and the
-  // ones still waiting here.
+  // ones still waiting here. A stored load manifest is kept, unshown.
   const manifest = detail?.manifest || waiting.manifests[0] || null;
-  const extraManifests = (detail?.manifest ? waiting.manifests : waiting.manifests.slice(1));
   const sivs = [...(detail?.sivs || []), ...waiting.sivs];
-  const check = computeTruckloadCheck({ manifest, sivs });
-  const gaps = describeGaps(check);
   const totalDiffers = sivs.some((d) => d.delivery_no && d.printed_total != null && !d.total_rule);
+  // The papers check's one line, from the readings of its manifest photos the server
+  // put together (`manifest_check`, migration 063), worked out again here with every
+  // SIV this device sees on it, waiting ones included. An older server sends none: no
+  // line. With the SIVs not held (`_partial`), the server's own line.
+  const mc = detail?.manifest_check;
+  const manifestLineNow = !mc || voided ? null
+    : (detail._partial || !Array.isArray(mc.lines) ? mc.line || null : manifestLine({ lines: mc.lines, sivs }));
   const waitingCount = waiting.sivs.length + waiting.manifests.length;
-  const shipmentKey = paperNumberKey(manifest?.shipment_no);
-  const title = truckloadNumber({ shipment_no: manifest?.shipment_no, sivs, number_key: base.number_key });
-  // Photos of its papers are kept only on the device that took them.
-  const photos = usePaperPhotos({ shipment_no: manifest?.shipment_no, sivs });
-  const hasPapers = Boolean(manifest) || sivs.length > 0;
+  const title = truckloadNumber({ sivs, number_key: base.number_key, number_hint: base.number_hint });
+  // Photos of its papers on the device that took them — a load manifest photographed
+  // with the SIVs is kept with them, never entered. Another device shows an opened SIV's
+  // photo from the server (ServerPaperPhoto).
+  const photos = usePaperPhotos({
+    shipment_no: manifest?.shipment_no, sivs,
+    truckload: { id: serverId, client_keys: [localRow?.client_key, target?.client_key, ...(detail?.client_keys || serverRow?.client_keys || [])].filter(Boolean) },
+  });
+  const hasPapers = sivs.length > 0;
   const photoTarget = serverId
     ? { id: serverId, received_at: base.received_at }
     : { _local: true, client_key: localRow?.client_key || target?.client_key, received_at: base.received_at };
@@ -155,7 +201,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
     if (isLocal) {
       // Not on the server yet: the day rides each waiting paper of this truckload.
       for (const p of [...waiting.sivs, ...waiting.manifests]) {
-        await patchQueuedPayload(p._outboxId, { received_at: day });
+        await patchQueuedPayload(p._outboxId, { received_at: day, day_source: 'person' });
       }
       setDialog(null);
       await onChanged?.();
@@ -165,53 +211,43 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
     await run(() => api.patch(`/incoming/truckloads/${serverId}`, { received_at: day }), 'Day the truck came changed for every SIV on this truckload.');
   };
 
-  const confirmPapers = () => run(async () => {
-    try {
-      await api.post(`/incoming/truckloads/${serverId}/confirm`, { accept_gaps: gaps.length > 0 });
-    } catch (err) {
-      // Another tablet changed the papers since this screen read them: show what the
-      // server found and ask again.
-      if (err?.data?.code === 'check_gaps') {
-        setDialog({ kind: 'confirm', gaps: err.data.gaps });
-        const e = new Error('The papers changed on another device. Look again before confirming.');
-        throw e;
-      }
-      throw err;
-    }
-  }, `Truckload confirmed: ${statusLabel('complete')}.`);
-
-  const reopen = () => run(() => api.post(`/incoming/truckloads/${serverId}/reopen`, {}), `Reopened: ${statusLabel('incomplete')}.`);
-
   const voidTruckload = () => run(() => api.post(`/incoming/truckloads/${serverId}/void`, {}), 'Truckload voided.')
     .then((ok) => { if (ok) setConfirmVoid(false); });
 
-  const removeManifest = () => run(() => api.del(`/incoming/manifests/${manifest.id}`), 'Load manifest removed from this truckload.')
-    .then((ok) => { if (ok) setConfirmRemove(false); });
+  const sivName = (d) => (d.delivery_no ? `SIV ${d.delivery_no}` : `${d.supplier_name} (before SIV entry)`);
+  const voidedSivs = detail?.voided_sivs || [];
 
-  const move = async (where) => {
-    setMoveError(null);
-    const { kind, paper } = dialog;
-    const url = kind === 'move-manifest' ? `/incoming/manifests/${paper.id}/move` : `/incoming/${paper.id}/move`;
-    setBusy(true);
+  // Online only, like void. The server refuses anything not voided, whatever is sent.
+  const deleteForGood = async () => {
+    setDeleting(true);
     try {
-      await api.post(url, where);
-      addToast(kind === 'move-manifest' ? 'Load manifest moved.' : `SIV ${paper.delivery_no || ''} moved. Stock did not change.`, 'success');
-      setDialog(null);
+      if (toDelete.kind === 'truckload') {
+        await api.del(`/incoming/truckloads/${serverId}`);
+        addToast(`${title} deleted for good.`, 'success');
+        setToDelete(null);
+        onClose();
+        return;
+      }
+      await api.del(`/incoming/sivs/${toDelete.siv.id}`);
+      addToast(`${sivName(toDelete.siv)} deleted for good.`, 'success');
+      setToDelete(null);
       await changed();
     } catch (err) {
-      setMoveError(err.message || 'It was not moved.');
+      addToast(err.message || 'That was not deleted.', 'error');
     } finally {
-      setBusy(false);
+      setDeleting(false);
     }
   };
 
-  const savedPaper = async () => {
+  const savedPaper = async (result) => {
     setDialog(null);
     await changed();
+    // A corrected Load No moved the SIV to another truckload: follow it to the list.
+    if (result?.movedTo) onClose();
   };
 
   const canEdit = !voided;
-  const connectionNote = 'Moving, removing, correcting, confirming and voiding need a connection.';
+  const connectionNote = 'Correcting and voiding need a connection.';
 
   return (
     <>
@@ -226,7 +262,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
             <p className="text-sm font-semibold text-slate-600 uppercase tracking-widest">Truckload</p>
             <h2 id="truckload-panel-title" className="text-xl font-bold text-slate-900 break-words">{title}</h2>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <Pill tone={statusTone(base.status)} testId="truckload-status">{statusLabel(base.status)}</Pill>
+              {voided && <Pill tone={statusTone(base.status)} testId="truckload-status">{statusLabel(base.status)}</Pill>}
               {totalDiffers && <Pill tone={MARKS.totalDiffers.tone}>{MARKS.totalDiffers.label}</Pill>}
               {waitingCount > 0 && <TagBadge kind="unsynced" />}
             </div>
@@ -247,7 +283,7 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
             {fromCache && (
               <div className="px-4 sm:px-6 pt-4">
                 <OfflineBanner className="mb-0" cachedAt={cachedAt}
-                               message={`Viewing offline data · ${connectionNote} Adding papers works offline.`} />
+                               message={`Viewing offline data · ${connectionNote}`} />
               </div>
             )}
 
@@ -257,10 +293,15 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                 <div>
                   <p className={SECTION_TITLE}>Truck came</p>
                   <p className="text-lg font-semibold text-slate-900" data-testid="truckload-day">{fmtDay(base.received_at)}</p>
+                  {DAY_SOURCE_WORDS[base.day_source] && (
+                    <p className="text-sm text-slate-600" data-testid="truckload-day-source" data-source={base.day_source}>
+                      {DAY_SOURCE_WORDS[base.day_source]}
+                    </p>
+                  )}
                   <p className="text-base text-slate-700 mt-1">
                     {plural(sivs.length, 'SIV')} · {plural(sivs.reduce((n, d) => n + sivCases(d), 0), 'case')}
-                    {' · '}{manifest ? 'load manifest in' : 'no load manifest'}
                   </p>
+                  <ManifestLine line={manifestLineNow} />
                 </div>
                 {canEdit && (
                   <Button variant="secondary" size="sm" onClick={() => setDialog({ kind: 'day' })}
@@ -270,11 +311,6 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                   </Button>
                 )}
               </div>
-              {isLocal && (
-                <p className="mt-3 text-sm text-slate-700">
-                  Started on this device. It is saved with its first paper and syncs when connected.
-                </p>
-              )}
               {voided && (
                 <p className="mt-3 text-base text-slate-700">
                   Voided {base.voided_at ? fmtDay(base.voided_at) : ''}{base.voided_by_name ? ` by ${base.voided_by_name}` : ''}.
@@ -293,17 +329,22 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                     </Button>
                   )}
                 </div>
-                {hasPapers && photos.count === 0 && (
+                {/* None on this device: the ones the server kept, as an opened SIV shows them. */}
+                {hasPapers && photos.count === 0 && !photos.removed && (isOnline ? (
+                  <ServerTruckloadPhotos sivs={sivs.filter((d) => !d._unsynced && /^\d+$/.test(String(d.id || '')))} />
+                ) : (
                   <p className="mt-2 text-base text-slate-700" data-testid="truckload-photos-none">{NOT_ON_THIS_DEVICE}</p>
-                )}
-                {photos.count > 0 && (
+                ))}
+                {photos.count + photos.removed > 0 && (
                   <>
-                    <p className="mt-2 mb-3 text-base text-slate-700">
-                      {photos.count === 1 ? '1 photo' : `${photos.count} photos`} on this device. Tap one to see it full size.
-                    </p>
+                    {photos.count > 0 ? (
+                      <p className="mt-2 mb-3 text-base text-slate-700">
+                        {photos.count === 1 ? '1 photo' : `${photos.count} photos`} on this device
+                      </p>
+                    ) : <div className="mt-2" />}
                     <PaperPhotoStrip
                       photos={[
-                        ...photos.manifest.map((p) => ({ ...p, paperName: `Load manifest ${manifest?.shipment_no || ''}`.trim() })),
+                        ...photos.manifest.map((p) => ({ ...p, paperName: 'Load manifest' })),
                         ...sivs.filter((d, i) => sivs.findIndex((x) => paperNumberKey(x.delivery_no) === paperNumberKey(d.delivery_no)) === i)
                           .flatMap((d) => (photos.sivs.get(paperNumberKey(d.delivery_no)) || [])
                           .map((p) => ({ ...p, paperName: `SIV ${d.delivery_no}` }))),
@@ -314,160 +355,6 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                 )}
               </div>
             )}
-
-            {/* ── Status ───────────────────────────────────────── */}
-            {!voided && !isLocal && (
-              <div className={SECTION}>
-                {base.status === 'complete' ? (
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <p className="text-base text-slate-800">
-                      All papers confirmed in{base.confirmed_by_name ? ` by ${base.confirmed_by_name}` : ''}
-                      {base.confirmed_at ? `, ${fmtWhen(base.confirmed_at)}` : ''}.
-                    </p>
-                    <Button variant="secondary" onClick={reopen} disabled={blocked || busy} data-testid="truckload-reopen">
-                      Reopen
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <p className="text-base text-slate-800">When every paper of this truck is entered, confirm it.</p>
-                    <Button onClick={() => setDialog({ kind: 'confirm', gaps })}
-                            disabled={blocked || busy || waitingCount > 0} data-testid="truckload-confirm">
-                      Confirm all papers are in
-                    </Button>
-                  </div>
-                )}
-                {!blocked && waitingCount > 0 && base.status !== 'complete' && (
-                  <p className="text-sm text-slate-600 mt-2">Some papers are still waiting to sync. Confirm once they have.</p>
-                )}
-                {blocked && <p className="text-sm text-slate-600 mt-2">Confirming and reopening need a connection.</p>}
-              </div>
-            )}
-
-            {/* ── Are all the papers in? ───────────────────────── */}
-            <div className={SECTION} data-testid="truckload-check">
-              <p className={`${SECTION_TITLE} mb-3`}>Are all the papers in?</p>
-              {!manifest ? (
-                <p className="text-base text-slate-700">No load manifest yet. Add it to compare its cases with the SIVs.</p>
-              ) : check.rows.length === 0 ? (
-                <p className="text-base text-slate-700">The load manifest has no product rows.</p>
-              ) : (
-                <>
-                  {check.allAgree && (
-                    <p className="mb-3 text-base font-semibold text-green-800 flex items-center gap-2">
-                      <NavIcon name="check" className="w-5 h-5" /> The load manifest and the SIVs agree.
-                    </p>
-                  )}
-                  <ul className="divide-y divide-slate-200 border border-slate-300 rounded-lg">
-                    {check.rows.map((row) => {
-                      const ours = matchFor(matches, row.article_no);
-                      return (
-                        <li key={row.article_key} className="flex items-start gap-3 px-3 py-3" data-testid="check-row" data-state={row.state}>
-                          <span className={`mt-0.5 w-6 h-6 shrink-0 flex items-center justify-center rounded-full
-                                            ${row.state === 'agree' ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-900'}`}>
-                            <NavIcon name={row.state === 'agree' ? 'check' : 'warning'} className="w-4 h-4" />
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <p className="text-base font-semibold text-slate-900 break-words">
-                              {row.article_no}{row.description ? ` · ${row.description}` : ''}
-                            </p>
-                            {ours?.product_name && <p className="text-sm text-slate-600 break-words">Our product: {ours.sku ? `${ours.sku} · ` : ''}{ours.product_name}</p>}
-                            <p className={`text-base ${row.state === 'agree' ? 'text-slate-700' : 'text-amber-900 font-semibold'}`}>
-                              {describeCheckRow(row)}
-                            </p>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </>
-              )}
-              {check.extra.length > 0 && (
-                <div className="mt-4">
-                  <p className="text-base font-semibold text-amber-900">On an SIV, not on the load manifest</p>
-                  <ul className="mt-1 space-y-1">
-                    {check.extra.map((e) => (
-                      <li key={e.article_key} className="text-base text-slate-800 break-words" data-testid="check-extra">
-                        {e.article_no}{e.description ? ` · ${e.description}` : ''} — {plural(e.sivs, 'case')}
-                        {e.delivery_nos.length ? <span className="text-slate-600"> (SIV {e.delivery_nos.join(', ')})</span> : null}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {check.loadNoDiffers.length > 0 && (
-                <p className="mt-3 text-base text-amber-900">
-                  {plural(check.loadNoDiffers.length, 'SIV has', 'SIVs have')} a Load No that differs from the Shipment Number. Marked below.
-                </p>
-              )}
-              {check.unnumberedLines > 0 && (
-                <p className="mt-3 text-sm text-slate-600">
-                  {plural(check.unnumberedLines, 'line has', 'lines have')} no article number (entered before SIV entry) and {check.unnumberedLines === 1 ? 'is' : 'are'} not compared.
-                </p>
-              )}
-            </div>
-
-            {/* ── Load manifest ─────────────────────────────────── */}
-            <div className={SECTION} data-testid="truckload-manifest">
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-                <p className={SECTION_TITLE}>Load manifest</p>
-                {!manifest && canEdit && (
-                  <Button variant="secondary" size="sm" onClick={() => setDialog({ kind: 'manifest' })} data-testid="manifest-add">
-                    + Add load manifest
-                  </Button>
-                )}
-              </div>
-              {!manifest ? (
-                <p className="text-base text-slate-700">None yet.</p>
-              ) : (
-                <ManifestView
-                  manifest={manifest} matches={matches}
-                  photos={photos.manifest.length > 0 && (
-                    <PaperPhotoStrip photos={photos.manifest} name={`Load manifest ${manifest.shipment_no || ''}`.trim()} testId="manifest-photos" />
-                  )}
-                  actions={!manifest._unsynced && canEdit && (
-                    <>
-                      <div className="flex flex-wrap gap-2">
-                        <Button variant="secondary" size="sm" disabled={blocked}
-                                onClick={() => setDialog({ kind: 'manifest', manifest })} data-testid="manifest-correct">
-                          Correct
-                        </Button>
-                        <Button variant="secondary" size="sm" disabled={blocked}
-                                onClick={() => { setMoveError(null); setDialog({ kind: 'move-manifest', paper: manifest }); }}
-                                data-testid="manifest-move">
-                          Move to another truckload
-                        </Button>
-                        {!confirmRemove && (
-                          <Button variant="secondary" size="sm" disabled={blocked} onClick={() => setConfirmRemove(true)}
-                                  className="text-red-700" data-testid="manifest-remove">
-                            Remove
-                          </Button>
-                        )}
-                      </div>
-                      {confirmRemove && (
-                        <div className="mt-3 p-4 bg-red-50 rounded-lg border border-red-200">
-                          <p className="text-base font-semibold text-red-900 mb-1">Remove this load manifest from the truckload?</p>
-                          <p className="text-sm text-red-800 mb-3">It stays in the history. Stock is not affected.</p>
-                          <div className="flex gap-2">
-                            <Button variant="secondary" onClick={() => setConfirmRemove(false)} disabled={busy}>Cancel</Button>
-                            <Button variant="danger" onClick={removeManifest} loading={busy}>Yes, remove it</Button>
-                          </div>
-                        </div>
-                      )}
-                      {blocked && <p className="text-sm text-slate-600 mt-2">Correcting, moving or removing it needs a connection.</p>}
-                    </>
-                  )}
-                />
-              )}
-              {extraManifests.map((m) => (
-                <div key={m.id} className="mt-4 p-3 rounded-lg border border-amber-400 bg-amber-50">
-                  <p className="text-base text-amber-900">
-                    Another load manifest (Shipment {m.shipment_no}) is waiting to sync for this truckload. A truckload has one;
-                    if it is still here after syncing, look in Needs attention.
-                  </p>
-                </div>
-              ))}
-            </div>
 
             {/* ── SIVs ──────────────────────────────────────────── */}
             <div className={SECTION} data-testid="truckload-sivs">
@@ -485,10 +372,10 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                 <ul className="space-y-3">
                   {sivs.map((d) => {
                     const isOpen = open.has(String(d.id));
-                    const loadDiffers = shipmentKey && paperNumberKey(d.load_no) && paperNumberKey(d.load_no) !== shipmentKey;
                     const total = sivTotal(d);
                     const check_ = d.delivery_no && d.printed_total != null
                       ? (d.total_rule ? 'match' : 'differs') : null;
+                    const paying = d.delivery_no && !d._unsynced ? paymentFor(d.id) : null;
                     return (
                       <li key={d.id} className="rounded-lg border border-slate-300 overflow-hidden" data-testid="truckload-siv">
                         <button
@@ -509,11 +396,23 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                               {[d.load_no ? `Load No ${d.load_no}` : null, plural(sivCases(d), 'case'),
                                 d.items ? plural(d.items.length, 'item') : null].filter(Boolean).join(' · ')}
                             </p>
-                            {(check_ || loadDiffers || d._unsynced) && (
+                            {d.delivery_no && d.items && (() => {
+                              const a = savedAmount(d);
+                              return (
+                                <p className="text-base text-slate-800 break-words" data-testid="truckload-siv-amount">
+                                  The AR should ask{' '}
+                                  <span className="font-semibold tabular-nums whitespace-nowrap">
+                                    {a.amount !== null ? formatPeso(a.amount / 100) : '— not worked out yet, open the SIV'}
+                                  </span>
+                                  {a.due ? <span className="whitespace-nowrap"> · due {fmtDay(a.due)}</span> : null}
+                                </p>
+                              );
+                            })()}
+                            {(check_ || d._unsynced || paying) && (
                               <div className="mt-2 flex flex-wrap gap-1.5">
+                                {paying && <PaymentPill state={paying} data-testid="truckload-siv-payment" />}
                                 {check_ === 'match' && <Pill tone="bg-emerald-50 text-emerald-800 border-emerald-300">Total matches</Pill>}
                                 {check_ === 'differs' && <Pill tone={MARKS.totalDiffers.tone}>{MARKS.totalDiffers.label}</Pill>}
-                                {loadDiffers && <Pill tone={MARKS.loadNoDiffers.tone} testId="siv-load-differs">{MARKS.loadNoDiffers.label}</Pill>}
                                 {d._unsynced && <TagBadge kind="unsynced" />}
                               </div>
                             )}
@@ -521,17 +420,29 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                         </button>
                         {isOpen && (
                           <div className="border-t border-slate-300">
-                            {photos.sivs.get(paperNumberKey(d.delivery_no))?.length > 0 && (
+                            {/* This device's copy, while it has one; once its 14 days are over, the
+                                server's (kept for years in R2, ADR 0026), which says itself if it went too. */}
+                            {photos.sivs.get(paperNumberKey(d.delivery_no))?.some((p) => !p.removedDay)
+                              || (photos.sivs.get(paperNumberKey(d.delivery_no))?.length > 0 && (d._unsynced || !/^\d+$/.test(String(d.id || '')))) ? (
                               <div className="px-4 pt-4">
                                 <PaperPhotoStrip photos={photos.sivs.get(paperNumberKey(d.delivery_no))} name={`SIV ${d.delivery_no}`} testId="siv-photos" />
+                              </div>
+                            ) : !d._unsynced && /^\d+$/.test(String(d.id || '')) && (
+                              // Not on this device: the photo the server kept, fetched now.
+                              <div className="px-4 pt-4">
+                                <ServerPaperPhoto deliveryId={d.id} name={`SIV ${d.delivery_no}`} />
                               </div>
                             )}
                             <SivDetail
                               delivery={d}
+                              payment={paying}
                               blocked={blocked || voided}
                               onCorrect={(siv) => setDialog({ kind: 'siv', delivery: siv })}
-                              onMove={(siv) => { setMoveError(null); setDialog({ kind: 'move-siv', paper: siv }); }}
                               onVoided={changed}
+                              sheetRow={d.delivery_no && !d._unsynced ? sivRowFor(d.id) : null}
+                              reportedAt={d.delivery_no && !d._unsynced ? reportedFor(d.id) : null}
+                              devicePhotos={photos.sivs.get(paperNumberKey(d.delivery_no)) || []}
+                              onReported={onReported}
                             />
                           </div>
                         )}
@@ -546,13 +457,26 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                     {showVoided ? 'Hide' : 'Show'} voided SIVs ({detail.voided_sivs.length})
                   </Button>
                   {showVoided && (
-                    <ul className="mt-2 space-y-1">
+                    <ul className="mt-2 space-y-2">
                       {detail.voided_sivs.map((d) => (
-                        <li key={d.id} className="text-base text-slate-600">
-                          {d.delivery_no ? `SIV ${d.delivery_no}` : d.supplier_name} — voided {fmtDay(d.voided_at)}
-                          {d.voided_by_name ? ` by ${d.voided_by_name}` : ''}
+                        <li key={d.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-base text-slate-600"
+                            data-testid="truckload-voided-siv">
+                          <span className="min-w-0">
+                            {d.delivery_no ? `SIV ${d.delivery_no}` : d.supplier_name} — voided {fmtDay(d.voided_at)}
+                            {d.voided_by_name ? ` by ${d.voided_by_name}` : ''}
+                          </span>
+                          {/* A voided SIV in a live truckload; in a voided one the whole
+                              truckload is what is deleted. */}
+                          {!voided && (
+                            <Button variant="danger" size="sm" onClick={() => setToDelete({ kind: 'siv', siv: d })}
+                                    disabled={blocked} title={blocked ? 'Needs a connection' : undefined}
+                                    data-testid="voided-siv-delete">
+                              Delete for good
+                            </Button>
+                          )}
                         </li>
                       ))}
+                      {!voided && blocked && <li className="text-sm text-slate-600">Deleting needs a connection.</li>}
                     </ul>
                   )}
                 </div>
@@ -575,6 +499,21 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
               </div>
             )}
 
+            {/* ── Delete for good: a voided truckload, where Void was ── */}
+            {voided && !isLocal && (
+              <div className="px-4 sm:px-6 py-5">
+                <p className="text-sm font-bold text-red-700 uppercase tracking-widest mb-3">Danger Zone</p>
+                <Button variant="danger" onClick={() => setToDelete({ kind: 'truckload' })}
+                        disabled={blocked} data-testid="truckload-delete">
+                  Delete for good
+                </Button>
+                <p className="text-sm text-slate-600 mt-2">
+                  {blocked ? 'Deleting needs a connection.'
+                    : 'Takes this truckload away with everything still in it: its voided SIVs, their photos and any load manifest. It cannot be undone.'}
+                </p>
+              </div>
+            )}
+
             {/* ── Void ──────────────────────────────────────────── */}
             {!voided && !isLocal && (
               <div className="px-4 sm:px-6 py-5">
@@ -585,10 +524,10 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
                             disabled={blocked || sivs.length > 0} data-testid="truckload-void">
                       Void this truckload
                     </Button>
-                    <p className="text-sm text-slate-600 mt-2">
+                    <p className="text-sm text-slate-600 mt-2 empty:hidden">
                       {sivs.length > 0
-                        ? `Only a truckload with no SIVs can be voided. Void its ${plural(sivs.length, 'SIV')} or move ${sivs.length === 1 ? 'it' : 'them'} to another truckload first.`
-                        : blocked ? 'Voiding needs a connection.' : 'Use this for a truckload entered by mistake.'}
+                        ? `Only a truckload with no SIVs can be voided. Void its ${plural(sivs.length, 'SIV')} first.`
+                        : blocked ? 'Voiding needs a connection.' : null}
                     </p>
                   </>
                 ) : (
@@ -607,92 +546,40 @@ export default function TruckloadPanel({ target, truckloads, queued, findDuplica
         )}
       </div>
 
+      {toDelete && (
+        <DeleteForGoodDialog
+          name={toDelete.kind === 'truckload' ? title : sivName(toDelete.siv)}
+          goes={toDelete.kind === 'truckload'
+            ? [
+              voidedSivs.length ? `its ${plural(voidedSivs.length, 'voided SIV')} (${voidedSivs.map(sivName).join(', ')})` : null,
+              voidedSivs.length ? 'their lines and photos' : null,
+              detail?.manifest ? `its load manifest (Shipment ${detail.manifest.shipment_no})` : null,
+            ].filter(Boolean)
+            : ['its lines and its photos']}
+          deleting={deleting}
+          onClose={() => setToDelete(null)}
+          onDelete={deleteForGood}
+        />
+      )}
       {dialog?.kind === 'day' && (
         <TruckloadDayDialog
           title="Change the day the truck came" initial={base.received_at} confirmLabel="Save day"
-          note="Every SIV on this truckload follows it." saving={busy}
+          saving={busy}
           onClose={() => setDialog(null)} onSave={changeDay}
         />
       )}
       {dialog?.kind === 'siv' && (
         <DeliveryFormModal
           delivery={dialog.delivery || null}
-          truckload={serverRow ? { ...serverRow, received_at: base.received_at } : localRow}
+          truckloads={truckloads}
+          truckload={serverRow
+            ? { ...serverRow, received_at: base.received_at, sivs, manifest: detail?.manifest || null }
+            : { ...localRow, sivs }}
           findDuplicate={findDuplicate(dialog.delivery?.id ?? null)}
           onClose={() => setDialog(null)}
           onSaved={savedPaper}
         />
       )}
-      {dialog?.kind === 'manifest' && (
-        <ManifestFormModal
-          manifest={dialog.manifest || null}
-          truckload={serverRow ? { ...serverRow, received_at: base.received_at } : localRow}
-          onClose={() => setDialog(null)}
-          onSaved={savedPaper}
-        />
-      )}
-      {(dialog?.kind === 'move-siv' || dialog?.kind === 'move-manifest') && (
-        <MoveDialog
-          what={dialog.kind === 'move-manifest' ? `load manifest ${dialog.paper.shipment_no}` : `SIV ${dialog.paper.delivery_no || ''}`.trim()}
-          truckloads={truckloads} currentId={serverId} forManifest={dialog.kind === 'move-manifest'}
-          saving={busy} error={moveError}
-          onClose={() => setDialog(null)} onMove={move}
-        />
-      )}
-      {dialog?.kind === 'confirm' && (
-        <ConfirmPapersDialog gaps={dialog.gaps} saving={busy} onClose={() => setDialog(null)} onConfirm={confirmPapers} />
-      )}
     </>
-  );
-}
-
-function ManifestView({ manifest, matches, actions, photos = null }) {
-  const sum = (manifest.lines || []).reduce((n, l) => n + (Number(l.cases) || 0), 0);
-  const printed = manifest.printed_total_cases;
-  return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-2 gap-4">
-        <div>
-          <p className="text-sm font-semibold text-slate-600 uppercase tracking-widest mb-1">Shipment Number</p>
-          <p className="text-base text-slate-900 tabular-nums break-all" data-testid="manifest-shipment">{manifest.shipment_no}</p>
-        </div>
-        <div>
-          <p className="text-sm font-semibold text-slate-600 uppercase tracking-widest mb-1">Delivery Date</p>
-          <p className="text-base text-slate-800">{fmtDay(manifest.delivery_date)}</p>
-        </div>
-      </div>
-      {manifest._unsynced && <TagBadge kind="unsynced" />}
-      {photos}
-      <ul className="divide-y divide-slate-200 border border-slate-300 rounded-lg">
-        {(manifest.lines || []).map((l) => {
-          const ours = l.match || matchFor(matches, l.article_no);
-          return (
-            <li key={l.id} className="flex items-start justify-between gap-3 px-3 py-2" data-testid="manifest-row">
-              <div className="min-w-0">
-                <p className="text-base text-slate-900 break-words">
-                  <span className="tabular-nums">{l.article_no}</span>{l.description ? ` · ${l.description}` : ''}
-                </p>
-                {ours?.product_name && (
-                  <p className="text-sm text-slate-600 break-words">Our product: {ours.sku ? `${ours.sku} · ` : ''}{ours.product_name}</p>
-                )}
-              </div>
-              <p className="text-base font-semibold text-slate-900 tabular-nums whitespace-nowrap">{plural(l.cases, 'case')}</p>
-            </li>
-          );
-        })}
-      </ul>
-      <div className="flex flex-wrap items-center gap-2 text-base">
-        <span className="text-slate-800">Total For Delivered Products: </span>
-        {printed != null ? (
-          <>
-            <span className="font-semibold tabular-nums">{plural(printed, 'case')}</span>
-            {Number(printed) === sum
-              ? <Pill tone="bg-emerald-50 text-emerald-800 border-emerald-300">Total matches</Pill>
-              : <Pill tone={MARKS.totalDiffers.tone}>Rows add up to {sum}</Pill>}
-          </>
-        ) : <span className="text-slate-600">not typed (rows add up to {plural(sum, 'case')})</span>}
-      </div>
-      {actions}
-    </div>
   );
 }

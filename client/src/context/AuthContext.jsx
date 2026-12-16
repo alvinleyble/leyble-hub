@@ -7,6 +7,8 @@ import { rememberAccount, markAccountUsed, findRememberedAccount } from '../offl
 // Imported from the module itself rather than the `offline` barrel: the barrel pulls in
 // the whole engine (outbox, sync, catalogue), and this file is on the login path.
 import { getStation, ensureStationRegistered } from '../offline/station';
+import { renameRecordAuthor } from '../offline/outbox';
+import { signOutOfPortal } from '../pages/incoming/partnerkonnect/portal.js';
 
 const AuthContext = createContext(null);
 
@@ -141,6 +143,48 @@ export function AuthProvider({ children }) {
     return me;
   };
 
+  // ADR 0024 — making an account from the sign-in screen. The server signs the new
+  // account in exactly as /auth/login does, so the device then files it exactly as a
+  // login would: active session, remembered account, its token. Its receipt number comes
+  // the ordinary way, from the station registration the signed-in shell runs on mount
+  // (App.jsx → startOfflineCore).
+  const signup = async ({ full_name, email, password, store_code }) => {
+    const station = await getStation().catch(() => null);
+    const me = await api.post('/auth/signup', {
+      full_name, email, password, store_code, device_key: station?.device_key || undefined,
+    });
+    const identity = { id: me.id, email: me.email, full_name: me.full_name, role: me.role };
+    setUser(identity);
+    await setStoredSession(identity);
+    await rememberAccount(identity, me.token);
+    return me;
+  };
+
+  /**
+   * ADR 0024 — the signed-in person changes their own name, email or password. Online
+   * only: the server answers the new identity and a fresh token for the SAME session, so
+   * nobody is signed out. Then every place this device keeps who is signed in is brought
+   * up to date at once — the live session (the top bar, Profile, the name an offline
+   * receipt prints), the remembered-accounts list (keyed by account id, so the entry is
+   * updated in place) and that account's token, which is keyed by email and so moves with
+   * it. Records waiting in the outbox under the old email are re-filed under the new one,
+   * so they still drain as this person.
+   */
+  const updateProfile = async (changes) => {
+    const before = user;
+    const me = await api.patch('/auth/me', changes);
+    const identity = { id: me.id, email: me.email, full_name: me.full_name, role: me.role };
+    const oldEmail = before?.email;
+    if (oldEmail && oldEmail !== identity.email) {
+      await api.forgetAccountToken(oldEmail);
+      await renameRecordAuthor(oldEmail, identity.email).catch(() => 0);
+    }
+    setUser(identity);
+    await setStoredSession(identity);
+    await rememberAccount(identity, me.token);
+    return identity;
+  };
+
   /**
    * ADR 0017 #7 — switch to an account this device already remembers. Two taps, no
    * password, and no server round trip: this is what has to work mid-blackout when Josie
@@ -180,6 +224,8 @@ export function AuthProvider({ children }) {
   // state, and ADR 0017 #8 makes that a hard requirement.
   const logout = async () => {
     const signedOut = user?.email;
+    // Signing out of Leyble Hub signs out of PartnerKonnect in the app too.
+    await signOutOfPortal();
     try { await api.post('/auth/logout'); } catch { /* ignore */ }
     if (signedOut) await api.forgetAccountToken(signedOut);
     setUser(null);
@@ -201,11 +247,20 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, login, logout, checkAuth, resumeOfflineSession, switchAccount }}
+      value={{
+        user, loading, login, signup, updateProfile, logout, checkAuth, resumeOfflineSession,
+        switchAccount,
+      }}
     >
       {children}
     </AuthContext.Provider>
   );
+}
+
+// The signed-in account, or null — without useAuth's throw, for chrome that can render
+// outside an AuthProvider (the top bar in a few tests) and simply shows less there.
+export function useSignedInUser() {
+  return useContext(AuthContext)?.user ?? null;
 }
 
 export function useAuth() {

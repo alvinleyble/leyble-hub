@@ -19,6 +19,38 @@ globalThis.PointerEvent = dom.window.PointerEvent;
 globalThis.localStorage = dom.window.localStorage;
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+// A failing assertion on an element (assert.equal(el, null)) has node's assert inspect
+// it to depth 1000 with custom inspectors off — and through React's fiber keys that is
+// the whole tree and the window, which grows without bound until the machine runs out
+// of memory (it took the whole machine down twice). The comparing assertions are given
+// an element's tag and test id in its place, before node ever sees it; a comparison of
+// two elements still compares them as themselves.
+const describeNode = (v) => {
+  if (!(v instanceof dom.window.Node)) return v;
+  const id = v.getAttribute?.('data-testid');
+  return `<${String(v.nodeName).toLowerCase()}${id ? ` data-testid="${id}"` : ''}>`;
+};
+for (const name of ['node:assert', 'node:assert/strict']) {
+  const assert = (await import(name)).default;
+  for (const fn of ['equal', 'strictEqual', 'notEqual', 'notStrictEqual', 'deepEqual', 'deepStrictEqual', 'notDeepEqual', 'notDeepStrictEqual']) {
+    const real = assert[fn];
+    if (typeof real !== 'function' || real.__nodeSafe) continue;
+    const safe = function nodeSafe(actual, expected, ...rest) {
+      const a = actual instanceof dom.window.Node;
+      const e = expected instanceof dom.window.Node;
+      if (!a && !e) return real.call(this, actual, expected, ...rest);
+      // Same element, or two different ones: decide on identity, report by description.
+      const same = actual === expected;
+      const wantsEqual = !fn.startsWith('not');
+      if (same === wantsEqual) return undefined;
+      const other = a && e && !same ? ' (another)' : '';
+      return real.call(this, describeNode(actual), `${describeNode(expected)}${other}`, ...rest);
+    };
+    safe.__nodeSafe = true;
+    assert[fn] = safe;
+  }
+}
+
 import { MemoryRouter } from 'react-router-dom';
 
 const { createRoot } = await import('react-dom/client');

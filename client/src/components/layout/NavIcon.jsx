@@ -221,6 +221,15 @@ const PATHS = {
       <path d="M15 15l5.5 5.5M8 10.5h5" />
     </>
   ),
+  fingerprint: (
+    <>
+      <path d="M6.5 5.5a8 8 0 0 1 11 0" />
+      <path d="M4.5 9.5a8 8 0 0 1 15 0" />
+      <path d="M7 19.5a12 12 0 0 0 1-6.5 4 4 0 0 1 8 0c0 2.5-.3 4.5-1 6.5" />
+      <path d="M12 13c0 3-.5 5.5-1.5 7.5" />
+      <path d="M19.5 14.5c0 1.5-.2 3-.5 4.5" />
+    </>
+  ),
 };
 
 export default function NavIcon({ name, className = 'w-6 h-6' }) {

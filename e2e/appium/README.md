@@ -15,33 +15,81 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   password and no server round trip, which is what has to work during a blackout. The form
   is unchanged and still the only way a NEW account reaches a device, so `loginAs` drives it
   exactly as before.
+- `tests/personnel.test.mjs` — the Personnel screen is never shown (no tab, `/personnel`
+  lands on the Dashboard) with "Show everything" off or on, and the device still holds the
+  synced personnel data.
 - `tests/dashboard.test.mjs`, `orders.test.mjs`, `inventory.test.mjs`, `customers.test.mjs`,
-  `personnel.test.mjs`, `tickets.test.mjs`, `audit.test.mjs` — one basic
+  `tickets.test.mjs`, `audit.test.mjs` — one basic
   test per core screen: its list loads with real data, a filter/search control narrows it (or
   the screen's closest equivalent — see each file's header comment for screens where none
   applies or a substitution was made), and opening an item shows its detail view. Use any of
   these as the template for a new test.
 - `tests/trimmed-default.test.mjs` — the trimmed app a fresh install starts in (Settings'
-  "Show everything" off): four tabs, Settings alone in the menu, no In Transit / Delivered /
+  "Show everything" off): five tabs, Incoming among them, Settings alone in the menu, no In Transit / Delivered /
   Closed on Outgoing, no stock counts on Inventory, a hidden screen's route landing on
   Outgoing; then the switch on brings it all back and off trims it again.
 - `tests/concurrency.test.mjs` — two-device ADR 0019 coverage: one device saves an order
   edit while the other still holds its revision, then verifies the second device sees the
   stale-write message instead of silently overwriting the first change.
-- `tests/truckload.test.mjs` — two devices, one throwaway local backend: the phone enters a
-  truck's load manifest and the tablet one of its SIVs, both with no connection and each in a
-  truckload it started itself; after both sync they are one truckload (joined by number,
-  leading zeros ignored) and the SIV's stock went up once. Same recipe and env as the
+- `tests/truckload.test.mjs` — two devices, one throwaway local backend: the phone and the
+  tablet each type one SIV of the same truck from the Incoming list, both with no connection;
+  each SIV starts the truckload of its Load No on its own device, and after both sync they are
+  one truckload (joined by Load No, leading zeros ignored) with each SIV's stock added once. Same recipe and env as the
   product-code clash run below, plus `TEST_ARTICLE_NO` (an article number with a remembered
   match) and `LOGIN_PASSWORD` if the throwaway accounts do not use the default.
 - `tests/photofill.test.mjs` — Incoming papers by photo on one device (`DEVICE_UDID`,
   default `emulator-5558`) against a throwaway local backend (`TEST_API_URL`,
-  `TEST_OUTPUT_DIR`): one photo from the device camera (the emulator's made-up scene comes
-  back and is refused), then invented papers of one truck picked in the system photo
+  `TEST_OUTPUT_DIR`): "+ New SIV" takes each set of photos to "To enter", and the test opens
+  it from there on the same device (`helpers/toEnter.js`); one photo from the device camera
+  (the emulator's made-up scene comes back and is refused), then invented papers of one truck picked in the system photo
   picker — rendered by `fixtures/make-photofill-papers.mjs`, pushed to the device and
-  removed again afterwards — read, reviewed, confirmed; checks the truckload is Complete,
+  removed again afterwards — read, reviewed (the load manifest set aside, the one day
+  question answered), confirmed; checks both SIVs are on the truckload of their Load No,
   stock went up by each article's cases, and the photos reopen full screen. It creates
   four throwaway products for the match question, so never point it at a shared database.
+- `tests/manifest-check.test.mjs` — the load manifest's papers check, on one device
+  (`DEVICE_UDID`, default `emulator-5558`) against a throwaway local backend (`TEST_API_URL`,
+  `TEST_OUTPUT_DIR`, `SHOT_PREFIX`): one invented truck's manifest and both its SIVs picked in
+  one go, then a second truck's manifest with one SIV missing; checks nothing is asked about
+  the manifest and Confirm is never held, and that the truckload says "Load manifest · All
+  papers in", then names each short article and its cases. With
+  `SECOND_READER_STAND_IN_FILE` (the backend started with `SECOND_READER=stand-in`) the
+  second reader reads the manifest too. Same throwaway products as photofill.
+- `tests/siv-returns.test.mjs` — what went back on the truck, on one device (`DEVICE_UDID`,
+  default `emulator-5556`) against a throwaway local backend (`TEST_API_URL`,
+  `TEST_OUTPUT_DIR`): an invented SIV with a BO, its deposit typed and empties of a size
+  never used before (asked once); checks what PartnerKonnect should ask and the due date
+  follow the typing, the server works out the same amount, the size is remembered, and the
+  list by SIV finds it by its Delivery No typed with a leading zero. It creates one
+  throwaway product and article match, so never point it at a shared database.
+- `tests/siv-archive.test.mjs` — archived SIVs, on one device (`DEVICE_UDID`, default
+  `emulator-5556`) against a throwaway local backend (`TEST_API_URL`, `TEST_OUTPUT_DIR`):
+  enters through the API an invented SIV whose truck came 75 days ago, with a made-up photo
+  of its paper larger than 1,600 px, and one from today; checks the photo is still full size
+  (a photo is kept by the day it was added, not the truck's — ADR 0023); then checks the old
+  SIV is off the first screen, listed by Filters → SIVs → Archived, and opens with its photo. It creates one
+  throwaway product and article match, so never point it at a shared database.
+- `tests/price-history.test.mjs` — Coca-Cola's price history on one device against a
+  throwaway local backend (`TEST_API_URL`, `TEST_OUTPUT_DIR`): an invented product and the
+  first SIV of an invented article go in through the API, the second SIV is typed on the
+  device (the item shows "up" before it is confirmed), then the list of Coca-Cola articles,
+  the product's Price history in Inventory, and a change to Our price showing on it. It
+  creates a throwaway product, so never point it at a shared database.
+- `tests/partnerkonnect.test.mjs` — PartnerKonnect inside the app, on one device, against
+  a **made-up** PartnerKonnect (`fixtures/partnerkonnect-site.mjs`) — never the real site.
+  Sign in by typing on the made-up page, save it with the emulator fingerprint, open the
+  statement (read by itself, saved with the Offsetting Summary), close the screen (signed
+  out), sign in with one tap, then: a saved login the site turns down is forgotten and not
+  submitted again, a changed header reads "Couldn't read the statement", Settings forgets a
+  saved login, and the invented password is nowhere in the phone's log. The PartnerKonnect
+  check rides along: the first reading's bar says "Checked 0 of 5 bills"; then it enters
+  invented SIVs through the API (it creates a product only if none exists, and voids the
+  SIVs a run before left) and checks the bar's counts and pesos, the full list with "Not
+  entered" and "Others" unfolded, a differing bill's working and reason, and each SIV's
+  outcome on Incoming Supplies' first screen, the sheet. Never point it at a shared database. See
+  [PartnerKonnect](#partnerkonnect-made-up-site-one-device) below for the build it needs.
+- `tests/ar-daily-reading.test.mjs` — the server's own daily reading of the made-up AR,
+  set up from Settings; see [AR daily reading](#ar-daily-reading-made-up-site-server-side).
 - `helpers/driver.js` — connects to Appium, switches into the Capacitor WebView context, and
   `withSession(fn)` wraps both plus session teardown around a test body.
 - `helpers/auth.js` — `loginAs(driver)` (the login flow every test starts from; defaults to
@@ -52,8 +100,8 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   `navigateTo(driver, 'orders')` (opens the nav drawer and taps a screen's link — see "How
   screen tests navigate" below) and `showEverything(driver)` (turns Settings' "Show
   everything" switch on, which `pm clear` resets to off — call it before reaching Incoming,
-  Personnel, Tickets, Audit Log, the later order stages or stock counts; the personnel,
-  tickets, audit and concurrency tests do, and orders does when Pending and Cancelled are
+  Tickets, Audit Log, the later order stages or stock counts; the personnel (to prove
+  Personnel stays hidden even then), tickets, audit and concurrency tests do, and orders does when Pending and Cancelled are
   both empty).
 - `helpers/ui.js` — small `data-testid`-based query/click helpers (`waitForTestId`,
   `clickTestId`, `allTestId`, `assertCount`, `waitForCountSettled`) used across every test.
@@ -278,6 +326,58 @@ the code on the phone. It saves `tablet-product-price-clash.png`,
 `tablet-product-code-clash.png` and `phone-product-code-clash.png` under the output
 folder's `screenshots/`. Fixtures remain in the throwaway database; destroy that database
 when finished. The test restores connectivity and tears down its automation sessions.
+
+### PartnerKonnect (made-up site, one device)
+
+The PartnerKonnect screen only ever opens `https://partnerkonnect.ccbp.com.ph` (ports 1007
+and 443). A **debug** build can be given one test address instead, read from the
+environment when Gradle builds it; a release build never has one.
+
+1. Start the made-up site: `npm run partnerkonnect-site` (sign-in page and the portal home
+   a sign-in lands on at `:18007`, the statement's pages on `:18443`; every login, customer and
+   amount on it is invented).
+2. Build the debug APK against your throwaway backend as above, with the site's address:
+
+   ```bash
+   cd client && VITE_API_URL=http://10.0.2.2:<port> VITE_V25_OFFLINE_CORE=on npm run android:sync
+   cd android && PK_TEST_LOGIN_ORIGIN=http://10.0.2.2:18007 PK_TEST_APP_ORIGIN=http://10.0.2.2:18443 \
+     ./gradlew assembleDebug
+   ```
+
+3. Give the emulator a PIN and a fingerprint: `adb -s <serial> shell locksettings set-pin 1357`,
+   then Settings → Security → Fingerprint (or `am start -a android.settings.FINGERPRINT_ENROLL`),
+   entering the PIN and running `adb -s <serial> emu finger touch 1` until it says
+   "Fingerprint added". The test touches the same finger at each prompt.
+4. `pm clear`, then:
+
+   ```bash
+   DEVICE_UDID=emulator-5556 TEST_API_URL=http://localhost:<port> PK_SITE=http://localhost:18443 \
+     TEST_OUTPUT_DIR=/absolute/proof/path SHOT_PREFIX=phone npm run test:partnerkonnect
+   ```
+
+5. With the PIN removed (`adb -s <serial> shell locksettings clear --old 1357`), run it again
+   with `PK_NO_LOCK=1`: it checks only that a typed login is not offered for saving and the
+   screen says to set a screen lock.
+
+Screenshots land in the output folder's `screenshots/`, prefixed with `SHOT_PREFIX`.
+
+### AR daily reading (made-up site, server side)
+
+`tests/ar-daily-reading.test.mjs` — Settings > AR daily reading: a made-up login the site
+refuses is said in Settings and in the Needs Attention details, the right one brings a
+reading onto the AR sheet without the AR screen opening, and a changed sign-in page is a
+failed day of its own kind. Here the **server** signs in, so the throwaway backend is
+started pointing at the made-up site, with a throwaway secret you generate for the run:
+
+```bash
+AR_LOGIN_SECRET="$(openssl rand -hex 32)" AR_TEST_ORIGINS=http://127.0.0.1:18007,http://127.0.0.1:18443 \
+  DATABASE_URL=<throwaway> node server/src/index.js
+```
+
+`AR_TEST_ORIGINS` is refused when `NODE_ENV=production`. Then, with the made-up site running
+and any debug build, `pm clear` and
+`DEVICE_UDID=… TEST_API_URL=http://localhost:<port> PK_SITE=http://localhost:18443 TEST_OUTPUT_DIR=… npm run test:ar-daily-reading`.
+No PIN or fingerprint is needed.
 
 ## Adding a new test
 

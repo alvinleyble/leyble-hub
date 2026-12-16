@@ -53,11 +53,16 @@ Antipolo, Philippines. This folder is the single home for project documentation.
     [0019](adr/0019-order-revision-and-delta-sync.md) server-authoritative order revision & delta sync.
   - Outbox exceptions:
     [0020](adr/0020-one-time-removal-of-five-stuck-attention-records.md) one-time removal of five stuck Needs attention records *(narrow exception to V2.5 D8)*.
+  - Incoming Supplies:
+    [0021](adr/0021-ar-daily-reading-on-the-server.md) the AR daily reading runs on the server, with the AR login kept there.
+  - What's new:
+    [0025](adr/0025-whats-new-showcase.md) one showcase packed in the app, shown once per person per device.
 
 ### Operations
 - [operations/local-development.md](operations/local-development.md) — run it locally (3-tier model).
 - [operations/development-database.md](operations/development-database.md) — development database replica, staging environment & isolation rules.
 - [operations/android.md](operations/android.md) — build & sideload the Android APK; cloud setup.
+- [operations/whats-new-showcase.md](operations/whats-new-showcase.md) — make the next "What's new" showcase.
 
 ### Archive (historical, not maintained)
 - [archive/SPECIFICATION.md](archive/SPECIFICATION.md) — original spec (superseded; predates migrations 012–029).

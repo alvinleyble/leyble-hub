@@ -10,6 +10,7 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { render, React, act } from './render.mjs';
 import { api } from '../src/api/client.js';
+import { ToastProvider } from '../src/components/ui/Toast.jsx';
 import { AuthProvider, setStoredSession, __setIsNativeForTest } from '../src/context/AuthContext.jsx';
 
 const SettingsPage = (await import('../src/pages/SettingsPage.jsx')).default;
@@ -38,7 +39,10 @@ test('Settings names the signed-in account and offers an account switch, not a p
     throw new Error(`unexpected GET ${path}`);
   };
 
-  const view = render(React.createElement(AuthProvider, null, React.createElement(ProfileSection)));
+  // Profile's own edit form (ADR 0024) confirms a save with a toast, as the app does
+  // everywhere inside its ToastProvider.
+  const view = render(React.createElement(AuthProvider, null,
+    React.createElement(ToastProvider, null, React.createElement(ProfileSection))));
   await act(async () => { await Promise.resolve(); });
 
   assert.match(view.text(), /Luis/, 'Settings names whoever signed in');
@@ -70,7 +74,10 @@ test('nothing asks the server for a profile list any more', async () => {
     return [];
   };
 
-  const view = render(React.createElement(AuthProvider, null, React.createElement(SettingsPage)));
+  // Settings sits inside the app's ToastProvider, like every screen (its AR daily
+  // reading row asks for it).
+  const view = render(React.createElement(AuthProvider, null,
+    React.createElement(ToastProvider, null, React.createElement(SettingsPage))));
   await act(async () => { await Promise.resolve(); });
 
   assert.equal(asked.includes('/auth/profiles'), false, 'GET /auth/profiles is deleted server-side');

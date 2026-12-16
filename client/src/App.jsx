@@ -6,6 +6,7 @@ import { PrinterProvider } from './context/PrinterContext';
 import AppLayout from './components/layout/AppLayout';
 import Spinner from './components/ui/Spinner';
 import LoginPage from './pages/LoginPage';
+import SignupPage from './pages/SignupPage';
 import DashboardPage from './pages/DashboardPage';
 import InventoryPage from './pages/inventory/InventoryPage';
 import CustomersPage from './pages/customers/CustomersPage';
@@ -13,14 +14,18 @@ import PersonnelPage from './pages/personnel/PersonnelPage';
 import OrdersPage from './pages/orders/OrdersPage';
 import OrderDetailPage from './pages/orders/OrderDetailPage';
 import IncomingPage from './pages/incoming/IncomingPage';
+import ArticlesPage from './pages/incoming/ArticlesPage';
+import ToEnterPage from './pages/incoming/ToEnterPage';
 import TicketsPage from './pages/tickets/TicketsPage';
 import AuditPage from './pages/audit/AuditPage';
 import SettingsPage from './pages/SettingsPage';
-import { startOfflineCore, stopOfflineCore, useSyncGate } from './offline';
+import { startOfflineCore, stopOfflineCore, useSyncGate } from './offline/index.js';
 import VersionGate from './components/version/VersionGate';
 import AppInfoGate from './components/version/AppInfoGate';
 import FirstSetupGateScreen from './components/setup/FirstSetupGateScreen';
 import EverythingRoute from './components/layout/EverythingRoute';
+import { PERSONNEL_SCREEN } from './config/features';
+import { WhatsNewProvider } from './whatsNew/WhatsNew';
 
 // Layout route: guards all children behind auth check.
 function ProtectedLayout() {
@@ -58,31 +63,54 @@ function AuthedShell() {
   const sync = useSyncGate();
   if (sync.blocking) return <FirstSetupGateScreen />;
 
-  return <Outlet />;
+  // ADR 0025 — the "What's new" showcase opens from here, never above the sign-in screen,
+  // the first-time download or the must-update screen, none of which render this.
+  return (
+    <WhatsNewProvider>
+      <Outlet />
+    </WhatsNewProvider>
+  );
 }
 
-function AppRoutes() {
+// Every page a signed-in user can reach, inside AppLayout. A function returning <Route>
+// elements (not a component) so the routing tests mount exactly these routes.
+export function pageRoutes() {
+  return (
+    <>
+      <Route path="/dashboard"    element={<DashboardPage />} />
+      <Route path="/orders"         element={<OrdersPage />} />
+      <Route path="/orders/:id"    element={<OrderDetailPage />} />
+      <Route path="/inventory"    element={<InventoryPage />} />
+      <Route path="/customers/*"  element={<CustomersPage />} />
+      <Route path="/incoming"     element={<IncomingPage />} />
+      <Route path="/incoming/articles" element={<ArticlesPage />} />
+      <Route path="/incoming/to-enter" element={<ToEnterPage />} />
+      {/* Never mounted in a shipped build (config/features.js): /personnel falls to "*". */}
+      {PERSONNEL_SCREEN && (
+        <Route path="/personnel/*" element={<EverythingRoute><PersonnelPage /></EverythingRoute>} />
+      )}
+      <Route path="/tickets"      element={<EverythingRoute><TicketsPage /></EverythingRoute>} />
+      <Route path="/audit"        element={<EverythingRoute><AuditPage /></EverythingRoute>} />
+      <Route path="/settings"     element={<SettingsPage />} />
+      <Route path="/settings/:section" element={<SettingsPage />} />
+      <Route path="*"             element={<Navigate to="/dashboard" replace />} />
+    </>
+  );
+}
+
+// Exported for the tests that need the real sign-in and first-setup gates around a page.
+export function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/signup" element={<SignupPage />} />
 
       {/* All authenticated pages live inside ProtectedLayout */}
       <Route element={<ProtectedLayout />}>
         <Route index element={<Navigate to="/orders" replace />} />
 
         <Route element={<AppLayout />}>
-          <Route path="/dashboard"    element={<DashboardPage />} />
-          <Route path="/orders"         element={<OrdersPage />} />
-          <Route path="/orders/:id"    element={<OrderDetailPage />} />
-          <Route path="/inventory"    element={<InventoryPage />} />
-          <Route path="/customers/*"  element={<CustomersPage />} />
-          <Route path="/incoming"     element={<EverythingRoute><IncomingPage /></EverythingRoute>} />
-          <Route path="/personnel/*"  element={<EverythingRoute><PersonnelPage /></EverythingRoute>} />
-          <Route path="/tickets"      element={<EverythingRoute><TicketsPage /></EverythingRoute>} />
-          <Route path="/audit"        element={<EverythingRoute><AuditPage /></EverythingRoute>} />
-          <Route path="/settings"     element={<SettingsPage />} />
-          <Route path="/settings/:section" element={<SettingsPage />} />
-          <Route path="*"             element={<Navigate to="/dashboard" replace />} />
+          {pageRoutes()}
         </Route>
       </Route>
     </Routes>

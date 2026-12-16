@@ -9,6 +9,8 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(PrinterPlugin.class);
         registerPlugin(TextReaderPlugin.class);
+        registerPlugin(PartnerKonnectPlugin.class);
+        registerPlugin(WhatsAppSharePlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

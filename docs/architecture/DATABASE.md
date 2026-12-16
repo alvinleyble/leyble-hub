@@ -44,6 +44,9 @@ One row per person, and each signs in with their own email ([ADR 0017](../adr/00
 Alvin/admin, Josie and Luis. An account is deactivated (`is_active = FALSE`), never deleted, so
 its historical `activity_logs.performed_by` references always still resolve. The one-off
 `server/db/setup-accounts.js` script activates the three and deactivates everything else.
+Since [ADR 0024](../adr/0024-sign-up-guarded-by-a-store-code.md) an account can also be made
+from the sign-in screen with the store code (`POST /auth/signup`), and each person can change
+their own `full_name`, `email` and password (`PATCH /auth/me`).
 `profile_key VARCHAR(20) UNIQUE`, added by 030 to back the Josie/Luis/Admin picker, was
 **dropped by 041** along with the `X-Active-Profile` identity swap. See
 [ARCHITECTURE.md#authentication-flow](ARCHITECTURE.md#authentication-flow).
@@ -169,10 +172,12 @@ Allocated on the first successful online sign-in of that person on that device. 
 
 > Rows are **never deleted**. When a tablet is retired, its letter stays held so the person's next device is guaranteed a fresh letter that has never been used (ADR 0017 #3).
 
-### 11. `supplier_deliveries` (008, altered by 029, 036, 039, 040)
+### 11. `supplier_deliveries` (008, altered by 029, 036, 039, 040, 070)
 Incoming stock events. `supplier_name`, `notes`, `received_at`, `created_by`. Soft-void columns
-`voided_at` / `voided_by` (029) — deliveries are **never hard-deleted** (their
-`inventory_audit_logs` rows are append-only); voiding reverses the restock and hides the row.
+`voided_at` / `voided_by` (029) — voiding reverses the restock and hides the row. Only a
+**voided** delivery can then be hard-deleted, on purpose, with its truckload or alone (065,
+`server/src/lib/deleteForGood.js`); its append-only `inventory_audit_logs` rows are kept, their
+`related_delivery_id` set to NULL.
 Carries the same device-identity columns as `orders`, with the same meanings and the same
 partial unique indexes: the `receipt_station` / `receipt_device` / `receipt_sequence` triple
 with its `COALESCE`-ed unique index `supplier_deliveries_receipt_number_uniq`, the `GENERATED delivery_ref`
@@ -181,6 +186,9 @@ is what lets `server/src/lib/idempotency.js` cover both tables from one allowlis
 the middle keeps a delivery reference from ever being read as a customer's receipt number
 ([ADR 0015](../adr/0015-full-app-offline-accessibility-and-mutation-boundaries.md) §8,
 [ADR 0017](../adr/0017-receipt-numbers-keyed-to-user-accounts.md) #14).
+`reported_at` / `reported_by` (070): when Report was last tapped on an SIV that differs from
+the AR, and by whom — the Hub knows the button was tapped, not that the WhatsApp message was
+sent. Only ever moves forward (`POST /incoming/:id/reported`).
 
 ### 12. `supplier_delivery_items` (009, altered by 022)
 `delivery_id` (CASCADE), `product_id`, `quantity_received` NUMERIC(10,2) (022), `unit_cost`,
@@ -195,7 +203,7 @@ the middle keeps a delivery reference from ever being read as a customer's recei
 Every stock change. `product_id`, `action_type` ∈
 `('manual_adjustment','restock','price_change','order_fulfillment','order_edit','order_cancel','delivery_edit')` (038 added `delivery_edit` so delivery reversals are not conflated with manual recounts),
 `field_changed`, `previous_value`, `new_value`, `delta` NUMERIC(10,2) (014), `reason`,
-`performed_by`, `related_order_id`, `related_delivery_id`. Indexes: `idx_inventory_audit_product`, `idx_inventory_audit_created`. Exposed via `GET /api/v1/audit`.
+`performed_by`, `related_order_id`, `related_delivery_id` (`ON DELETE SET NULL` since 065, so a voided SIV deleted for good leaves its rows in place). Indexes: `idx_inventory_audit_product`, `idx_inventory_audit_created`. Exposed via `GET /api/v1/audit`.
 
 ### 15. `activity_logs` (024, altered by 037) — **append-only**
 Generic cross-entity change log. `entity_type` ∈
@@ -232,6 +240,45 @@ Retry keys for order **mutations** and for product **creates**. Migration 039's 
 | `created_at` | TIMESTAMPTZ NOT NULL DEFAULT NOW() | |
 
 Index `request_keys_entity_idx (entity_type, entity_id, created_at DESC)`; RLS enabled with zero policies, per [ADR 0018](../adr/0018-supabase-rls-lockdown.md). The row commits and rolls back with the write it guards, so a refused or stale write releases its key. Nothing prunes the table yet — a retention sweep is a later migration's job.
+
+### 19. `paper_photos` + `paper_photo_bytes` (059, altered by 062, 063, 068, 071)
+Photos of the supplier's papers (SIV and load manifest pages), one row per distinct photo
+(`sha256` unique). `kind` ∈ `('siv','manifest','page')` — `page` (071) is a photo taken for
+"To enter" and not read yet; it becomes `siv` or `manifest` when read or linked. `page_n`/`page_of`,
+`delivery_id` (the SIV) or `truckload_id` (a load manifest page), both NULL until Confirm links
+them, `created_at` (the day the photo was added). The bytes are read and written only through
+[`server/src/lib/paperPhotoStore.js`](../../server/src/lib/paperPhotoStore.js): `store_key` (071)
+names the photo's object in Cloudflare R2 (`paper-photos/<sha256>`); `NULL` means the bytes live in
+`paper_photo_bytes (photo_id PK, bytes BYTEA)`. With R2 set up, the photos still in the database
+are moved there one at a time ([`paperPhotoMove.js`](../../server/src/lib/paperPhotoMove.js)).
+Never in a list or in what a device downloads to work offline.
+
+A photo in R2 is kept at full size for years ([ADR 0026](../adr/0026-paper-photos-in-r2-and-to-enter.md)).
+A photo in the database is kept 14 days ([ADR 0023](../adr/0023-paper-photos-kept-14-days.md), the daily job in
+[`server/src/lib/paperPhotoShrink.js`](../../server/src/lib/paperPhotoShrink.js), counted from
+`created_at` in Manila time, the same for every photo whether its paper is entered or not):
+- **Shrunk after 7 days** (062): `shrink_state` ∈ `('shrunk','small','unreadable')`, `shrink_day`,
+  `size_bytes_original`, `shrink_note`. A photo over 1,600 px on its longer side becomes a
+  1,600 px JPEG; `sha256` stays the hash of the photo as it was sent.
+- **Removed after 14 days** (068): `removed_at`. The bytes row is deleted for good; the photo row
+  stays, so there is a record that this page had a photo, when it was added and when it went.
+  The SIV, the truckload, the manifest and the second reader's answers stay.
+  `PAPER_PHOTO_SHRINK=off` turns the whole job off.
+
+`device_reading` (063) is the device's own reading of a load manifest page. Related:
+`second_reader_calls` (059) — one row per call to the second reader, its cost and, when it
+read the page, the reading; `photo_id` → `paper_photos` `ON DELETE SET NULL`, and a removed
+photo keeps its row, so its answers stay linked.
+
+### 20. `paper_photo_sets` + `paper_photo_set_pages` (071, 072)
+The sets of photos waiting in "To enter" ([ADR 0026](../adr/0026-paper-photos-in-r2-and-to-enter.md)).
+`paper_photo_sets`: `client_key` (unique, the device's own id for the set, so a resend is the same
+set), `taken_at`, `created_by`; `holder_device`/`holder_by`/`held_at` (the one device that opened
+it); `closed_at`/`closed_how` (`entered`/`thrown`)/`closed_by` — an open set has `closed_at NULL`;
+`photo_count` (072, nullable, 0–10000) — how many photos its device said it has; while fewer are
+in it the set is still arriving and opens on no other device. `NULL` (an older app) opens as before.
+`paper_photo_set_pages (set_id, photo_id, page_order, added_at)`, primary key `(set_id, photo_id)`,
+both `ON DELETE CASCADE`. RLS on, no policies.
 
 ---
 

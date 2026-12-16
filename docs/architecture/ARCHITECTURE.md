@@ -71,7 +71,8 @@ server/src/
 │   ├── writeCheck.js     # checkDatabaseWritable — rolled-back probe behind GET /health/write
 │   └── version.js        # getMinVersion (cached) & isBelowMinVersion comparator
 └── routes/               # one file per resource (auth, products, customers, personnel,
-                          # orders, incoming, stations, tickets, audit, dashboard, version, health)
+                          # orders, incoming, stations, tickets, audit, dashboard, version, health,
+                          # partnerkonnect)
 server/db/
 ├── migrations/NNN_*.sql  # schema (tracked in _migrations table)
 ├── migrate.js            # runs pending migrations transactionally
@@ -80,7 +81,7 @@ server/db/
 ```
 
 Every route file mounts `router.use(requireAuth)` except `auth.js` (where only `/me` is guarded) and `version.js`,
-so **all `/api/v1/*` endpoints require auth except `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, and `GET /api/v1/version`**.
+so **all `/api/v1/*` endpoints require auth except `POST /api/v1/auth/login`, `POST /api/v1/auth/signup` (guarded by the `SIGNUP_CODE` store code, [ADR 0024](../adr/0024-sign-up-guarded-by-a-store-code.md)), `POST /api/v1/auth/logout`, and `GET /api/v1/version`**.
 
 ---
 
@@ -109,7 +110,10 @@ hamburger menu.
 
 ## Authentication Flow & Single-Session Enforcement
 
-1. `POST /api/v1/auth/login` verifies email and bcrypt password.
+1. `POST /api/v1/auth/login` verifies email and bcrypt password. `POST /api/v1/auth/signup`
+   ([ADR 0024](../adr/0024-sign-up-guarded-by-a-store-code.md)) checks the store code
+   (`SIGNUP_CODE`; off when unset), makes the account, then signs it in through the same
+   steps below.
 2. **Single-Session Per Account ([ADR 0017](../adr/0017-receipt-numbers-keyed-to-user-accounts.md) #8, migration 044):**
    - Logging in generates a fresh UUID `session_id`.
    - The server updates `users.session_id`, `users.session_device` (from optional `device_key`), and `users.session_started_at = NOW()`.

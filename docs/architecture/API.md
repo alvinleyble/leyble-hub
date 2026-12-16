@@ -3,7 +3,7 @@
 REST API under **`/api/v1`**. JSON in, JSON out. Source: `server/src/routes/`.
 
 - **Auth:** every endpoint requires a valid session (cookie or `Bearer` token — see
-  [Architecture](ARCHITECTURE.md#authentication-flow)) **except `POST /auth/login`, `POST /auth/logout`, and `GET /version`**.
+  [Architecture](ARCHITECTURE.md#authentication-flow)) **except `POST /auth/login`, `POST /auth/signup`, `POST /auth/logout`, and `GET /version`**.
 - **Errors:** `{ "error": "message" }` with an appropriate status (`400` validation,
   `401` unauth, `404` not found, `426` update required). Superseded sessions return `401` with `code: 'session_superseded'`. Minimum version rejections return `426` with `code: 'update_required'`, `min_version: '...'`. Central handler: `server/src/middleware/errorHandler.js`.
 - Money is `NUMERIC` and serialized by `pg` as **strings** — coerce with `Number()` on the client.
@@ -18,7 +18,9 @@ Authentication enforces one session per user account ([ADR 0017](../adr/0017-rec
 |---|---|---|---|
 | POST | `/auth/login` | — | Body: `{ email, password, device_key? }`. Web: sets HTTP-only cookie. Native: returns `{ token, user, session_replaced }` to store as Bearer. Mints a fresh `session_id` (UUID), stores it in `users.session_id`, and signs it into the JWT as claim `sid`. Signing in here ends this account's session on any other device |
 | POST | `/auth/logout` | — | Clears the auth cookie. If the caller presents the active session's token, clears `session_id` and `session_device` on the user row. Native client drops its stored token |
-| GET | `/auth/me` | ✔ | Current user — whoever the JWT was issued to. Returns `{ id, email, full_name, role }` |
+| POST | `/auth/signup` | — | [ADR 0024](../adr/0024-sign-up-guarded-by-a-store-code.md). Body: `{ full_name, email, password, store_code, device_key? }`. Off (`403 signup_off`, "Sign-up is switched off.") while `SIGNUP_CODE` is unset or empty. The store code is checked first, in constant time: wrong → `403 wrong_store_code`; five wrong from one address (last `X-Forwarded-For` entry) within 15 minutes → `429 signup_locked` for 15 minutes. Then: name required; email trimmed, lower-cased, ending `@leyblestore.com` and used by no account, active or not (`409`); password 6+ characters, at most 72 bytes. Answers exactly as `/auth/login` does and starts the session the same way. Behind the same minimum-version check as login |
+| GET | `/auth/me` | ✔ | Current user, read from the row (so a changed name or email shows even under an older token). Returns `{ id, email, full_name, role }` |
+| PATCH | `/auth/me` | ✔ | [ADR 0024](../adr/0024-sign-up-guarded-by-a-store-code.md). The signed-in person's own account only. Body: any of `{ full_name, email, new_password }`, plus `current_password` when `email` or `new_password` changes (missing → `400 current_password_required`, wrong → `403 wrong_current_password`, never 401). Email follows the sign-up rules (`409` when used). Answers `{ id, email, full_name, role, token }`: the same session (`sid`) signed into a fresh token, so nobody is signed out |
 
 > **Single-Session Enforcement:** [`requireAuth`](../../server/src/middleware/auth.js) verifies that the JWT's `sid` claim matches `users.session_id`. If another sign-in has superseded the session, it returns `401` with `{ error: "This account was signed in on another device. Sign in again to keep using it here.", code: "session_superseded" }`. Offline tablets continue selling locally and only encounter this check on reconnect; outbox records waiting to sync survive session changes (ADR 0015 §3, ADR 0017 #8).
 
@@ -106,6 +108,49 @@ Device registration and receipt identity allocation under [ADR 0017](../adr/0017
 | GET | `/incoming/:id` | One delivery with items. |
 | PATCH | `/incoming/:id` | Edit; stock reconciles and logs `delivery_edit` to `inventory_audit_logs` (038) |
 | DELETE | `/incoming/:id` | **Void** (soft) — reverses the restock, keeps the row, logs `delivery_edit` to audit log (029, 038) |
+| GET | `/incoming/sivs` | The list by SIV: one row per live SIV with what the AR should ask, its AR check as `pk_check`, and `reported_at` (070: when Report was last tapped, or `null`) |
+| POST | `/incoming/:id/reported` | Report on an SIV that differs from the AR was tapped (070): it opened WhatsApp with the message for the person to send. Body: optional `reported_at` (the device's time of the tap; absent, the server's clock; never later than it). The day only moves forward, so a resend or an older queued tap changes nothing; a tap that moved it is kept in the SIV's history (`activity_logs` action `reported`). Returns `{ id, reported_at, reported_by, reported_by_name }`; `404` for no live SIV. Queued in the outbox when offline (`client/src/offline/sivReports.js`) |
+
+---
+
+## Paper photos — `paperPhotos.js`, `photoSets.js`
+
+Photos of the supplier's papers (migration 059), and the sets of photos waiting in "To enter"
+(migration 071, [ADR 0026](../adr/0026-paper-photos-in-r2-and-to-enter.md)). The bytes are read
+and written only through `server/src/lib/paperPhotoStore.js`: Cloudflare R2 when all four `R2_*`
+settings are present, the database when none is. Neither list nor offline download ever carries a photo's bytes.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/incoming/photos` | Keep one photo. Body: the photo itself (`Content-Type: image/*`, at most 10 MB, else `413 too_large`). Query: `kind` (`siv`, `manifest`, or `page` for a photo not read yet), optional `page_n`/`page_of`, optional `set_id` + `set_order` (adds it to an open set; `404` no such set, `409 set_closed`). The same photo twice is one row: `201 {id}` new, `200 {id}` already kept, `410 photo_removed` if it was kept and removed |
+| POST | `/incoming/photos/:id/reading` | Ask the second reader to read this photo. Body: optional `kind` + `page_n` + `page_of` (learnt by a `page` photo the first time it is read), `device_reading` for a manifest page |
+| GET | `/incoming/photos?delivery_id=` | The photos of one SIV (ids and pages, no bytes) |
+| GET | `/incoming/photos/:id` | The photo's bytes; `?size=thumb` a 320 px JPEG made on the spot. `410 photo_removed` once removed (ADR 0023, database store only) |
+| DELETE | `/incoming/photos/:id` | Throw away a photo no SIV or truckload holds: `{ discarded }` |
+| GET | `/incoming/photo-sets` | `{ sets, kept_for_years }`: every open set, newest `taken_at` first, each `{ id, client_key, taken_at, created_by_name, holder, photo_count, arriving, photos[] }` (`holder` is `{ device, by, by_name, at }` or `null`; `photos` are `{ id, order, kind, added_at, removed_at }`; `arriving` is `true` while fewer photos are in it than the `photo_count` its device said — another device does not open it then). `kept_for_years` is `true` on a server keeping photos in R2 |
+| POST | `/incoming/photo-sets` | Start a set. Body: `client_key` (the device's own id for it; the same key again answers the same set), `taken_at` (never later than now), optional `hold_device` (held by that device at once), optional `photo_count` (how many photos the set has, a whole number 0–10000; sent again under the same key it replaces the one said before, while the set is open; anything else is `400`). `201`/`200 { set }` |
+| POST | `/incoming/photo-sets/:id/hold` | This device opens the set. Body: `device_key`, optional `take_over`. `409 held` (with `holder`) when another device holds it and `take_over` is not set; `409 set_closed` |
+| POST | `/incoming/photo-sets/:id/close` | Entered or thrown away. Body: `device_key`, `how` (`entered`/`thrown`), optional `discard` (photo ids to throw away; absent with `thrown`, every photo of the set no SIV holds). `409 held` when another device holds it; a set already closed answers as it is |
+
+---
+
+## PartnerKonnect — `partnerkonnect.js`
+
+What was read off Coca-Cola's PartnerKonnect portal (migration 056), by a phone or by the server's
+own daily reading (migration 061, [ADR 0021](../adr/0021-ar-daily-reading-on-the-server.md)), and the
+check of it against the app's own SIVs. Validation of a reading lives in `server/src/lib/partnerKonnect.js`;
+both kinds are saved through `server/src/lib/partnerKonnectReadings.js`.
+The check's rules and every outcome it can give are written at the top of
+`server/src/lib/partnerKonnectCheck.js`.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/partnerkonnect/readings` | Save one reading. Body: `read_at`, `device_key`, `outcome` (`read` with `statement_as_of` (`mm/dd/yy`) + `rows[]` + optional `total_records` (the statement's own "Total Records" count), or `failed` with `failure_reason` and no rows), optional `offsetting` (`outcome` ∈ `all`/`first_page`/`not_read`/`failed`, `records[]`, `total_records`, `failure_reason`; omitted = `not_read`), optional `request_key`. `read_by` is the signed-in account. Upserts one row per Document No. and per Adjustment No., keeping first/last seen. `201` new; `200` with the stored reading when `request_key` is already held. A `read` reading with no document row is kept as `failed` ("No document lines were found on the statement") with no rows and no documents, unless it has no rows at all and `total_records` is `0` (a statement the page counts empty). Offsetting `status_date`/`date_adjusted` take `mm/dd/yy` or the list's own `Oct 14 2026 3:47PM` (stored as the date) |
+| GET | `/partnerkonnect/readings/latest` | The latest reading by `read_at`, with its `rows` and `offsetting_rows` as read, or `{ reading: null }` |
+| GET | `/partnerkonnect/check` | Every live SIV against every reading kept. Read-only: worked out on every read, nothing stored. Returns `{ today, statement, counts, pesos, bills }`. `statement` is the latest `read` reading, or `null`. `counts` holds `bills`, `checked`, `matches`, `differs`, `cant_compare`, `not_entered` (Delivery Nos. with no SIV still open to pay: "not in Hub"), `not_entered_other` (the rest of them: already ticked or paid, and credits), `others`, `not_seen`. An amount less than 1.00 peso apart counts as matching (`SMALL_GAP`); `gap` keeps the real difference. `pesos` is `{ pk_asks, should_ask, gap }` for the checked bills, or `null` when none is checked. `bills` is the full list, grouped as `differs`, `not_seen`, `cant_compare`, `matches`, `not_entered` (each with `open_to_pay`), `others`. Amounts are whole centavos (numbers), not `NUMERIC` strings. Each SIV's own outcome is not in this answer: it is `pk_check` on each row of `GET /incoming/sivs`, where `before_first_reading: true` marks a "Not checked" SIV whose bill should have been on the AR before the first reading |
+| GET | `/partnerkonnect/daily` | The daily reading: `{ available, reason, login, stopped, latest, failure }`, never the login itself. `available` is `false` with `reason: 'no_secret'` when `AR_LOGIN_SECRET` is unset, and `false` when the AR address setting is refused. `login` is `{ saved_at, saved_by_name }` or `null`. `stopped` is `refused`/`unclear`/`no_answer`/`unreadable` while the job has stopped itself, else `null`. `latest` is the latest attempt (`started_by` `schedule`/`save`, `day`, `started_at`, `finished_at`, `result`, `running`, `read_at`, `document_count`) or `null`. `failure` is `{ day, kind }` (`no_connection`/`refused`/`page`/`did_not_run`/`login_unreadable`) when the latest finished attempt did not read, `null` otherwise or once the login is removed |
+| PUT | `/partnerkonnect/daily/login` | Save or replace the AR login. Body: `user`, `password`. Reads the AR once straight away in the background (that day's sign-in) and answers `202` with `GET /partnerkonnect/daily`'s shape. `400` with `code` `missing`/`too_long`/`invalid`; `409` `not_available` when the daily reading is off on this server. Nothing typed is ever answered, logged or audited |
+| DELETE | `/partnerkonnect/daily/login` | Remove the saved login (and a stopped one's record), which stops the daily reading and clears its `failure`. Answers with `GET /partnerkonnect/daily`'s shape |
 
 ---
 

@@ -57,6 +57,28 @@ export async function loginAs(driver, { email = LOGIN_EMAIL, password = LOGIN_PA
     { timeout: 60000, interval: 2000, timeoutMsg: `Dashboard heading still not displayed after signing in as ${email}` }
   );
   assert(true, `Dashboard heading visible after signing in as ${email} — login flow verified end to end`);
+  // An account signing in on a device for the first time meets the "What's new" popup
+  // once (ADR 0025); close it so the test starts on the Dashboard.
+  await closeWhatsNew(driver);
+}
+
+// The "What's new" popup (ADR 0025) opens once per account per device, the first time
+// its feature (Incoming, shown whichever way "Show everything" is set) is visible. It waits for the launch
+// version check, so it can land a few seconds after the screen does: wait that long for
+// it, and close it if it came. Nothing happens when it does not come.
+export async function closeWhatsNew(driver, { timeout = 8000 } = {}) {
+  const came = await driver.waitUntil(
+    async () => driver.execute(() => Boolean(document.querySelector('[data-testid="whats-new-close"]'))),
+    { timeout, interval: 1000 },
+  ).catch(() => false);
+  if (!came) return false;
+  await clickTestId(driver, 'whats-new-close');
+  await driver.waitUntil(
+    async () => driver.execute(() => !document.querySelector('[data-testid="whats-new"]')),
+    { timeout: 5000, interval: 500, timeoutMsg: 'the What\'s new popup did not close' },
+  );
+  assert(true, 'closed the What\'s new popup');
+  return true;
 }
 
 // ADR 0017 #7 — the two-tap switch between accounts this device already remembers. No
@@ -75,13 +97,15 @@ export async function switchAccount(driver, email) {
 
   await clickTestId(driver, `account-switch-${email}`);
   assert(true, `switched this tablet to ${email} with no password`);
+  // Its own once, for an account new to this device.
+  await closeWhatsNew(driver);
 }
 
 // The top tabs are always on screen; everything else sits behind the hamburger menu at
 // the far right of the tab bar (client/src/components/layout/navigation.js). With
 // Settings' "Show everything" off — every fresh install — the tabs are Dashboard,
-// Outgoing, Inventory and Customers and the menu holds Settings only; a test that needs
-// Incoming, Personnel, Tickets, Audit Log, the later order stages or stock counts calls
+// Outgoing, Incoming, Inventory and Customers and the menu holds Settings only; a test
+// that needs Tickets, Audit Log, the later order stages or stock counts calls
 // showEverything(driver) first.
 const MENU_PATHS = new Set(['tickets', 'audit', 'settings']);
 
@@ -98,7 +122,8 @@ export async function navigateTo(driver, navPath) {
 export async function showEverything(driver, { on = true } = {}) {
   await navigateTo(driver, 'settings');
   const toggle = await waitForTestId(driver, 'settings-show-everything');
-  if ((await toggle.getAttribute('aria-checked')) !== String(on)) {
+  const flipping = (await toggle.getAttribute('aria-checked')) !== String(on);
+  if (flipping) {
     await clickTestId(driver, 'settings-show-everything');
   }
   await driver.waitUntil(

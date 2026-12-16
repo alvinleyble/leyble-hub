@@ -5,10 +5,11 @@ import { SHOW_EVERYTHING_KEY } from '../offline/keys.js';
 // The "Show everything" switch in Settings.
 //
 // The owners use the app as a receipt book: make, edit, print and cancel an order,
-// look up customers and prices, glance at the Dashboard. Off (the default) shows only
-// that. On shows the whole app exactly as it was before the trim: the order stages
-// after printing (In Transit, Delivered, Closed), stock counts in Inventory, and the
-// Incoming, Personnel, Tickets and Audit Log screens. Nothing is deleted either way;
+// look up customers and prices, glance at the Dashboard, enter Incoming Supplies. Off
+// (the default) shows only that. On shows the whole app exactly as it was before the
+// trim: the order stages after printing (In Transit, Delivered, Closed), stock counts
+// in Inventory, and the Tickets and Audit Log screens. (Personnel stays hidden either way — see
+// PERSONNEL_SCREEN in config/features.js.) Nothing is deleted either way;
 // the hidden parts keep working underneath and the server is never told which way the
 // switch is set.
 //

@@ -24,6 +24,7 @@ export default function SettingsPage() {
     return (
       <SettingsList
         userName={user?.full_name || user?.email || ''}
+        userId={user?.id ?? null}
         receiptSummary={receiptSummary}
       />
     );

@@ -9,10 +9,11 @@
 // database. Writes, at 1800 × 2600 px (2600 × 1800 sideways):
 //   clean/   a whole truck: the load manifest, SIV A over two pages (page 1 photographed
 //            sideways), SIV B, and SIV B photographed a second time
-//   refuse/  a photo too small to read (900 × 1300) and a page that is no paper
+//   refuse/  a page that is no paper (no photo is refused for its size)
 //   marks/   awkward papers for the review's marks: a number spoiled by a pen mark,
 //            a Total that does not add up, an SIV of another truck, page 2 of a
 //            two-page SIV on its own
+//   dump/    several trucks' SIVs at once, one truck with no date printed (below)
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -40,7 +41,6 @@ const files = [
   await jpeg('clean/3-siv-b.jpg', b),
   await jpeg('clean/4-siv-a-page1-sideways.jpg', a1, { turn: 90 }),
   await jpeg('clean/5-siv-b-again.jpg', b),
-  await jpeg('refuse/1-too-small.jpg', b, { scale: 0.5 }),
   await jpeg('refuse/2-not-a-paper.jpg', notAPaper()),
   await jpeg('marks/1-siv-b-pen-mark.jpg', b, { penOver: ['cases:900104'] }),
   await jpeg('marks/2-siv-total-differs.jpg', sivPages({ ...truck.sivB, delivery_no: truck.sivB.delivery_no.replace(/02$/, '03'), printed: { total: 999999 } })[0]),
@@ -48,9 +48,21 @@ const files = [
   await jpeg('marks/4-siv-a-page2-alone.jpg', a2),
   await jpeg('marks/5-manifest.jpg', manifestPage(truck.manifest)),
 ];
+// dump/  three trucks' SIVs photographed in one go: two of one truck, one each of two
+//        more, each truck's SIVs printed on its own day — and the third truck's SIV with
+//        no date printed at all, so nobody can date that truck.
+const k = String(n).padStart(5, '0');
+const dump = [
+  { ...truck.sivB, delivery_no: `80${k}11`, order_no: `47${k}`, load_no: `58${k}`, date: '12/08/2026' },
+  { ...truck.sivB, delivery_no: `80${k}12`, order_no: `48${k}`, load_no: `58${k}`, date: '12/08/2026' },
+  { ...truck.sivB, delivery_no: `80${k}21`, order_no: `49${k}`, load_no: `59${k}`, date: '12/10/2026' },
+  { ...truck.sivB, delivery_no: `80${k}31`, order_no: `43${k}`, load_no: `54${k}`, date: '' },
+];
+for (const [i, spec] of dump.entries()) files.push(await jpeg(`dump/${i + 1}-siv.jpg`, sivPages(spec)[0]));
 console.log(JSON.stringify({
   n,
   shipment_no: truck.manifest.shipment_no,
   delivery_nos: [truck.sivA.delivery_no, truck.sivB.delivery_no],
+  dump,
   files,
 }));

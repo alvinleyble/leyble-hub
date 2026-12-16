@@ -17,7 +17,6 @@ export const statusTone = (code) => TRUCKLOAD_STATUS[code]?.tone ?? TRUCKLOAD_ST
 export const MARKS = {
   totalDiffers: { label: 'Total differs',   tone: 'bg-amber-50 text-amber-900 border-amber-400' },
   waiting:      { label: 'Waiting to sync', tone: 'bg-amber-50 text-amber-900 border-amber-400' },
-  loadNoDiffers: { label: 'Load No differs', tone: 'bg-amber-50 text-amber-900 border-amber-400' },
 };
 
 // The truckload's own history (activity_logs, entity 'truckload').
@@ -27,6 +26,7 @@ export const HISTORY_ACTION = {
   siv_added:          'SIV added',
   siv_corrected:      'SIV corrected',
   siv_voided:         'SIV voided',
+  siv_deleted:        'SIV deleted for good',
   siv_moved_in:       'SIV moved here',
   siv_moved_out:      'SIV moved away',
   manifest_added:     'Load manifest added',
@@ -38,19 +38,39 @@ export const HISTORY_ACTION = {
   reopened:           `Reopened: ${TRUCKLOAD_STATUS.incomplete.label}`,
   papers_changed:     `Back to ${TRUCKLOAD_STATUS.incomplete.label}`,
   voided:             TRUCKLOAD_STATUS.voided.label,
+  // Migration 065: the one line left once a voided truckload is deleted for good.
+  deleted:            'Deleted for good',
 };
 export const historyLabel = (action) => HISTORY_ACTION[action] || action;
 
 // The SIV's own history (piece 1), with the one action this piece adds.
-export const SIV_HISTORY_ACTION = { created: 'Entered', edited: 'Corrected', voided: 'Voided', moved: 'Moved' };
+export const SIV_HISTORY_ACTION = { created: 'Entered', edited: 'Corrected', voided: 'Voided', moved: 'Moved', reported: 'Reported' };
 
-/** "Shipment 51001" / "Load No 0051001" / "No number yet" — how a truckload is named. */
+/** "Load No 0051001" / "No Load No" — how a truckload is named: by the Load No its SIVs carry. */
 export function truckloadNumber(t) {
-  if (t?.shipment_no) return `Shipment ${t.shipment_no}`;
   const load = (t?.sivs || []).find((s) => s.load_no)?.load_no;
   if (load) return `Load No ${load}`;
-  // A voided truckload has no live SIV left to read it from; its stored number remains.
-  return t?.number_key ? `Load No ${t.number_key}` : 'No number yet';
+  // Waiting to sync: the Load No it was entered with. Voided: its stored number remains.
+  if (t?.number_hint) return `Load No ${t.number_hint}`;
+  return t?.number_key ? `Load No ${t.number_key}` : 'No Load No';
 }
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${Number(n) === 1 ? one : many}`;
+
+// The papers check's one line (utils/truckloadCheck.js manifestLine), in words: the
+// truckload's load manifest(s) against its SIVs. Never a status and never a step.
+export const MANIFEST_LINE = {
+  label: 'Load manifest',
+  allIn: { words: 'All papers in', tone: 'text-emerald-800' },
+  gaps:  { tone: 'text-amber-900' },
+};
+
+/** "All papers in", or "900001 · 2 cases short, 900002 · 1 case short". */
+export function manifestLineWords(line) {
+  if (!line) return null;
+  if (line.all_in) return MANIFEST_LINE.allIn.words;
+  return [
+    ...line.short.map((s) => `${s.article_no} · ${plural(s.cases, 'case')} short`),
+    ...line.over.map((s) => `${s.article_no} · ${plural(s.cases, 'case')} over`),
+  ].join(', ');
+}

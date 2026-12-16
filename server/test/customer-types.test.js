@@ -150,7 +150,11 @@ describe('Customer Types & Custom Pricing (ADR 0009)', () => {
       },
     });
 
-    assert.equal(res.status, 500); // DB constraint violation returns 500 through errorHandler
+    // A CHECK violation (SQLSTATE 23514) is bad request data, which errorHandler answers
+    // as 400 invalid_input (PR #159) so the offline outbox parks it instead of retrying.
+    assert.equal(res.status, 400);
+    assert.equal(res.data.code, 'invalid_input');
+    assert.match(res.data.error, /customers_customer_type_check/);
   });
 
   it('4b. Rejects the retired "unassigned" type (migration 034 collapsed it into regular)', async () => {
@@ -162,7 +166,9 @@ describe('Customer Types & Custom Pricing (ADR 0009)', () => {
       },
     });
 
-    assert.equal(res.status, 500);
+    assert.equal(res.status, 400);
+    assert.equal(res.data.code, 'invalid_input');
+    assert.match(res.data.error, /customers_customer_type_check/);
   });
 
   it('5. Supports custom pricing for "discounted" customers', async () => {

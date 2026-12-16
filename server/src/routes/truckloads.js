@@ -13,11 +13,13 @@ const {
 } = require('../lib/idempotency');
 const { paperNumberKey } = require('../lib/sivTotals');
 const { computeTruckloadCheck, describeGaps } = require('../lib/truckloadCheck');
+const { manifestCheckFor } = require('../lib/manifestCheck');
 const {
   STATUS, httpError, normalizeClientKey, normalizeTruckloadId, logTruckload, lockTruckload,
   createTruckload, placeInTruckload, truckloadCheck, afterPapersChanged, syncTruckloadDay,
   truckloadLabels, dayText, allQueries,
 } = require('../lib/truckloads');
+const { deleteVoidedTruckload } = require('../lib/deleteForGood');
 
 const router = express.Router();
 
@@ -137,6 +139,8 @@ async function getManifest(id, runner = db) {
 // ─── Reading truckloads ────────────────────────────────────────────────────────
 
 // GET /api/v1/incoming/truckloads — one row per truckload, newest truck first.
+// `voided_siv_ids` lists the voided SIVs still in it, so a device can drop from the
+// truckloads it holds opened one deleted for good since (offline/truckloads.js).
 //
 // `q` finds a truckload by any of its papers' numbers (Delivery No, Load No, Ord.No,
 // Shipment Number — leading zeros ignored) or its supplier. `status` narrows to one of
@@ -167,13 +171,16 @@ router.get('/truckloads', async (req, res, next) => {
 
     const { rows } = await db.query(
       `SELECT t.id, t.received_at, t.status, t.number_key, t.confirmed_at, t.voided_at, t.created_at,
+              t.day_source,
               u.full_name AS created_by_name,
               m.id AS manifest_id, m.shipment_no,
               COALESCE(s.sivs, '[]'::json) AS sivs,
               COALESCE(s.siv_count, 0)::int AS siv_count,
               COALESCE(s.cases_total, 0)::int AS cases_total,
               COALESCE(s.total_differs, FALSE) AS total_differs,
-              COALESCE(k.client_keys, '{}') AS client_keys
+              COALESCE(k.client_keys, '{}') AS client_keys,
+              COALESCE((SELECT ARRAY_AGG(vd.id ORDER BY vd.id) FROM supplier_deliveries vd
+                         WHERE vd.truckload_id = t.id AND vd.voided_at IS NOT NULL), '{}') AS voided_siv_ids
          FROM supplier_truckloads t
          LEFT JOIN users u ON u.id = t.created_by
          LEFT JOIN supplier_load_manifests m ON m.truckload_id = t.id AND m.removed_at IS NULL
@@ -181,7 +188,7 @@ router.get('/truckloads', async (req, res, next) => {
            SELECT json_agg(json_build_object(
                     'id', d.id, 'delivery_no', d.delivery_no, 'delivery_no_key', d.delivery_no_key,
                     'load_no', d.load_no, 'load_no_key', d.load_no_key, 'order_no', d.order_no,
-                    'delivery_ref', d.delivery_ref, 'supplier_name', d.supplier_name,
+                    'delivery_ref', d.delivery_ref, 'supplier_name', d.supplier_name, 'created_at', d.created_at,
                     'printed_total', d.printed_total, 'total_rule', d.total_rule,
                     'cases_total', (SELECT COALESCE(SUM(i.cases), 0) FROM supplier_delivery_items i
                                      WHERE i.delivery_id = d.id))
@@ -244,11 +251,15 @@ async function getTruckloadDetail(id, runner = db) {
     voided_sivs: all.filter((d) => d.voided_at),
     history,
     check: computeTruckloadCheck({ manifest, sivs }),
+    // The silent papers check (lib/manifestCheck.js): null with no manifest read, and on
+    // a voided truckload. A leaf — if it cannot be worked out, the rest still answers.
+    manifest_check: t.voided_at ? null : await manifestCheckFor(runner, t.id, sivs).catch(() => null),
   };
 }
 
 // GET /api/v1/incoming/truckloads/:id — the truckload, its manifest, every SIV in full
-// (live and voided), its own history, and the papers check.
+// (live and voided), its own history, the papers check against a stored manifest, and
+// `manifest_check`, the silent one from its manifest photos' readings (migration 063).
 router.get('/truckloads/:id', async (req, res, next) => {
   try {
     if (!/^\d+$/.test(String(req.params.id))) return res.status(404).json({ error: 'Truckload not found' });
@@ -294,7 +305,9 @@ async function liveTruckloadOrRefuse(client, id) {
 }
 
 // PATCH /api/v1/incoming/truckloads/:id — the day the truck came. Its SIVs follow it.
-// Does not touch the papers check, so a Complete truckload stays Complete.
+// Does not touch the papers check, so a Complete truckload stays Complete. A day saved
+// here is a person's (migration 060): a reading of the AR never replaces it, even when
+// it is the day the truckload already had.
 router.patch('/truckloads/:id', async (req, res, next) => {
   let day;
   try {
@@ -314,6 +327,12 @@ router.patch('/truckloads/:id', async (req, res, next) => {
       );
       await syncTruckloadDay(client, t.id);
       await logTruckload(client, t.id, 'edited', `Truck came '${before}' → '${day}'`, req.user.id);
+    }
+    if (t.day_source && t.day_source !== 'person') {
+      await client.query(
+        "UPDATE supplier_truckloads SET day_source = 'person', updated_at = NOW() WHERE id = $1",
+        [t.id]
+      );
     }
     return { body: () => getTruckloadDetail(t.id) };
   });
@@ -384,6 +403,16 @@ router.post('/truckloads/:id/void', async (req, res, next) => inTransaction(res,
   );
   await logTruckload(client, t.id, 'voided', 'Truckload voided', req.user.id);
   return { body: () => getTruckloadDetail(t.id) };
+}));
+
+// DELETE /api/v1/incoming/truckloads/:id — delete a VOIDED truckload for good, with
+// every SIV in it, its load manifest and its photos (lib/deleteForGood.js). A live one is
+// refused (409 `not_voided`), whatever the device sends. Stock does not move: voiding
+// already took it back. One line in the activity log names it and who deleted it.
+router.delete('/truckloads/:id', async (req, res, next) => inTransaction(res, next, async (client) => {
+  const out = await deleteVoidedTruckload(client, req.params.id, req.user.id);
+  if (out.refuse) return out;
+  return { body: { deleted: true, ...out.deleted } };
 }));
 
 // ─── The load manifest ─────────────────────────────────────────────────────────

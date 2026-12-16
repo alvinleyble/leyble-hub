@@ -33,7 +33,7 @@ export default function SivTotals({ totals, containersInput, printedInput, error
         <span className={figure}>{peso(-totals.discount)}</span>
       </div>
       {containersInput ? (
-        <FormField label="Containers (₱)" hint="From the paper; leave blank if 0.00" error={errors.containers_amount}>
+        <FormField label="Containers (₱)" error={errors.containers_amount}>
           {containersInput}
         </FormField>
       ) : (
@@ -48,14 +48,14 @@ export default function SivTotals({ totals, containersInput, printedInput, error
           <span className={figure} data-testid="siv-total-plain">{peso(totals.plain)}</span>
         </div>
         <div className={`${row} pt-0`}>
-          <span className="text-sm text-slate-600">or, with the 1% deduction (papers since Dec 2026)</span>
+          <span className="text-sm text-slate-600">or, with the 1% deduction</span>
           <span className="text-base text-slate-800 tabular-nums whitespace-nowrap" data-testid="siv-total-deduction">
             {peso(totals.withDeduction)}
           </span>
         </div>
       </div>
       {printedInput ? (
-        <FormField label="Total as printed (₱)" hint="Type it from the paper to check it" error={errors.printed_total}>
+        <FormField label="Total as printed (₱)" error={errors.printed_total}>
           {printedInput}
         </FormField>
       ) : (
@@ -69,13 +69,9 @@ export default function SivTotals({ totals, containersInput, printedInput, error
   );
 }
 
-export function TotalCheck({ totals, compact = false }) {
+export function TotalCheck({ totals }) {
   const typed = totals.printed !== null && totals.printed !== undefined;
-  if (!typed) {
-    return compact ? null : (
-      <p className="text-sm text-slate-600 mt-2">Type the printed Total to check it against the paper.</p>
-    );
-  }
+  if (!typed) return null;
   if (totals.rule) {
     return (
       <div role="status" data-testid="siv-total-match"
@@ -95,9 +91,6 @@ export function TotalCheck({ totals, compact = false }) {
       <p className="mt-1">
         Printed {peso(totals.printed)}; worked out {peso(totals.plain)}, or {peso(totals.withDeduction)} with the 1% deduction.
       </p>
-      {!compact && (
-        <p className="mt-1 text-sm">Check the prices and cases against the paper. You can still save it.</p>
-      )}
     </div>
   );
 }

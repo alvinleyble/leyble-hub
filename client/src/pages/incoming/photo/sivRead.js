@@ -19,38 +19,76 @@
 // slightly keystoned; it is measured from the rows themselves. A value that is not
 // found is left out (null), never guessed and never zero — except a blank RET in the
 // EMPTIES block, which is DEL − NET (the reader often misses a lone "0").
+//
+// The amounts at the form's right edge (each item's amount and discount amount, the
+// EMPTIES amounts and total, the TRANSACTION SUMMARY) are often cut off where the paper
+// ran out: "6,40" for -6,400.00. Such a figure is kept as its printed text with a mark
+// (readText.js parseCutOff, utils/paperFigures.js), never read as 6.40, and only ever
+// used to check the figure worked out.
 
 import {
-  byY, fixDigits, fuzzy, lineTokens, makeToken, median, nearestX, orient, parseCount,
-  parseMoney, readLines, readPageCounter, readTextOf, wordTokens,
+  byY, figureAbs, fixDigits, fuzzy, hasPhrase, labelledValues, labelLetters, levenshtein, lineTokens, makeToken,
+  median, nearestX, orient, parseCount, parseMoney, phraseDistance, readFigure, readLines, readPageCounter,
+  readTextOf, wordTokens,
 } from './readText.js';
 
 const NUM = '[\\dOolI ]{6,14}';
 
-function grab(text, labelRe, valRe = NUM) {
-  const m = new RegExp(`${labelRe}\\s*[:;.]?\\s*(${valRe})`, 'i').exec(text);
-  if (!m) return null;
-  const v = fixDigits(m[1]).replace(/ /g, '').replace(/[^\d]/g, '');
-  return v || null;
+// Every "… No" label the SIV header prints side by side. A label is read with the
+// reader's slips allowed ("Delivery Wo", "Load N0"), but only when it is closer to its
+// own label than to every other one here (readText.js whichLabel), so "Driver No" or
+// "Outlet No" is never taken for the Delivery No.
+export const SIV_HEADER_LABELS = {
+  driver_no: 'Driver No',
+  load_no: 'Load No',
+  outlet_no: 'Outlet No',
+  bill_to_no: 'Bill to No',
+  delivery_no: 'Delivery No',
+  order_no: 'Ord.No',
+  po_no: 'PO.No',
+  tel_no: 'Tel.No',
+  date: 'Date',
+};
+
+// A Delivery No found through a misread label must still look like one: 9 digits, or
+// one digit missing or extra (knownNumbers.js may still put that right). The same
+// 9-digit rule the two readers are held to (secondRead.js DELIVERY_NO_DIGITS).
+const digitsOf = (raw) => fixDigits(raw).replace(/ /g, '').replace(/[^\d]/g, '');
+const SHAPE_AFTER_SLIP = { delivery_no: (v) => v.length >= 8 && v.length <= 10 };
+
+// "12/03/2026"; the reader sometimes splits a number with a space ("12/03/2 026"), so a
+// single space between digits is allowed and dropped.
+const DATE_VALUE = '([\\dOolI](?: ?[\\dOolI])?)\\s*\\/\\s*([\\dOolI] ?[\\dOolI])\\s*\\/\\s*([\\dOolI](?: ?[\\dOolI]){3})(?![\\dOolI])';
+
+/** "7 day from billing day" → 7, read with a slip in its words ("7 dav fron"), or null. */
+function termsDays(text) {
+  for (const m of String(text).matchAll(/(?<![A-Za-z\d])([\dOolI]{1,3})\s*([A-Za-z|!]+(?:\s+[A-Za-z|!]+)?)/g)) {
+    const digits = fixDigits(m[1]);
+    if (!/^\d+$/.test(digits)) continue;
+    const words = labelLetters(m[2]);
+    if (levenshtein(words.slice(0, 7), 'dayfrom') <= 2 || levenshtein(words.slice(0, 8), 'daysfrom') <= 2) return Number(digits);
+  }
+  return null;
 }
 
 /** The SIV header from the read text: numbers, the printed date, terms, page counter. */
 export function sivHeader(lines) {
   const text = readTextOf(lines);
+  const numbers = labelledValues(text, {
+    known: SIV_HEADER_LABELS, want: ['delivery_no', 'order_no', 'load_no'], value: `(${NUM})`,
+    accept: (name, m) => !SHAPE_AFTER_SLIP[name] || SHAPE_AFTER_SLIP[name](digitsOf(m[1])),
+  });
+  const value = (name) => (numbers[name] ? digitsOf(numbers[name].match[1]) || null : null);
   const h = {
-    delivery_no: grab(text, 'Delivery\\s*N[o0]'),
-    order_no: grab(text, 'Ord\\s*\\.?\\s*N[o0]'),
-    load_no: grab(text, 'Load\\s*N[o0]\\s*'),
+    delivery_no: value('delivery_no'),
+    order_no: value('order_no'),
+    load_no: value('load_no'),
     date: null,
-    terms_days: null,
+    terms_days: termsDays(text),
     page: readPageCounter(text),
   };
-  // The reader sometimes splits a number with a space ("12/03/2 026"), so a single
-  // space between digits is allowed and dropped.
-  const d = /Date\s*[:;.]?\s*([\dOolI](?: ?[\dOolI])?)\s*\/\s*([\dOolI] ?[\dOolI])\s*\/\s*([\dOolI](?: ?[\dOolI]){3})(?![\dOolI])/i.exec(text);
-  if (d) h.date = [d[1], d[2], d[3]].map((v) => fixDigits(v.replace(/ /g, ''))).join('/');
-  const t = /([\dOolI]{1,3})\s*day\s*fr/i.exec(text);
-  if (t) h.terms_days = Number(fixDigits(t[1]));
+  const d = labelledValues(text, { known: SIV_HEADER_LABELS, want: ['date'], value: DATE_VALUE }).date;
+  if (d) h.date = [d.match[1], d.match[2], d.match[3]].map((v) => fixDigits(v.replace(/ /g, ''))).join('/');
   return h;
 }
 
@@ -64,8 +102,31 @@ export function sivDateToIso(printed) {
   return `${m[3]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+// The block titles, each read with a slip allowed and never taken for another: the
+// EMPTIES heading is not TOTAL EMPTIES, and the summary's Total is not Sub Total or
+// Grand Total (both longer). The strict spellings keep working as before.
+const EMPTIES_LETTERS = labelLetters('EMPTIES');
+const TOTAL_EMPTIES_LETTERS = labelLetters('TOTAL EMPTIES');
+function isTotalEmpties(text) {
+  if (/TOTAL\s*EM/.test(String(text).toUpperCase())) return true;
+  const letters = labelLetters(text);
+  return levenshtein(letters.slice(0, TOTAL_EMPTIES_LETTERS.length), TOTAL_EMPTIES_LETTERS) <= 2;
+}
+function isEmptiesTitle(text) {
+  const up = String(text).toUpperCase();
+  if (/EM[PF]T/.test(up)) return !up.includes('TOTAL') && !isTotalEmpties(text);
+  const first = String(text).trim().split(/\s+/)[0] || '';
+  return levenshtein(labelLetters(first), EMPTIES_LETTERS) <= 2 && !isTotalEmpties(text) && phraseDistance(text, 'total') > 1;
+}
+function isTotalLabel(text, letters) {
+  if (['total', 'tota'].includes(letters)) return true;
+  const l = labelLetters(text);
+  return l.length <= 6 && levenshtein(l, 'total') <= 1;
+}
+
 /**
- * One read SIV page → its fields. Money in centavos; null where not read.
+ * One read SIV page → its fields. Money in centavos; null where not read; an amount cut
+ * off at the edge as its marked printed text ("155,20…").
  *
  * @returns {{ theta, header, items, sub_total_cases, empties, summary, found }}
  *   `found` says which printed blocks were located at all (items / empties / summary),
@@ -99,10 +160,9 @@ export function placeSivPage(doc) {
   const subTot = findLine((s) => fuzzy(s, 'subtotal', 2));
   let emptHdr = null;
   for (const t of [...L].sort(byY)) {
-    const up = t.text.toUpperCase();
-    if (/EM[PF]T/.test(up) && !up.includes('TOTAL') && (!artHdr || t.y > artHdr.y)) { emptHdr = t; break; }
+    if (isEmptiesTitle(t.text) && (!artHdr || t.y > artHdr.y)) { emptHdr = t; break; }
   }
-  const totEmpt = findLine((s) => /TOTAL\s*EM/.test(s.toUpperCase()));
+  const totEmpt = findLine(isTotalEmpties);
 
   if (artHdr) {
     out.found.items = true;
@@ -148,7 +208,7 @@ export function placeSivPage(doc) {
     };
     const ints = region.filter((t) => parseCount(t.text) !== null && parseMoney(t.text) === null
       && !arts.includes(t) && (qx === null || Math.abs(t.x - qx) < 6 * hmed));
-    const money = region.filter((t) => parseMoney(t.text) !== null);
+    const money = region.filter((t) => readFigure(t.text) !== null);
     const cols = { q: ints, p: money.filter((t) => colClass(t) === 'p'), a: money.filter((t) => colClass(t) === 'a') };
     // Each column's vertical offset from the article column (keystone), from the rows.
     // A value counts only for the article row nearest it, so a row whose own value was
@@ -157,7 +217,7 @@ export function placeSivPage(doc) {
     const colOffset = (c) => {
       const dys = [];
       for (const a of arts) {
-        const cs = cols[c].filter((t) => Math.abs(t.y - a.y) < 2 * hmed && (c === 'q' || parseMoney(t.text) >= 0)
+        const cs = cols[c].filter((t) => Math.abs(t.y - a.y) < 2 * hmed && (c === 'q' || !/^-/.test(String(readFigure(t.text))))
           && nearestArt(t) === a);
         if (cs.length) dys.push(cs.map((t) => t.y - a.y).reduce((m, d) => (Math.abs(d) < Math.abs(m) ? d : m)));
       }
@@ -187,14 +247,16 @@ export function placeSivPage(doc) {
       };
       let t = pick('q', a.y + off.q);
       if (t) it.cases = parseCount(t.text);
+      // A price or discount a case sits mid-form and is never cut off: only a whole
+      // amount is read there. The AMOUNT column is at the edge.
       t = pick('p', a.y + off.p);
       if (t) it.unit_price = parseMoney(t.text);
       t = pick('a', a.y + off.a);
-      if (t) it.amount = parseMoney(t.text);
+      if (t) it.amount = readFigure(t.text);
       t = pick('p', a.y + off.p + ddy);
-      if (t) it.disc_case = Math.abs(parseMoney(t.text));
+      if (t && parseMoney(t.text) !== null) it.disc_case = Math.abs(parseMoney(t.text));
       t = pick('a', a.y + off.a + ddy);
-      if (t) it.disc_amount = Math.abs(parseMoney(t.text));
+      if (t) it.disc_amount = figureAbs(readFigure(t.text));
       // The description, as printed: the words on the article's row between the article
       // and the QUANTITY column. Shown for the person to read; no check depends on it.
       const words = toks.filter((w) => Math.abs(w.y - a.y) < tol && w.x > a.x + a.w / 2 && w.x < descRight
@@ -238,7 +300,7 @@ export function placeSivPage(doc) {
       const row = reg.filter((t) => Math.abs(t.y - code.y) <= tol && t.x > code.x);
       const r = { code: fixDigits(code.text), del: null, ret: null, net: null, deposit: null, amount: null, ret_worked_out: false };
       const rowInts = row.filter((t) => parseCount(t.text) !== null && parseMoney(t.text) === null);
-      const rowMoney = row.filter((t) => parseMoney(t.text) !== null);
+      const rowMoney = row.filter((t) => readFigure(t.text) !== null);
       for (const nm of ['del', 'ret', 'net']) {
         if (nm in cols && rowInts.length) {
           const c = nearestX(rowInts, cols[nm]);
@@ -248,7 +310,8 @@ export function placeSivPage(doc) {
       for (const nm of ['deposit', 'amount']) {
         if (nm in cols && rowMoney.length) {
           const c = nearestX(rowMoney, cols[nm]);
-          if (Math.abs(c.x - cols[nm]) < 6 * hmed) r[nm] = parseMoney(c.text);
+          // The deposit is mid-form: only a whole amount. The amount may be cut off.
+          if (Math.abs(c.x - cols[nm]) < 6 * hmed) r[nm] = nm === 'deposit' ? parseMoney(c.text) : readFigure(c.text);
         }
       }
       // A lone "0" under RET is often missed: a blank RET is DEL − NET.
@@ -264,8 +327,8 @@ export function placeSivPage(doc) {
       if (!s.includes('>') && !s.includes('<')) continue;
       const core = s.replace(/[<>]/g, '');
       const m = />>\s*([\dOolI]+)/.exec(s);
-      if (parseMoney(core) !== null && out.empties.total_amount === null) {
-        out.empties.total_amount = parseMoney(core);
+      if (readFigure(core) !== null && out.empties.total_amount === null) {
+        out.empties.total_amount = readFigure(core);
       } else if (out.empties.total_count === null && m && parseCount(m[1]) !== null) {
         out.empties.total_count = parseCount(m[1]);
       }
@@ -279,9 +342,13 @@ export function placeSivPage(doc) {
       }
       if (out.empties.total_amount === null) {
         const m = />\s*([-\d,.\sOol]+\d)\s*</.exec(l.text);
-        if (m && parseMoney(m[1]) !== null) out.empties.total_amount = parseMoney(m[1]);
+        if (m && readFigure(m[1]) !== null) out.empties.total_amount = readFigure(m[1]);
       }
     }
+    // The block printed with nothing in it: its TOTAL EMPTIES line is there, and no figure
+    // at all from its heading to that line (truckloadRead.js emptiesSay).
+    if (totEmpt && !out.empties.rows.length && out.empties.total_count === null && out.empties.total_amount === null
+      && !zone.some((t) => /\d/.test(t.text))) out.empties.shown_empty = true;
   }
 
   // ── TRANSACTION SUMMARY ─────────────────────────────────────────────────
@@ -297,17 +364,41 @@ export function placeSivPage(doc) {
   if (labels.containers) {
     for (const t of [...L].sort(byY)) {
       const s = t.text.toLowerCase().replace(/[^a-z]/g, '');
-      if (t.y > labels.containers.y + tol / 2 && ['total', 'tota'].includes(s)) { labels.total = t; break; }
+      if (t.y > labels.containers.y + tol / 2 && isTotalLabel(t.text, s)) { labels.total = t; break; }
     }
   }
+  // A figure belongs to the label on its own line: of the worded lines in the summary's
+  // label column left of it, the one nearest it up or down, once the figure column's own
+  // small vertical offset is taken off (a photo is slightly keystoned; measured from the
+  // labels' nearest figures, as the item columns are). So a figure on the Total line
+  // (whole or cut off at the edge) is never taken for a blank Containers line just above
+  // it, nor any other label's figure for its neighbour's.
+  const labelList = Object.values(labels);
+  const labelLeft = Math.min(...labelList.map((l) => l.x - l.w / 2));
+  const worded = L.filter((l) => /[A-Za-z]{3,}/.test(l.text) && l.x + l.w / 2 >= labelLeft - 2 * hmed);
+  const figureNear = (lab) => toks.filter((t) => Math.abs(t.y - lab.y) < hmed && t.x > lab.x + lab.w / 2 && readFigure(t.text) !== null);
+  const off = median(labelList.map((lab) => {
+    const c = figureNear(lab);
+    return c.length ? c.map((t) => t.y - lab.y).reduce((m, d) => (Math.abs(d) < Math.abs(m) ? d : m)) : null;
+  }).filter((d) => d !== null)) ?? 0;
+  const ownLabel = (t) => {
+    const left = worded.filter((l) => t.x > l.x + l.w / 2 || l.line === t.line);
+    const y = t.y - off;
+    return left.length ? left.reduce((b, l) => (Math.abs(l.y - y) < Math.abs(b.y - y) ? l : b)) : null;
+  };
   for (const [name, lab] of Object.entries(labels)) {
-    const cands = toks.filter((t) => Math.abs(t.y - lab.y) < hmed && t.x > lab.x + lab.w / 2 && parseMoney(t.text) !== null);
-    if (cands.length) {
-      const best = cands.reduce((b, t) => (Math.abs(t.y - lab.y) < Math.abs(b.y - lab.y) ? t : b));
-      out.summary[name] = parseMoney(best.text);
+    // A whole figure first; one cut off at the edge only when no whole one was read.
+    for (const read of [parseMoney, readFigure]) {
+      const cands = figureNear(lab).filter((t) => read(t.text) !== null && ownLabel(t) === lab);
+      if (cands.length) {
+        const best = cands.reduce((b, t) => (Math.abs(t.y - off - lab.y) < Math.abs(b.y - off - lab.y) ? t : b));
+        out.summary[name] = read(best.text);
+        break;
+      }
     }
   }
-  if (out.summary.discount !== null) out.summary.discount = Math.abs(out.summary.discount);
-  out.found.summary = Boolean(labels.products || labels.total || /TRANS\w*\s*SUM/i.test(readTextOf(lines)));
+  if (out.summary.discount !== null) out.summary.discount = figureAbs(out.summary.discount);
+  out.found.summary = Boolean(labels.products || labels.total || /TRANS\w*\s*SUM/i.test(readTextOf(lines))
+    || hasPhrase(readTextOf(lines), 'TRANSACTION SUMMARY', 3));
   return out;
 }

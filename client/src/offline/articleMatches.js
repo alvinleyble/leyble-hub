@@ -1,7 +1,9 @@
 import { api } from '../api/client.js';
-import { loadWithCache, readBackOfficeCache, ARTICLE_MATCHES_CACHE } from './backOfficeCache.js';
+import {
+  loadWithCache, readBackOfficeCache, ARTICLE_MATCHES_CACHE, ARTICLE_SUGGESTIONS_CACHE,
+} from './backOfficeCache.js';
 import { listRecords } from './outbox.js';
-import { paperNumberKey } from '../utils/sivTotals.js';
+import { articleKey } from '../utils/sivTotals.js';
 
 // Article number → our product, for SIV entry (migration 053).
 //
@@ -13,13 +15,19 @@ import { paperNumberKey } from '../utils/sivTotals.js';
 // A blind answer that disagrees with one another device stored first does not win on
 // sync: the server keeps the first answer ('asked' never overwrites), and only a
 // deliberate change ('changed') re-points a match.
+//
+// Every lookup goes by articleKey: trimmed, no spaces, upper-cased, leading zeros
+// dropped, so " 00107 001" finds the pair of "107001" and is never asked about.
+//
+// Suggested pairs (migration 069) are kept apart, in their own map: never used as a
+// pair, only offered first, as one tap, when the article is asked about.
 
 function matchesFromQueued(records) {
   const out = new Map();
   for (const r of records) {
     if (r.entity_type !== 'delivery') continue;
     for (const it of r.payload?.items || []) {
-      const key = paperNumberKey(it.article_no);
+      const key = articleKey(it.article_no);
       if (!key || !it.product_id || !it.match_source) continue;
       if (out.has(key) && it.match_source !== 'changed') continue;
       out.set(key, {
@@ -50,7 +58,7 @@ export async function loadArticleMatches() {
     const held = await readBackOfficeCache(ARTICLE_MATCHES_CACHE).catch(() => null);
     rows = Array.isArray(held?.value) ? held.value : [];
   }
-  const map = new Map(rows.map((r) => [r.article_key || paperNumberKey(r.article_no), r]));
+  const map = new Map(rows.map((r) => [articleKey(r.article_no) || r.article_key, r]));
   const queued = matchesFromQueued(await listRecords().catch(() => []));
   for (const [key, m] of queued) {
     if (!map.has(key) || m.match_source === 'changed') map.set(key, m);
@@ -60,8 +68,40 @@ export async function loadArticleMatches() {
 
 /** The remembered match for an article number, or null. */
 export function matchFor(matches, articleNo) {
-  const key = paperNumberKey(articleNo);
+  const key = articleKey(articleNo);
   return key && matches ? matches.get(key) || null : null;
+}
+
+/**
+ * The suggested pairs (migration 069), read like the matches: live when there is a line,
+ * else the copy this device read last. An article this device already answered for, in
+ * an SIV still waiting to sync, is left out: it is no longer a question.
+ *
+ * @returns {Promise<Map<string, object>>} article_key → suggestion row
+ *   ({ article_no, description, product_id, note, product_name?, sku? }). Never throws:
+ *   with nothing held (or a server that does not know suggestions yet) it is empty.
+ */
+export async function loadArticleSuggestions() {
+  let rows = [];
+  try {
+    const { data } = await loadWithCache(ARTICLE_SUGGESTIONS_CACHE, () => api.get('/incoming/article-suggestions'));
+    rows = Array.isArray(data) ? data : [];
+  } catch {
+    const held = await readBackOfficeCache(ARTICLE_SUGGESTIONS_CACHE).catch(() => null);
+    rows = Array.isArray(held?.value) ? held.value : [];
+  }
+  const answered = matchesFromQueued(await listRecords().catch(() => []));
+  const map = new Map();
+  for (const r of rows) {
+    const key = articleKey(r.article_no) || r.article_key;
+    if (key && !answered.has(key)) map.set(key, r);
+  }
+  return map;
+}
+
+/** The suggested pair for an article number, or null. Never a pair: only an offer. */
+export function suggestionFor(suggestions, articleNo) {
+  return matchFor(suggestions, articleNo);
 }
 
 /**
@@ -70,7 +110,7 @@ export function matchFor(matches, articleNo) {
  * 'changed') and syncs with it.
  */
 export async function changeArticleMatch(articleNo, productId, description = null) {
-  return api.put(`/incoming/article-matches/${encodeURIComponent(String(articleNo).trim())}`, {
+  return api.put(`/incoming/article-matches/${encodeURIComponent(String(articleNo).replace(/\s+/g, ''))}`, {
     product_id: Number(productId), description,
   });
 }

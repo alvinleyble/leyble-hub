@@ -313,5 +313,23 @@ describe('Minimum version enforcement flow', () => {
       const data = await res.json();
       assert.ok(data.token);
     });
+
+    // ADR 0024 — sign-up sits behind the same check, ahead of everything else.
+    it('rejects sign-up with 426 when app version is below minimum', async () => {
+      await db.query("UPDATE app_settings SET value = '1.3.0' WHERE key = 'min_version'");
+      clearMinVersionCache();
+
+      const res = await fetch(`${baseUrl}/auth/signup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-App-Version': '1.2.1',
+        },
+        body: JSON.stringify({ full_name: 'Old App', email: 'old-app@leyblestore.com', password: 'secret1', store_code: 'x' }),
+      });
+      assert.equal(res.status, 426);
+      const data = await res.json();
+      assert.equal(data.code, 'update_required');
+    });
   });
 });

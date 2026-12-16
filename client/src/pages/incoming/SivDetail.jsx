@@ -5,11 +5,20 @@ import Button from '../../components/ui/Button';
 import { formatPeso } from '../../utils/money';
 import { computeSivTotals, toCentavos } from '../../utils/sivTotals.js';
 import SivTotals from './SivTotals';
+import AmountToPay from './AmountToPay';
+import { computeAmountToPay, dueDate } from '../../utils/sivReturns.js';
 import { cancelReasonLabel, hasHalfCases, unitLabel } from './sivForm.js';
 import { SIV_HISTORY_ACTION, plural } from './truckloadStatus.js';
+import { PaymentPill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
+import { canReport, reportMessage, reportedWords } from './sivReport.js';
+import { canAttachPhotos, photosForReport, shareToWhatsApp } from './whatsAppShare.js';
+import { recordSivReported } from '../../offline/sivReports.js';
+import WhatsAppMark from './WhatsAppMark.jsx';
 
-// One SIV's detail: the paper, its items, EMPTIES, the Total check and its history,
-// with Correct / Move / Void. Piece 1 showed this in a side panel of its own; since the
+// One SIV's detail: the paper, its items, the Total check, what went back and its
+// history, with Correct / Void, and Report when the AR check says it differs
+// (sivReport.js). Supplier, Ord.No, the date on the paper and the printed
+// EMPTIES block are kept but not shown; a note entered by an older build still shows. Piece 1 showed this in a side panel of its own; since the
 // truckload became the entry it opens in place inside its truckload
 // (TruckloadPanel.jsx), several at once.
 
@@ -29,6 +38,7 @@ export const fmtWhen = (v) => new Date(v).toLocaleString('en-PH', {
   month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
 });
 const cents = (v) => { try { return toCentavos(v) ?? 0; } catch { return 0; } };
+const item_label = (it) => [it.article_no, it.product_name || it.description].filter(Boolean).join(' · ') || 'Item';
 
 // The worked-out Total for a saved SIV, from its own lines — the same arithmetic the
 // server stored with it.
@@ -42,17 +52,60 @@ function savedTotals(d) {
   });
 }
 
+// The day the truck came, as the device's calendar reads it.
+export const truckDayOf = (v) => {
+  if (!v) return null;
+  const s = String(v);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString('en-CA');
+};
+
+/**
+ * What PartnerKonnect should ask for a saved (or waiting) SIV, with its parts and due
+ * date (utils/sivReturns.js — the same rule the server's list by SIV runs).
+ */
+export function savedAmount(d) {
+  const result = computeAmountToPay({
+    printed_total: d.printed_total,
+    containers_amount: d.containers_amount,
+    lines: (d.items || []).map((it) => ({
+      article_no: it.article_no, description: it.description, cases: it.cases,
+      unit_price: it.unit_cost ?? it.unit_price, discount_per_case: it.discount_per_case,
+      bo_cases: it.bo_cases, cancelled_cases: it.cancelled_cases,
+      return_deposit_per_case: it.return_deposit_per_case,
+    })),
+    empties: d.empties || [],
+    returned_empties: d.returned_empties || [],
+  });
+  return { ...result, due: dueDate(truckDayOf(d.received_at), d.payment_terms_days) };
+}
+
 /**
  * @param {object}   delivery      the SIV (GET /incoming/:id shape, or a waiting one)
- * @param {boolean} [blocked]      no connection: correcting, moving and voiding need one
+ * @param {string}  [payment]      its payment state on the AR (to_pay, on_way, paid), or
+ *                                 null when it is not on the AR or not known: no label
+ * @param {boolean} [blocked]      no connection: correcting and voiding need one
  * @param {Function}[onCorrect]    (delivery) → open piece 1's correction form
- * @param {Function}[onMove]       (delivery) → choose another truckload
  * @param {Function}[onVoided]     after a successful void
+ * @param {object}  [sheetRow]     its row of GET /incoming/sivs: `pk_check` (the AR check),
+ *                                 `truck_day`, `due_date`. Report shows only when the check
+ *                                 says Differs
+ * @param {string}  [reportedAt]   when Report was last tapped (the server's, or one still
+ *                                 waiting in this device's outbox): "Reported <day>"
+ * @param {object[]}[devicePhotos] this device's photos of the SIV, attached first
+ * @param {Function}[onReported]   (siv id, time) after Report opened WhatsApp
  */
-export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoided }) {
+export function SivDetail({
+  delivery, payment = null, blocked = false, onCorrect, onVoided,
+  sheetRow = null, reportedAt = null, devicePhotos = [], onReported,
+}) {
   const { addToast } = useToast();
   const [confirming, setConfirming] = useState(false);
   const [voiding, setVoiding] = useState(false);
+  const [reporting, setReporting] = useState(false);
+  const check = sheetRow?.pk_check || null;
+  const reportable = canReport(check) && !delivery?._unsynced && !delivery?.voided_at;
   const waiting = Boolean(delivery?._unsynced);
   const halfCases = hasHalfCases(delivery);
   const blockedTip = blocked ? 'Needs a connection' : undefined;
@@ -72,38 +125,57 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoid
     }
   };
 
+  // Report: WhatsApp opens with the message and the photos; the person picks the group
+  // and sends it. The tap is recorded (offline too); the Hub cannot know it was sent.
+  const handleReport = async () => {
+    setReporting(true);
+    try {
+      const files = canAttachPhotos() ? await photosForReport({ devicePhotos, deliveryId: delivery.id }) : [];
+      const text = reportMessage({
+        siv: { ...delivery, truck_day: sheetRow?.truck_day || truckDayOf(delivery.received_at) },
+        check: { ...check, due_date: sheetRow?.due_date ?? null },
+        amount: delivery.items ? savedAmount(delivery) : null,
+        attached: files.length > 0,
+      });
+      const out = await shareToWhatsApp({ text, files });
+      if (!out.ok) {
+        addToast(out.reason === 'not_installed' ? 'WhatsApp is not on this device.' : 'WhatsApp could not be opened.', 'error');
+        return;
+      }
+      const at = await recordSivReported(delivery.id).catch(() => null);
+      onReported?.(delivery.id, at || new Date().toISOString());
+    } finally {
+      setReporting(false);
+    }
+  };
+
   if (!delivery) return null;
   return (
     <div data-testid="siv-detail">
       {/* ── The paper ─────────────────────────────────────────── */}
       <div className="px-4 py-4 space-y-4">
         <div className="grid grid-cols-2 gap-4">
-          <div className="min-w-0">
-            <p className={LABEL}>Supplier</p>
-            <p className="text-base font-semibold text-slate-900 break-words">{delivery.supplier_name}</p>
-          </div>
+          {/* An entry from before SIVs has no Delivery No: its supplier is what names it. */}
+          {!delivery.delivery_no && delivery.supplier_name && (
+            <div className="col-span-2">
+              <p className={LABEL}>Supplier</p>
+              <p className="text-base font-semibold text-slate-900 break-words">{delivery.supplier_name}</p>
+            </div>
+          )}
           {delivery.delivery_no && (
             <div>
               <p className={LABEL}>Delivery No</p>
               <p className="text-base text-slate-900 tabular-nums break-all">{delivery.delivery_no}</p>
-            </div>
-          )}
-          {delivery.order_no && (
-            <div>
-              <p className={LABEL}>Ord.No</p>
-              <p className="text-base text-slate-900 tabular-nums break-all">{delivery.order_no}</p>
+              {payment && <PaymentPill state={payment} className="mt-1" data-testid="siv-detail-payment" />}
+              {reportedAt && (
+                <p className="mt-1 text-sm font-semibold text-slate-700" data-testid="siv-detail-reported">{reportedWords(reportedAt)}</p>
+              )}
             </div>
           )}
           {delivery.load_no && (
             <div>
               <p className={LABEL}>Load No</p>
               <p className="text-base text-slate-900 tabular-nums break-all">{delivery.load_no}</p>
-            </div>
-          )}
-          {delivery.invoice_date && (
-            <div>
-              <p className={LABEL}>Date on the paper</p>
-              <p className="text-base text-slate-800">{fmtDate(delivery.invoice_date)}</p>
             </div>
           )}
           {delivery.payment_terms_days != null && (
@@ -177,7 +249,7 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoid
                     {item.bo_cases > 0 && <span className="px-2.5 py-0.5 rounded-full font-semibold border bg-amber-50 text-amber-900 border-amber-400">BO {item.bo_cases}</span>}
                     {item.cancelled_cases > 0 && (
                       <span className="px-2.5 py-0.5 rounded-full font-semibold border bg-slate-100 text-slate-800 border-slate-300">
-                        Cancelled {item.cancelled_cases} · {cancelReasonLabel(item.cancel_reason)}
+                        Cancelled {item.cancelled_cases}{item.cancel_reason ? ` · ${cancelReasonLabel(item.cancel_reason)}` : ''}
                       </span>
                     )}
                     <span className="text-slate-700">Into stock: <span className="font-semibold">{Number(item.quantity_received)}</span> {unitLabel(item.quantity_received, item.unit)}</span>
@@ -190,33 +262,66 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoid
         )}
       </div>
 
-      {delivery.empties?.length > 0 && (
-        <div className={SECTION}>
-          <p className="text-sm font-bold text-slate-600 uppercase tracking-widest mb-1">Empties</p>
-          <p className="text-sm text-slate-600 mb-3">As printed. Not counted as stock.</p>
-          <ul className="space-y-2">
-            {delivery.empties.map((e, i) => (
-              <li key={e.id ?? i} className="text-base text-slate-800 flex justify-between gap-3">
-                <span className="min-w-0 break-words">
-                  {[e.code, e.description].filter(Boolean).join(' · ') || 'Empties'}
-                  <span className="block text-sm text-slate-600">
-                    Delivered {e.delivered ?? '—'} · Returned {e.returned ?? '—'} · Net {e.net ?? '—'}
-                    {e.deposit_per_case != null ? ` · ${PHP(e.deposit_per_case)}/cs` : ''}
-                  </span>
-                </span>
-                <span className="tabular-nums whitespace-nowrap">{e.amount != null ? PHP(e.amount) : '—'}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
       {delivery.delivery_no && delivery.items && (
         <div className={SECTION}>
           <p className={SECTION_TITLE}>Transaction summary</p>
           <SivTotals totals={savedTotals(delivery)} />
         </div>
       )}
+
+      {delivery.delivery_no && delivery.items && (() => {
+        const amount = savedAmount(delivery);
+        const full = delivery.items.filter((it) => (it.bo_cases || 0) + (it.cancelled_cases || 0) > 0);
+        const returned = delivery.returned_empties || [];
+        return (
+          <>
+            <div className={SECTION} data-testid="siv-returns">
+              <p className={SECTION_TITLE}>Returns — what went back on the truck</p>
+              {!full.length && !returned.length ? (
+                <p className="text-base text-slate-700" data-testid="siv-returns-none">Nothing went back.</p>
+              ) : (
+                <div className="space-y-3">
+                  <div>
+                    <p className="text-base font-semibold text-slate-900">Full</p>
+                    {full.length ? (
+                      <ul className="mt-1 space-y-1">
+                        {full.map((it, i) => (
+                          <li key={it.id ?? i} className="text-base text-slate-800 flex justify-between gap-3">
+                            <span className="min-w-0 break-words">{item_label(it)}</span>
+                            <span className="whitespace-nowrap font-semibold">
+                              {[it.bo_cases ? `BO ${it.bo_cases}` : null, it.cancelled_cases ? `Cancelled ${it.cancelled_cases}` : null].filter(Boolean).join(' · ')}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : <p className="text-base text-slate-700">None.</p>}
+                  </div>
+                  <div>
+                    <p className="text-base font-semibold text-slate-900">Empties</p>
+                    {returned.length ? (
+                      <ul className="mt-1 space-y-1">
+                        {returned.map((e, i) => (
+                          <li key={e.id ?? i} className="text-base text-slate-800 flex justify-between gap-3" data-testid="siv-returned-row">
+                            <span className="min-w-0 break-words">{e.size_name}</span>
+                            <span className="whitespace-nowrap">
+                              <span className="font-semibold">{plural(Number(e.cases), 'case')}</span>
+                              <span className="text-slate-600"> · {PHP(e.deposit_per_case)} a case</span>
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : <p className="text-base text-slate-700">None.</p>}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className={SECTION}>
+              <p className={SECTION_TITLE}>What the AR should ask</p>
+              <AmountToPay result={amount} truckDay={truckDayOf(delivery.received_at)} terms={delivery.payment_terms_days} />
+            </div>
+          </>
+        );
+      })()}
 
       {delivery.history?.length > 0 && (
         <div className={SECTION} data-testid="siv-history">
@@ -246,22 +351,22 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoid
       {waiting ? (
         <div className={SECTION}>
           <p className="text-sm text-slate-700">
-            Waiting to sync. It can be corrected, moved or voided once it has reached the server.
+            Waiting to sync. It can be corrected or voided once it has reached the server.
           </p>
         </div>
       ) : !delivery.voided_at && (
         <div className={SECTION}>
           <div className="flex flex-wrap gap-2">
+            {reportable && (
+              <Button variant="secondary" onClick={handleReport} loading={reporting} data-testid="siv-report">
+                <WhatsAppMark />
+                Report
+              </Button>
+            )}
             <Button variant="secondary" onClick={() => onCorrect?.(delivery)} disabled={blocked || halfCases}
                     title={blockedTip} data-testid="siv-correct">
               {delivery.delivery_no ? 'Correct SIV' : 'Correct entry'}
             </Button>
-            {onMove && (
-              <Button variant="secondary" onClick={() => onMove(delivery)} disabled={blocked}
-                      title={blockedTip} data-testid="siv-move">
-                Move to another truckload
-              </Button>
-            )}
             {!confirming && (
               <Button variant="danger" onClick={() => setConfirming(true)} disabled={blocked}
                       title={blockedTip} data-testid="siv-void">
@@ -271,7 +376,7 @@ export function SivDetail({ delivery, blocked = false, onCorrect, onMove, onVoid
           </div>
           {blocked && (
             <p className="text-sm text-slate-600 mt-2">
-              Correcting, moving or voiding an SIV changes a record every tablet shares, so it needs a connection.
+              Correcting or voiding an SIV needs a connection.
             </p>
           )}
           {halfCases && (

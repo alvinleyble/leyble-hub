@@ -11,7 +11,7 @@ cloud Express + PostgreSQL API (no web client).
 |---|---|
 | Frontend | React 18, Vite, Tailwind CSS v3 |
 | Backend | Node.js + Express, raw `pg` (no ORM) |
-| Auth | JWT — Bearer token (native app) / HTTP-only SameSite=Strict cookie (local browser dev only). Single session per account |
+| Auth | JWT — Bearer token (native app) / HTTP-only SameSite=Strict cookie (local browser dev only). Single session per account. Sign-up on the sign-in screen, guarded by one store code (`SIGNUP_CODE`, off when unset — [ADR 0024](docs/adr/0024-sign-up-guarded-by-a-store-code.md)); each person changes their own name, email and password in Settings > Profile |
 | Database | PostgreSQL 15+ (Row Level Security enabled across all tables) |
 | Hosting | Express on Northflank (prod) & Render (staging), Postgres on Supabase |
 

@@ -30,6 +30,10 @@ import { backOfficeKey } from './keys.js';
 // receiptHistory.js, not here.
 
 export const DASHBOARD_CACHE   = 'dashboard';
+// The Dashboard's AR tab (GET /dashboard/ar), held apart so paging Sales months never
+// touches it. Its day-dependent words are dropped from a copy of an earlier day
+// (utils/arDashboard.js arForToday).
+export const DASHBOARD_AR_CACHE = 'dashboard.ar';
 export const TICKETS_CACHE     = 'tickets';
 export const DELIVERIES_CACHE  = 'deliveries';
 export const AUDIT_INVENTORY_CACHE = 'audit.inventory';
@@ -37,10 +41,36 @@ export const AUDIT_ACTIVITY_CACHE  = 'audit.activity';
 // Article number → our product (SIV entry). Small and unbounded: one row per article
 // the store has ever received. Held so a blind tablet still applies remembered matches.
 export const ARTICLE_MATCHES_CACHE = 'articleMatches';
+// The suggested pairs (migration 069): the product an unpaired article probably is, from
+// the owner's list, offered first when it is asked about. Small and unbounded, like the
+// matches; held so a blind tablet still offers them.
+export const ARTICLE_SUGGESTIONS_CACHE = 'articleSuggestions';
 // The Incoming list, one row per truckload (migration 054), and the truckloads this
 // device has opened, in full, so one can still be read blind (offline/truckloads.js).
 export const TRUCKLOADS_CACHE = 'truckloads';
 export const TRUCKLOAD_DETAILS_CACHE = 'truckloadDetails';
+// The remembered sizes of empties that go back on the truck, each with its deposit per
+// case (migration 055). Small and unbounded, like the article matches.
+export const EMPTY_SIZES_CACHE = 'emptySizes';
+// The remembered deposit of each code in an SIV's printed EMPTIES block (migration 066).
+// Small and unbounded, like the sizes.
+export const EMPTIES_DEPOSITS_CACHE = 'emptiesDeposits';
+// The list by SIV, for holding beside PartnerKonnect (offline/sivList.js).
+export const SIV_LIST_CACHE = 'sivList';
+// Coca-Cola's price history (offline/priceHistory.js): every SIV item with an article
+// number plus every pair, for the list of articles; and the products whose Price
+// history this device has opened, for reading one again blind.
+export const ARTICLE_PRICES_CACHE = 'articlePrices';
+export const PRODUCT_PRICE_HISTORY_CACHE = 'productPriceHistory';
+// The PartnerKonnect check's last answer (offline/partnerKonnectCheck.js): the bar and
+// the full list, as one value. Each SIV's own outcome rides the list by SIV's copy.
+export const PK_CHECK_CACHE = 'pkCheck';
+// The daily reading's last answer (offline/arDaily.js): whether it is on, that a login is
+// saved and when, and the latest failed day. Never the login itself.
+export const AR_DAILY_CACHE = 'arDaily';
+// "To enter" (offline/photoSets.js): the photo sets waiting to be entered, as the server
+// last listed them. Ids and names only, never a photo.
+export const PHOTO_SETS_CACHE = 'photoSets';
 
 // Row caps per cached list. Deliberately generous enough that an outage never runs
 // off the end of what the owner would plausibly scroll, and small enough that the
@@ -49,6 +79,7 @@ export const CACHE_LIMITS = {
   [TICKETS_CACHE]:     300,
   [DELIVERIES_CACHE]:  300,
   [TRUCKLOADS_CACHE]:  300,
+  [SIV_LIST_CACHE]:    500,
   [AUDIT_INVENTORY_CACHE]: 300,
   [AUDIT_ACTIVITY_CACHE]:  300,
 };
@@ -60,6 +91,8 @@ export const CACHE_LIMITS = {
 export const CACHE_MAX_AGE_DAYS = {
   [DELIVERIES_CACHE]:      30,
   [TRUCKLOADS_CACHE]:      30,
+  // PartnerKonnect asks for an SIV weeks after the truck came; hold three months.
+  [SIV_LIST_CACHE]:        90,
   [AUDIT_INVENTORY_CACHE]: 90,
   [AUDIT_ACTIVITY_CACHE]:  90,
 };
@@ -135,8 +168,9 @@ export async function loadWithCache(name, fetcher, { cacheable = true, dateField
 // Test seam.
 export async function __clearBackOfficeCache() {
   for (const name of [DASHBOARD_CACHE, TICKETS_CACHE, DELIVERIES_CACHE,
-                      AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE, ARTICLE_MATCHES_CACHE,
-                      TRUCKLOADS_CACHE, TRUCKLOAD_DETAILS_CACHE]) {
+                      AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE, ARTICLE_MATCHES_CACHE, ARTICLE_SUGGESTIONS_CACHE,
+                      TRUCKLOADS_CACHE, TRUCKLOAD_DETAILS_CACHE, EMPTY_SIZES_CACHE, EMPTIES_DEPOSITS_CACHE, SIV_LIST_CACHE,
+                      ARTICLE_PRICES_CACHE, PRODUCT_PRICE_HISTORY_CACHE, PK_CHECK_CACHE, AR_DAILY_CACHE]) {
     await nativeStore.remove(backOfficeKey(name));
   }
 }

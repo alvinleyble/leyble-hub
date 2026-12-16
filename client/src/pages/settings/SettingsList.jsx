@@ -7,6 +7,8 @@ import PageHeader from '../../components/ui/PageHeader';
 import { usePrinter } from '../../context/PrinterContext';
 import { getAppInfo } from '../../version/appVersion';
 import ShowEverythingSwitch from './ShowEverythingSwitch';
+import PartnerKonnectLoginRow from './PartnerKonnectLoginRow';
+import ArDailyReadingRow from './ArDailyReadingRow';
 
 // The Settings screen itself: one row per sub-setting — icon, name, a one-line summary
 // and a chevron. Tapping a row opens that sub-setting on its own screen
@@ -40,7 +42,7 @@ function SavedPrinterName() {
 }
 
 export default function SettingsList({
-  userName, receiptSummary, native = Capacitor.isNativePlatform(),
+  userName, userId = null, receiptSummary, native = Capacitor.isNativePlatform(),
 }) {
   const about = useAboutSummary(native);
 
@@ -82,6 +84,8 @@ export default function SettingsList({
         </ul>
       </nav>
       <ShowEverythingSwitch />
+      <ArDailyReadingRow />
+      {native && userId !== null && <PartnerKonnectLoginRow userId={userId} />}
     </Page>
   );
 }
