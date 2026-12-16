@@ -14,7 +14,7 @@ import { loadWithCache, TRUCKLOADS_CACHE } from '../../offline/backOfficeCache.j
 import { forgetDeletedTruckloads, mergeTruckloads, queuedPapers } from '../../offline/truckloads.js';
 import { loadSivList, mergeSivRows } from '../../offline/sivList.js';
 import { subscribeOutbox } from '../../offline/outbox.js';
-import { laterTime, queuedSivReports } from '../../offline/sivReports.js';
+import { laterTime, queuedSivReports, refusedSivReports } from '../../offline/sivReports.js';
 import { loadArticleMatches, loadArticleSuggestions } from '../../offline/articleMatches.js';
 import { makeFindDuplicate } from './findDuplicate.js';
 import TruckloadPanel from './TruckloadPanel.jsx';
@@ -140,9 +140,18 @@ export default function IncomingPage({ now: nowProp } = {}) {
   // truck someone deliberately entered during the outage is invisible on exactly the
   // screen they entered it on.
   const loadQueued = useCallback(async () => {
-    const [papers, reports] = await Promise.all([queuedPapers(), queuedSivReports()]);
+    const [papers, reports, refused] = await Promise.all([queuedPapers(), queuedSivReports(), refusedSivReports()]);
     setQueued(papers);
     setReportsWaiting(reports);
+    // A tap made on this screen whose report the server refused (its SIV no longer live)
+    // is not Reported: it waits in Needs attention instead.
+    setReportsJustMade((m) => {
+      const drop = [...m.keys()].filter((id) => refused.has(id) && !reports.has(id));
+      if (!drop.length) return m;
+      const next = new Map(m);
+      for (const id of drop) next.delete(id);
+      return next;
+    });
   }, []);
   useEffect(() => {
     loadQueued();

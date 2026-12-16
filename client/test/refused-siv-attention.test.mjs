@@ -21,6 +21,8 @@ import {
 import { markOnline, stopReachabilityWatcher, __resetStatusState } from '../src/offline/status.js';
 import { ToastProvider } from '../src/components/ui/Toast.jsx';
 
+import { queuedSivReports, recordSivReported, refusedSivReports } from '../src/offline/sivReports.js';
+
 const NeedsAttentionModal = (await import('../src/components/pos/NeedsAttentionModal.jsx')).default;
 
 const DUPLICATE = 'SIV with Delivery No 900000001 is already entered. '
@@ -187,9 +189,69 @@ test('removeRefusedPaper takes nothing but a refused paper', async () => {
 
   assert.equal(isRefusedPaper(await stored(sale.id)), false);
   assert.equal(isRefusedPaper(await stored(waiting.id)), false);
-  await assert.rejects(removeRefusedPaper(sale.id), /Only an SIV or load manifest the server refused/);
-  await assert.rejects(removeRefusedPaper(waiting.id), /Only an SIV or load manifest the server refused/);
+  await assert.rejects(removeRefusedPaper(sale.id), /Only an SIV, load manifest or Report the server refused/);
+  await assert.rejects(removeRefusedPaper(waiting.id), /Only an SIV, load manifest or Report the server refused/);
   assert.ok(await stored(sale.id));
   assert.ok(await stored(waiting.id));
   assert.equal(await removeRefusedPaper(999), false, 'already gone: nothing to do');
+});
+
+// A Report tapped offline on an SIV that another device voided (or deleted for good)
+// before this device's tap was sent: the server answers 404, since the SIV is no longer
+// live. It waits like a refused SIV — Send again as is, or Remove — and no screen shows
+// the SIV as Reported, since the server did not record it.
+test('a Report refused because its SIV is no longer live can be sent again or removed, and is not shown as Reported', async () => {
+  answer = () => new TypeError('Failed to fetch');
+  await recordSivReported(70, { profileKey: 'admin', deliveryNo: '900000070', now: new Date('2026-12-15T02:30:00.000Z') });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal((await queuedSivReports()).get('70'), '2026-12-15T02:30:00.000Z', 'shown while it waits');
+
+  answer = (path) => (path === '/incoming/70/reported' ? refusedWith(404, 'SIV not found') : {});
+  await drainOutbox();
+  const [report] = (await listRecords()).filter((r) => r.entity_type === 'siv_reported');
+  assert.equal(report.status, NEEDS_ATTENTION);
+  assert.equal(report.payload.delivery_no, undefined, 'the Delivery No is never sent');
+  assert.equal(isRefusedPaper(report), true, 'a way out, like a refused SIV');
+  assert.equal((await queuedSivReports()).has('70'), false, 'no longer shown as Reported');
+  assert.deepEqual([...(await refusedSivReports())], ['70']);
+
+  const view = openList();
+  await settle();
+  const card = () => view.container.querySelector(`[data-testid="attention-record-${report.id}"]`);
+  assert.match(card().textContent, /Report · SIV 900000070/);
+  assert.match(card().textContent, /The server did not record this Report on SIV 900000070: SIV not found/);
+  assert.match(card().textContent, /voided or deleted first, so it is not marked Reported/);
+  assert.doesNotMatch(card().textContent, /customer|stock/i);
+  assert.equal(card().querySelector('input'), null, 'no customer search');
+  assert.ok(buttonIn(card(), 'Send again as is'));
+
+  // Send again as is: still refused, still a way out.
+  view.click(buttonIn(card(), 'Send again as is'));
+  await settle();
+  await drainOutbox();
+  assert.equal((await stored(report.id)).status, NEEDS_ATTENTION);
+  view.unmount();
+
+  const again = openList();
+  await settle();
+  const card2 = () => again.container.querySelector(`[data-testid="attention-record-${report.id}"]`);
+  again.click(buttonIn(card2(), 'Remove'));
+  await settle();
+  assert.match(card2().textContent, /Remove this Report from the list\? The SIV stays as it is\./);
+  again.click(buttonIn(card2(), 'Yes, remove'));
+  await settle();
+  assert.equal(await stored(report.id), undefined, 'gone from the device');
+  assert.equal(card2(), null, 'and from the list');
+  again.unmount();
+});
+
+test('a Report set aside for server errors is still shown as Reported: it is still on its way', async () => {
+  answer = () => new TypeError('Failed to fetch');
+  const at = await recordSivReported(71, { profileKey: 'admin' });
+  const [rec] = (await listRecords()).filter((r) => r.entity_type === 'siv_reported');
+  const { nativeStore } = await import('../src/offline/nativeStore.js');
+  const { outboxKey } = await import('../src/offline/keys.js');
+  await nativeStore.setJson(outboxKey(rec.id), { ...rec, status: NEEDS_ATTENTION, parked_for: 'server_error' });
+  assert.equal((await queuedSivReports()).get('71'), at);
+  assert.equal((await refusedSivReports()).size, 0);
 });

@@ -65,7 +65,7 @@ async function nextRecordId() {
  */
 export async function enqueue({
   entityType, endpoint, method = 'POST', payload, profileKey,
-  receiptNumber = null, dependsOn = [], createdAt = null, endpointParams = null,
+  receiptNumber = null, dependsOn = [], createdAt = null, endpointParams = null, display = null,
 }) {
   if (!entityType) throw new Error('enqueue: entityType is required');
   if (!endpoint) throw new Error('enqueue: endpoint is required');
@@ -95,6 +95,8 @@ export async function enqueue({
     attempts: 0,
     last_error: null,
     created_at: createdAt || new Date().toISOString(),
+    // What a screen shows of it and the server is never sent (a Report's Delivery No).
+    ...(display ? { display } : {}),
   };
   await nativeStore.setJson(outboxKey(id), record);
   notifyOutboxListeners({ type: 'enqueue', record });
@@ -380,9 +382,11 @@ export function isParkedForServerError(record) {
   return record?.status === NEEDS_ATTENTION && record.parked_for === PARKED_FOR_SERVER_ERROR;
 }
 
-// The supplier papers: an SIV (`delivery`) and a load manifest. They have no customer,
-// so the customer re-point means nothing for them.
-const PAPER_ENTITIES = new Set(['delivery', 'load_manifest']);
+// The supplier papers: an SIV (`delivery`) and a load manifest — and a Report tapped on
+// an SIV (offline/sivReports.js), refused when that SIV is no longer live (voided or
+// deleted for good on another device first). None has a customer, so the customer
+// re-point means nothing for them.
+const PAPER_ENTITIES = new Set(['delivery', 'load_manifest', 'siv_reported']);
 
 export function isPaperRecord(record) {
   return PAPER_ENTITIES.has(record?.entity_type);
@@ -871,7 +875,8 @@ export async function repointRecord(id, { customerId, payloadUpdates } = {}) {
  * Removes a paper the server refused (isRefusedPaper) from the attention list — the one
  * record this list may take away. The refusal means the server holds nothing of it and
  * added nothing to stock, so removing it loses nothing there (a Delivery No already
- * entered is the usual reason: the SIV that holds it stays exactly as it is). Anything
+ * entered is the usual reason: the SIV that holds it stays exactly as it is; for a
+ * Report, its SIV is no longer live, and nothing was recorded on it). Anything
  * else is refused: an order, or a paper still queued or parked for a server error, is
  * never removed here.
  */
@@ -879,7 +884,7 @@ export async function removeRefusedPaper(id) {
   const record = await nativeStore.getJson(outboxKey(id));
   if (!record) return false;
   if (!isRefusedPaper(record)) {
-    throw new Error('Only an SIV or load manifest the server refused can be removed.');
+    throw new Error('Only an SIV, load manifest or Report the server refused can be removed.');
   }
   await removeRecord(id);
   notifyOutboxListeners({ type: 'discard' });
