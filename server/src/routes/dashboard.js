@@ -30,10 +30,10 @@ router.get('/', async (req, res, next) => {
   }
 });
 
-// GET /api/v1/dashboard/ar — the AR tab (lib/arDashboard.js): what the AR asks, what to
-// pay by the paying week's last banking day, past due, and billed and paid by week. Its
-// own read, apart from GET / so paging the Sales months never reads the AR again; the
-// client asks for it on every Dashboard load, since the tab button carries its badge.
+// GET /api/v1/dashboard/ar — the AR tab (lib/arDashboard.js): what is off between the AR
+// and the SIVs, worst first, and whether the reading behind it can be trusted. Its own
+// read, apart from GET / so paging the Sales months never reads the AR again; the client
+// asks for it on every Dashboard load, since the tab button carries its badge.
 router.get('/ar', async (req, res, next) => {
   try {
     res.json(await loadArDashboard(db));
