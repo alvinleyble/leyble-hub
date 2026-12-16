@@ -306,11 +306,10 @@ export default function OrdersPage({ website = WEBSITE }) {
       })
       .catch(async (err) => {
         // ADR 0027 #15 — the website keeps no order history, so there is no copy to
-        // show: the error says its one line where the list would be. A quiet re-read
-        // that fails leaves the rows on screen as they are.
+        // show: the error says its one line where the list would be, on a first read
+        // and on a re-read alike.
         if (website) {
           setFromLocalHistory(false);
-          if (silent) return;
           setOrders([]);
           setTotalOrders(0);
           setTotalPages(1);

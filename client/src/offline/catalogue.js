@@ -108,6 +108,7 @@ async function refreshCatalogue() {
  *
  * Returns ACTIVE rows only, which is what every picker in the app wants; the held copy
  * underneath keeps the inactive ones so a delta can still learn about reactivation.
+ * From the held copy it also returns `error`, what the server read failed with.
  */
 export async function loadCatalogue() {
   try {
@@ -118,11 +119,11 @@ export async function loadCatalogue() {
       personnel: activeOnly(personnel),
       fromCache: false,
     };
-  } catch {
+  } catch (error) {
     const [products, customers, personnel] = await Promise.all([
       getCachedProducts(), getCachedCustomers(), getCachedPersonnel(),
     ]);
-    return { products, customers, personnel, fromCache: true };
+    return { products, customers, personnel, fromCache: true, error };
   }
 }
 

@@ -29,6 +29,7 @@ import { queuedProductsFromOutbox, pendingProductEditIds } from '../../offline/p
 import { subscribeOutbox } from '../../offline/outbox.js';
 import { checkIsOnline } from '../../offline/status.js';
 import { useShowEverything } from '../../config/showEverything';
+import { WEBSITE } from '../../config/website';
 
 // Reserves the same vertical space the category-chip row and the stock-filter
 // segmented control occupy once categories are known, so their appearance after load
@@ -97,11 +98,14 @@ function InventoryTableSkeleton() {
   );
 }
 
-export default function InventoryPage() {
+export default function InventoryPage({ website = WEBSITE } = {}) {
   const { addToast } = useToast();
 
   const [products, setProducts]         = useState([]);
   const [loading, setLoading]           = useState(true);
+  // The website only (ADR 0027 #15): the one line a failed read left when no copy of the
+  // list is held, shown where the list would be.
+  const [loadError, setLoadError]       = useState('');
   const [search, setSearch]             = useState('');
   const [showInactive, setShowInactive] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -130,20 +134,27 @@ export default function InventoryPage() {
   const load = useCallback((silent = false) => {
     if (!silent) setLoading(true);
     return api.get(`/products${showInactive ? '?include_inactive=true' : ''}`)
-      .then((rows) => { setProducts(rows); setFromCache(false); })
-      .catch(async () => {
+      .then((rows) => { setProducts(rows); setFromCache(false); setLoadError(''); })
+      .catch(async (err) => {
         const cached = showInactive ? await getCachedEntity('products') : await getCachedProducts();
         if (cached.length === 0) {
-          addToast('Offline and this device has no product catalogue yet — connect once to set it up.', 'error');
+          if (website) {
+            setProducts([]);
+            setFromCache(false);
+            setLoadError(err?.message || 'Failed to load products.');
+          } else {
+            addToast('Offline and this device has no product catalogue yet — connect once to set it up.', 'error');
+          }
           return;
         }
         setProducts(cached);
         setFromCache(true);
+        setLoadError('');
       })
       .finally(() => {
         if (!silent) setLoading(false);
       });
-  }, [showInactive, addToast]);
+  }, [showInactive, addToast, website]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -320,7 +331,7 @@ export default function InventoryPage() {
         </div>
       )}
 
-      {fromCache && <OfflineBanner />}
+      {fromCache && <OfflineBanner website={website} />}
 
       {/* ── Search + Filters (Q3): search gets the whole row; "Show inactive" lives in
           the Filters panel instead of squeezing it (UI audit F6). */}
@@ -397,6 +408,10 @@ export default function InventoryPage() {
       {/* ── List ─────────────────────────────────────────────────── */}
       {loading ? (
         <InventoryTableSkeleton />
+      ) : loadError ? (
+        <p role="alert" data-testid="inventory-load-error" className="text-center text-slate-700 text-base py-20">
+          {loadError}
+        </p>
       ) : filtered.length === 0 ? (
         <p className="text-center text-slate-500 text-base py-20">
           {search ? 'No products match your search.' : 'No products yet. Add one to get started.'}

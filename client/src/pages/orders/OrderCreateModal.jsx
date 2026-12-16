@@ -159,6 +159,9 @@ export default function OrderCreateModal({
   const [customers, setCustomers]               = useState([]);
   const [products, setProducts]                 = useState([]);
   const [activePersonnel, setActivePersonnel]   = useState([]);
+  // The website only (ADR 0027 #15): the one line the lists' read left when it failed
+  // and no copy is held, shown where the product list would be.
+  const [catalogueError, setCatalogueError]     = useState('');
   const [loading, setLoading]                   = useState(true);
   const [saving, setSaving]                     = useState(false);
 
@@ -285,7 +288,7 @@ export default function OrderCreateModal({
   // so it round-trips unchanged on save (see assignedPersonnel below).
   useEffect(() => {
     Promise.all([loadCatalogue(), queuedCustomersFromOutbox()])
-      .then(([{ products: prods, customers: served, personnel: pers, fromCache }, queued]) => {
+      .then(([{ products: prods, customers: served, personnel: pers, fromCache, error }, queued]) => {
         // Slice 3.2 — a customer added from the Customers directory while offline is
         // queued in the outbox, not on the server, so the catalogue above cannot know
         // about her. Merge those in (same `local-<outboxId>` shape the inline
@@ -316,7 +319,8 @@ export default function OrderCreateModal({
         // The one corner D16 accepts: a device that has never synced and has no line
         // now holds nothing to sell. Say so plainly rather than showing a blank grid.
         if (fromCache && prods.length === 0) {
-          addToast('Offline and this device has no catalogue yet — connect once to set it up.', 'error');
+          if (website) setCatalogueError(error?.message || 'Failed to load form data.');
+          else addToast('Offline and this device has no catalogue yet — connect once to set it up.', 'error');
         }
       })
       .catch(() => addToast('Failed to load form data.', 'error'))
@@ -1174,12 +1178,18 @@ export default function OrderCreateModal({
                 </div>
 
                 <div className="min-h-0 flex-1">
-                  <POSProductGrid
-                    products={activeProducts}
-                    orderQty={orderQty}
-                    onAdd={addProduct}
-                    priceFor={priceFor}
-                  />
+                  {catalogueError ? (
+                    <p role="alert" data-testid="order-catalogue-error" className="py-12 text-center text-base text-slate-700">
+                      {catalogueError}
+                    </p>
+                  ) : (
+                    <POSProductGrid
+                      products={activeProducts}
+                      orderQty={orderQty}
+                      onAdd={addProduct}
+                      priceFor={priceFor}
+                    />
+                  )}
                 </div>
               </div>
 

@@ -25,6 +25,7 @@ import {
   putReceipt, putOrderSnapshot, getReceipt, listReceipts, __clearReceipts,
 } from '../src/offline/receiptHistory.js';
 import { startOfflineCore, stopOfflineCore } from '../src/offline/index.js';
+import { refreshApp } from '../src/offline/refresh.js';
 import { handleStaleOrderWrite } from '../src/pages/orders/orderConcurrency.js';
 import { websiteNetworkFailure, WEBSITE_NO_CONNECTION_READ_MESSAGE } from '../src/config/website.js';
 
@@ -311,6 +312,53 @@ test('the website\'s order screen recovers on Try Again', async () => {
   view.unmount();
 });
 
+// Pull-down, or tapping the open page's tab: the app's one refresh routine.
+const refresh = () => act(async () => { await refreshApp(); });
+
+test('on the website a refresh that cannot reach the server says the list\'s one line, not the rows that were up', async () => {
+  const orders = [order(1), order(2)];
+  stubServer({ orders });
+  const view = mountList(true);
+  await settle(60);
+  assert.match(view.container.textContent, /Customer 1/);
+
+  stubServer({ down: true });
+  await refresh();
+  await settle(20);
+  assert.equal(view.container.querySelector('[data-testid="orders-load-error"]')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.equal(view.container.querySelectorAll('[data-testid="orders-row"]').length, 0, 'the old rows are not passed off as current');
+  assert.doesNotMatch(document.body.textContent, /saved on this tablet/);
+
+  stubServer({ orders });
+  await refresh();
+  await settle(20);
+  assert.equal(view.container.querySelector('[data-testid="orders-load-error"]'), null);
+  assert.match(view.container.textContent, /Customer 1/, 'a refresh that works shows the list again');
+  view.unmount();
+});
+
+test('on the website a refresh that cannot reach the server says the order screen\'s one line, not the order that was up', async () => {
+  const orders = [order(7, { customer_name: 'Open Order Store' })];
+  stubServer({ orders });
+  const view = mountOrder(7, true);
+  await settle(60);
+  assert.match(view.container.textContent, /Open Order Store/);
+
+  stubServer({ down: true });
+  await refresh();
+  await settle(20);
+  const card = view.container.querySelector('[data-testid="order-recovery-card"]');
+  assert.equal(card?.querySelector('h2').textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.doesNotMatch(view.container.textContent, /Open Order Store/, 'the order is not passed off as current');
+  assert.equal(document.body.textContent.split(WEBSITE_NO_CONNECTION_READ_MESSAGE).length - 1, 1, 'said once: no toast beside it');
+
+  stubServer({ orders });
+  await refresh();
+  await settle(20);
+  assert.match(view.container.textContent, /Open Order Store/, 'a refresh that works shows the order again');
+  view.unmount();
+});
+
 // ── 3. No stored order history ───────────────────────────────────────────────
 
 test('on the website the order store writes nothing and reads nothing', async () => {
@@ -494,6 +542,19 @@ test('outside the website, the list and an order still fall back to the stored h
   assert.match(one.container.textContent, /Held On Device/);
   assert.match(one.container.textContent, /showing this device's saved copy/);
   one.unmount();
+});
+
+test('outside the website, a refresh that fails keeps the order up from its stored copy (Android unchanged)', async () => {
+  stubServer({ orders: [order(7, { customer_name: 'Held On Device' })] });
+  const view = mountOrder(7, false);
+  await settle(60);
+  stubServer({ down: true });
+  await refresh();
+  await settle(20);
+  assert.match(view.container.textContent, /Held On Device/);
+  assert.match(view.container.textContent, /showing this device's saved copy/);
+  assert.equal(view.container.querySelector('[data-testid="order-recovery-card"]'), null);
+  view.unmount();
 });
 
 test('outside the website, opening an order still stores its snapshot (Android unchanged)', async () => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useRefreshListener } from '../../offline/refresh';
 import { api } from '../../api/client';
@@ -159,7 +159,6 @@ export default function OrderDetailPage({ website = WEBSITE }) {
   // The website only (ADR 0027 #15): the one line a failed read left. It holds no copy of
   // the order to show instead, so this line is the whole screen until Try Again works.
   const [loadError, setLoadError]   = useState('');
-  const orderShownRef = useRef(false);
   // G27 — true while this order only exists in local receipt history (D9), not yet
   // drained to the server. Gates the "Waiting to sync" banner and which actions G28
   // allows offline.
@@ -272,21 +271,21 @@ export default function OrderDetailPage({ website = WEBSITE }) {
           }
         }
         if (err.status === 404) setNotFound(true);
-        else if (!silent) {
-          const msg = err?.friendlyMessage || 'Failed to load order.';
-          // On the website the line shows on the screen itself when no order is up
-          // (the card below), so the toast is only for a re-read behind an order shown.
+        else if (website) {
+          // The website holds no copy: a read that failed, first or repeated, leaves its
+          // one line in place of the order (the card below), never an order it could
+          // not re-read.
+          setOrder(null);
           setLoadError(err?.friendlyMessage || err?.message || 'Failed to load order.');
-          if (!website || orderShownRef.current) {
-            addToast(msg, 'error', { label: 'Retry', onClick: () => load() });
-          }
+        } else if (!silent) {
+          const msg = err?.friendlyMessage || 'Failed to load order.';
+          addToast(msg, 'error', { label: 'Retry', onClick: () => load() });
         }
       })
       .finally(() => { if (!silent) setLoading(false); });
   }, [id, addToast, adoptAuthoritativeOrder, website]);
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { orderShownRef.current = Boolean(order); }, [order]);
 
   // G27 — Silent Background Sync. drainNotifier.js dispatches this once a background
   // drain has actually sent something; re-read quietly so an order that just synced
