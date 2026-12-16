@@ -142,7 +142,7 @@ export function SivDetail({
         addToast(out.reason === 'not_installed' ? 'WhatsApp is not on this device.' : 'WhatsApp could not be opened.', 'error');
         return;
       }
-      const at = await recordSivReported(delivery.id).catch(() => null);
+      const at = await recordSivReported(delivery.id, { deliveryNo: delivery.delivery_no }).catch(() => null);
       onReported?.(delivery.id, at || new Date().toISOString());
     } finally {
       setReporting(false);

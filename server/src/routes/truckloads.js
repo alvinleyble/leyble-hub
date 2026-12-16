@@ -114,7 +114,8 @@ async function loadManifests(runner, where, params) {
     `SELECT l.*, p.id AS match_product_id, p.name AS match_product_name, p.sku AS match_sku
        FROM supplier_load_manifest_lines l
        LEFT JOIN supplier_article_matches am
-              ON am.article_key = COALESCE(NULLIF(LTRIM(UPPER(BTRIM(l.article_no)), '0'), ''), '0')
+              -- sivTotals.js articleKey in SQL: no spaces, upper-cased, leading zeros dropped.
+              ON am.article_key = COALESCE(NULLIF(LTRIM(UPPER(REGEXP_REPLACE(l.article_no, '\\s+', '', 'g')), '0'), ''), '0')
        LEFT JOIN products p ON p.id = am.product_id
       WHERE l.manifest_id = ANY($1::int[])
       ORDER BY l.position, l.id`,

@@ -1,7 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const { logActivity } = require('../lib/activityLog');
-const { paperNumberKey, articleText, articleKey } = require('../lib/sivTotals');
+const { articleText, articleKey } = require('../lib/sivTotals');
 
 // Coca-Cola's price history, read from what SIV entry already stores (migrations 053,
 // 054). Nothing here is typed in: every point is an SIV item, and Our price over time is
@@ -33,7 +33,8 @@ const ITEM_FROM = `
   JOIN products p ON p.id = sdi.product_id
   WHERE sd.voided_at IS NULL AND sdi.cases IS NOT NULL AND sdi.unit_cost IS NOT NULL`;
 
-const withKey = (r) => ({ ...r, article_key: paperNumberKey(r.article_no) });
+// The same key a pair is kept under (sivTotals.js articleKey), so an item and its pair meet.
+const withKey = (r) => ({ ...r, article_key: articleKey(r.article_no) });
 
 const MATCH_SELECT = `
   SELECT m.article_key, m.article_no, m.description, m.product_id, m.updated_at,

@@ -284,6 +284,7 @@ const LINES = {
   page: "Mon, Dec 14: the AR's page was not as expected",
   did_not_run: 'Mon, Dec 14: the daily reading did not run',
   login_unreadable: 'Mon, Dec 14: the saved AR login could not be read',
+  not_saved: 'Mon, Dec 14: the AR was read, but the reading could not be saved',
 };
 
 for (const [kind, line] of Object.entries(LINES)) {
