@@ -133,6 +133,17 @@ test('the website\'s words for a request that did not reach the server', () => {
   const timedOut = websiteNetworkFailure(Object.assign(new Error('aborted'), { timedOut: true }), { write: true });
   assert.equal(timedOut.message, WEBSITE_NO_ANSWER_MESSAGE);
   assert.equal(timedOut.websiteNotSaved, undefined);
+  // The site's forwarder could not reach the Hub's server: no connection, as the page sees it.
+  const forwarder = Object.assign(new Error('The Hub server did not answer. Try again in a minute.'),
+    { status: 502, data: { code: 'hub_unreachable' } });
+  assert.equal(websiteNetworkFailure(forwarder, { write: true }).message, WEBSITE_NO_CONNECTION_MESSAGE);
+  // The host in front of the Hub answering for an app that is not running: no Hub JSON.
+  const host = Object.assign(new Error('Request failed (503)'), { status: 503, data: null });
+  assert.equal(websiteNetworkFailure(host, { write: true }).message, WEBSITE_NO_CONNECTION_MESSAGE);
+  const hub503 = Object.assign(new Error('Database busy'), { status: 503, data: { error: 'Database busy' } });
+  assert.equal(websiteNetworkFailure(hub503).message, 'Database busy', 'the Hub\'s own 503 keeps its words');
+  const gatewayTimeout = Object.assign(new Error('Request failed (504)'), { status: 504, data: null });
+  assert.equal(websiteNetworkFailure(gatewayTimeout).message, 'Request failed (504)', 'a 504 may have landed');
   const refused = Object.assign(new Error('Not allowed'), { status: 403 });
   assert.equal(websiteNetworkFailure(refused).message, 'Not allowed', 'a server answer keeps its own words');
 });
@@ -277,10 +288,11 @@ async function incoming(website) {
   return { r, choices };
 }
 
-test('Incoming on the website: "+ New SIV" offers Type alone, and a truckload has no "Add papers by photo"', async () => {
+test('Incoming on the website: "+ New SIV" offers Type alone, a truckload has no "Add papers by photo", no Check AR', async () => {
   const { r, choices } = await incoming(true);
   assert.deepEqual(choices, ['Type']);
   assert.equal($(r.container, 'truckload-add-photo'), null);
+  assert.equal($(r.container, 'partnerkonnect-open'), null, 'nor Check AR, which opens only in the app');
   r.unmount();
 });
 
@@ -288,6 +300,7 @@ test('Incoming outside the website keeps Camera, Gallery and Add papers by photo
   const { r, choices } = await incoming(false);
   assert.deepEqual(choices, ['Camera', 'Gallery', 'Type']);
   assert.ok($(r.container, 'truckload-add-photo'), 'the truckload still offers papers by photo');
+  assert.ok($(r.container, 'partnerkonnect-open'), 'and Check AR');
   r.unmount();
 });
 
@@ -353,5 +366,15 @@ test('the sign-in screen on the website offers no passwordless switch to a remem
   const app = wrap(false);
   await settle();
   assert.ok(app.container.querySelector('[data-testid="login-account-person@example.invalid"]'), 'the app keeps it');
+  app.unmount();
+});
+
+test('the Dashboard\'s Read AR now is not on the website, where the live AR cannot open', async () => {
+  const { ReadArNow } = await import('../src/pages/dashboard/ArPanel.jsx');
+  const site = render(React.createElement(ReadArNow, { website: true }));
+  assert.equal($(site.container, 'dashboard-ar-read-now'), null);
+  site.unmount();
+  const app = render(React.createElement(ReadArNow, { website: false }));
+  assert.ok($(app.container, 'dashboard-ar-read-now'));
   app.unmount();
 });

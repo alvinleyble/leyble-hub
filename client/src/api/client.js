@@ -409,6 +409,8 @@ async function request(path, options = {}) {
     err.status = res.status;
     err.data = data;
     err.friendlyMessage = formatConnectionError(err);
+    // The site's forwarder saying the Hub's server could not be reached (ADR 0027 #9).
+    if (WEBSITE) websiteNetworkFailure(err, { write: !isSafeIdempotent });
     throw err;
   }
 

@@ -59,11 +59,23 @@ function reword(err, message) {
   return err;
 }
 
+// The site's forwarder answers this code itself when the Hub's server could not be reached
+// (web/forwarder.js): to the page that is no connection, the same as its own line down.
+// So is a 502 or 503 that is not the Hub's own JSON: the host in front of the Hub (Render,
+// Northflank) answering for an app that is not running.
+export const HUB_UNREACHABLE = 'hub_unreachable';
+
+function hubNotReached(err) {
+  if (err.status !== 502 && err.status !== 503) return false;
+  return err.data?.code === HUB_UNREACHABLE || !err.data;
+}
+
 // A request's error, worded for the website: unchanged when the server answered (its own
 // reason is the message), else one of the lines above. `write` is whether it was a save.
 // Returns the same error.
 export function websiteNetworkFailure(err, { write = true } = {}) {
-  if (!err || err.status) return err;
+  if (!err) return err;
+  if (err.status && !hubNotReached(err)) return err;
   if (err.timedOut || err.name === 'AbortError') return reword(err, WEBSITE_NO_ANSWER_MESSAGE);
   reword(err, write ? WEBSITE_NO_CONNECTION_MESSAGE : WEBSITE_NO_CONNECTION_READ_MESSAGE);
   if (write) err.websiteNotSaved = true;

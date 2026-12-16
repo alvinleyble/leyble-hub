@@ -95,7 +95,8 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
   // The AR itself, inside the app: sign in, and its statement is read and kept.
   // The Dashboard's AR tab opens it straight from its "Read AR now" link.
   const location = useLocation();
-  const [partnerKonnect, setPartnerKonnect] = useState(Boolean(location.state?.openAr));
+  // The live AR opens only in the Android app (ADR 0027 #8): the website never offers it.
+  const [partnerKonnect, setPartnerKonnect] = useState(Boolean(location.state?.openAr) && !website);
   useEffect(() => {
     // Once opened, forget the ask, so going back to Incoming later does not reopen it.
     if (location.state?.openAr) navigate(location.pathname, { replace: true, state: null });
@@ -277,9 +278,11 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
                 data-testid="incoming-to-enter">
           To enter{toEnter == null ? '' : ` (${toEnter})`}
         </Button>
-        <Button variant="secondary" className="w-full sm:w-auto" onClick={() => setPartnerKonnect(true)} data-testid="partnerkonnect-open">
-          Check AR
-        </Button>
+        {!website && (
+          <Button variant="secondary" className="w-full sm:w-auto" onClick={() => setPartnerKonnect(true)} data-testid="partnerkonnect-open">
+            Check AR
+          </Button>
+        )}
         <Button variant="secondary" className="w-full sm:w-auto" onClick={() => navigate('/incoming/articles')} data-testid="incoming-articles">
           Coca-Cola articles and prices
         </Button>

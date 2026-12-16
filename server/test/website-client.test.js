@@ -366,6 +366,30 @@ describe('ADR 0027 — the website makes no orders, and edits and deletes them',
     assert.equal(rows.length, 0);
   });
 
+  it('the website edits an existing order and cancels it (a real order is cancelled, never removed)', async () => {
+    const made = await send('POST', '/', draftBody(), 'android');
+    const draft = await made.json();
+    const finalized = await send('POST', `/${draft.id}/finalize`, {}, 'android');
+    const order = await finalized.json();
+    assert.equal(order.status, 'pending');
+
+    const edited = await send('PATCH', `/${order.id}`, {
+      customer_id: customerId, order_type: 'pickup', revision: order.revision,
+      items: [{ product_id: productId, quantity: 3, unit_price: 100 }],
+    }, 'website');
+    assert.equal(edited.status, 200, 'an order is edited from the website');
+    const afterEdit = await edited.json();
+    assert.equal(Number(afterEdit.total_amount), 300);
+    assert.equal(afterEdit.receipt_number, order.receipt_number, 'the edit asks for no receipt number');
+
+    const cancelled = await send('POST', `/${order.id}/status`, {
+      status: 'cancelled', revision: afterEdit.revision,
+    }, 'website');
+    assert.equal(cancelled.status, 200);
+    const { rows: [row] } = await db.query('SELECT status FROM orders WHERE id = $1', [order.id]);
+    assert.equal(row.status, 'cancelled');
+  });
+
   it('the app still makes a draft into an order (Android unchanged)', async () => {
     const made = await send('POST', '/', draftBody(), 'android');
     const draft = await made.json();
