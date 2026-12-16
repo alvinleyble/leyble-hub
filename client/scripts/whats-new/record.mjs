@@ -269,6 +269,7 @@ async function main() {
   mkdirSync(CLIPS_DIR, { recursive: true });
   if (!ONLY) for (const f of readdirSync(CLIPS_DIR)) rmSync(path.join(CLIPS_DIR, f));
   for (const f of readdirSync(NEW_CLIPS_DIR)) {
+    if (ONLY && f !== ONLY) continue;
     writeFileSync(path.join(CLIPS_DIR, f), readFileSync(path.join(NEW_CLIPS_DIR, f)));
   }
   rmSync(NEW_CLIPS_DIR, { recursive: true, force: true });

@@ -119,12 +119,15 @@ function weeklyHistory({ check, documents, from, today }) {
 }
 
 /** The store's newest payment among every document the AR has shown. */
-function lastPayment(documents) {
+function lastPayment(documents, unapplied = []) {
+  // A payment the AR still holds open has not been taken off any bill yet, so it is not
+  // "already deducted" (Q9): the line names the last one the AR has applied.
+  const held = new Set(unapplied.map((p) => p.document_no));
   let best = null;
   for (const d of documents || []) {
     const amount = cents(d.invoice_amount);
     const day = dayOf(d.doc_date);
-    if (!day || !isOwnPayment({ ...d, amount })) continue;
+    if (!day || held.has(d.document_no) || !isOwnPayment({ ...d, amount })) continue;
     if (!best || day > best.doc_date) best = { amount: -amount, doc_date: day };
   }
   return best;
@@ -171,7 +174,7 @@ function arDashboard({ check, documents = [], readings = [], daily = null, now }
     past_due: null,
     unapplied: false,
     badge: null,
-    last_payment: lastPayment(documents),
+    last_payment: lastPayment(documents, check?.payments?.payment_documents || []),
     weeks: weeklyHistory({ check, documents, from: first, today }),
   };
   if (!check?.statement || !check.payments) return base;

@@ -240,6 +240,17 @@ describe('the AR tab', () => {
     ]);
     assert.deepEqual(out.last_payment, { amount: 6000, doc_date: '2026-12-11' });
   });
+
+  it('the last payment is one the AR has applied: a payment it still holds is not "already deducted" (Q9, Q7b)', () => {
+    const documents = [
+      { document_no: '0190000002', doc_date: '2026-12-11', reference_no: '700002', assignment_no: '5000001', invoice_amount: '-80.00' },
+      { document_no: '1400000001', doc_date: '2026-12-15', reference_no: '700003', assignment_no: '5000001', invoice_amount: '-50000.00' },
+    ];
+    const out = tab(check({ unapplied: true, bills: [bill({ due: '2026-12-18', amt: 600 })] }), '2026-12-16T08:00', { documents });
+    assert.deepEqual(out.last_payment, { amount: 8000, doc_date: '2026-12-11' });
+    const applied = tab(check({ bills: [bill({ due: '2026-12-18', amt: 600 })] }), '2026-12-16T08:00', { documents });
+    assert.deepEqual(applied.last_payment, { amount: 5000000, doc_date: '2026-12-15' });
+  });
 });
 
 describe('GET /api/v1/dashboard/ar', () => {
