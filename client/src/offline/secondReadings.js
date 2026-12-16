@@ -3,6 +3,7 @@ import { SECOND_READER_OFF_KEY, SECOND_READING_PREFIX } from './keys.js';
 import { checkIsOnline } from './status.js';
 import { api } from '../api/client.js';
 import { listSessions } from './paperPhotos.js';
+import { listPrepared } from './readAheadStore.js';
 import { photoSrc } from '../pages/incoming/photo/textReader.js';
 import { isRemoveDue } from '../utils/photoDays.js';
 
@@ -137,9 +138,14 @@ async function readPhotoBytes(photo) {
   return res.blob();
 }
 
-let io = { readBytes: readPhotoBytes, sessions: listSessions, request: (...a) => api.request(...a), online: () => checkIsOnline() };
+// The sets read here: the read sessions, and the "To enter" sets read ahead while they
+// wait (offline/readAheadStore.js) — whose pages are asked for their second reading the
+// same way, before anyone opens them.
+const allSessions = async () => [...await listSessions(), ...await listPrepared()];
+const defaultIo = () => ({ readBytes: readPhotoBytes, sessions: allSessions, request: (...a) => api.request(...a), online: () => checkIsOnline() });
+let io = defaultIo();
 /** Tests only: stand-ins for the photo file, the sessions, the server and the line. */
-export function __setSecondReadingIo(over) { io = over ? { ...io, ...over } : { readBytes: readPhotoBytes, sessions: listSessions, request: (...a) => api.request(...a), online: () => checkIsOnline() }; }
+export function __setSecondReadingIo(over) { io = over ? { ...io, ...over } : defaultIo(); }
 
 const offlineError = (err) => !err?.status; // nothing answered: a network error or a timeout
 
