@@ -1,6 +1,6 @@
-// ADR 0027 — the website (piece 1): its addresses pass the origin check, it passes the
-// minimum build check by its own rule while the Android rule stays as it was, and it is
-// never given a device letter.
+// ADR 0027 — the website: its addresses pass the origin check, it passes the minimum
+// build check by its own rule while the Android rule stays as it was, it is never given a
+// device letter (piece 1), and it makes no orders while it edits and deletes them (piece 2).
 const { describe, it, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
@@ -255,5 +255,123 @@ describe('ADR 0027 — the website is never given a device letter', () => {
     const body = await res.json();
     assert.equal(typeof body.device_letter, 'string');
     assert.ok(body.device_letter.length > 0);
+  });
+});
+
+describe('ADR 0027 — the website makes no orders, and edits and deletes them', () => {
+  const orderRoutes = require('../src/routes/orders');
+  let server;
+  let baseUrl;
+  let userId;
+  let token;
+  let customerId;
+  let productId;
+
+  before(async () => {
+    const stamp = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    const { rows: [user] } = await db.query(
+      `INSERT INTO users (email, password_hash, full_name, role, is_active)
+       VALUES ($1, 'dummyhash', 'Website Orders Test', 'admin', TRUE) RETURNING id, email, full_name, role`,
+      [`test-website-orders-${stamp}@example.invalid`]
+    );
+    userId = user.id;
+    token = jwt.sign({ id: user.id, email: user.email, full_name: user.full_name, role: user.role }, process.env.JWT_SECRET);
+    const { rows: [customer] } = await db.query(
+      `INSERT INTO customers (name) VALUES ($1) RETURNING id`, [`Website Orders Customer ${stamp}`]
+    );
+    customerId = customer.id;
+    const { rows: [product] } = await db.query(
+      `INSERT INTO products (name, sku, unit, base_wholesale_price, current_stock)
+       VALUES ($1, $2, 'cs', 100, 50) RETURNING id`,
+      [`Website Orders Product ${stamp}`, `WEB-${stamp}`]
+    );
+    productId = product.id;
+
+    const app = express();
+    app.use(express.json());
+    app.use(cookieParser());
+    app.use('/api/v1/orders', orderRoutes);
+    app.use(errorHandler);
+    server = http.createServer(app);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    baseUrl = `http://127.0.0.1:${server.address().port}/api/v1/orders`;
+  });
+
+  after(async () => {
+    if (server) await new Promise((r) => server.close(r));
+    const { rows } = await db.query('SELECT id FROM orders WHERE customer_id = $1', [customerId]);
+    const ids = rows.map((r) => r.id);
+    if (ids.length) {
+      await db.query('DELETE FROM inventory_audit_logs WHERE order_id = ANY($1)', [ids]).catch(() => {});
+      await db.query('DELETE FROM request_keys WHERE entity_id = ANY($1)', [ids]).catch(() => {});
+      await db.query('DELETE FROM orders WHERE id = ANY($1)', [ids]);
+    }
+    await db.query('DELETE FROM activity_logs WHERE performed_by = $1', [userId]);
+    await db.query('DELETE FROM inventory_audit_logs WHERE product_id = $1', [productId]).catch(() => {});
+    if (productId) await db.query('DELETE FROM products WHERE id = $1', [productId]);
+    if (customerId) await db.query('DELETE FROM customers WHERE id = $1', [customerId]);
+    if (userId) await db.query('DELETE FROM users WHERE id = $1', [userId]);
+  });
+
+  const send = (method, path, body, client) => fetch(`${baseUrl}${path}`, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(client === 'website' ? { ...WEBSITE, Cookie: `jwt=${token}` } : { Authorization: `Bearer ${token}` }),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const draftBody = () => ({
+    customer_id: customerId, status: 'draft', order_type: 'pickup',
+    items: [{ product_id: productId, quantity: 1, unit_price: 100 }],
+  });
+  const ordersOfCustomer = async () => (await db.query(
+    'SELECT id, status FROM orders WHERE customer_id = $1 ORDER BY id', [customerId]
+  )).rows;
+
+  it('a website POST /orders is refused, a draft or not, and no row is made', async () => {
+    for (const body of [draftBody(), { ...draftBody(), status: undefined }]) {
+      const res = await send('POST', '/', body, 'website');
+      assert.equal(res.status, 403);
+      assert.equal((await res.json()).code, 'website_no_orders');
+    }
+    assert.deepEqual(await ordersOfCustomer(), []);
+  });
+
+  it('the website edits and saves a draft, but cannot make it an order', async () => {
+    const made = await send('POST', '/', draftBody(), 'android');
+    assert.ok(made.ok, `the app still makes a draft (${made.status})`);
+    const draft = await made.json();
+
+    const edited = await send('PATCH', `/${draft.id}`, {
+      ...draftBody(), notes: 'edited on the website', items: [{ product_id: productId, quantity: 2, unit_price: 100 }],
+    }, 'website');
+    assert.equal(edited.status, 200, 'a draft is saved from the website');
+    const { rows: [afterEdit] } = await db.query('SELECT status, notes FROM orders WHERE id = $1', [draft.id]);
+    assert.deepEqual(afterEdit, { status: 'draft', notes: 'edited on the website' });
+
+    const finalized = await send('POST', `/${draft.id}/finalize`, {}, 'website');
+    assert.equal(finalized.status, 403);
+    assert.equal((await finalized.json()).code, 'website_no_orders');
+    const { rows: [still] } = await db.query('SELECT status, receipt_number FROM orders WHERE id = $1', [draft.id]);
+    assert.deepEqual(still, { status: 'draft', receipt_number: null }, 'still a draft, no receipt number');
+  });
+
+  it('the website deletes a draft', async () => {
+    const made = await send('POST', '/', draftBody(), 'android');
+    const draft = await made.json();
+    const res = await send('DELETE', `/${draft.id}`, null, 'website');
+    assert.ok(res.ok, `deleted (${res.status})`);
+    const { rows } = await db.query('SELECT 1 FROM orders WHERE id = $1', [draft.id]);
+    assert.equal(rows.length, 0);
+  });
+
+  it('the app still makes a draft into an order (Android unchanged)', async () => {
+    const made = await send('POST', '/', draftBody(), 'android');
+    const draft = await made.json();
+    const res = await send('POST', `/${draft.id}/finalize`, {}, 'android');
+    assert.equal(res.status, 200);
+    const { rows: [row] } = await db.query('SELECT status FROM orders WHERE id = $1', [draft.id]);
+    assert.equal(row.status, 'pending');
   });
 });

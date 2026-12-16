@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import Spinner from '../ui/Spinner';
 import Button from '../ui/Button';
 import { useSyncGate, runSync } from '../../offline/sync.js';
+import { WEBSITE } from '../../config/website';
 
 /**
  * The ADR 0019 first-setup gate. Rendered instead of the app for as long as
@@ -18,7 +19,7 @@ import { useSyncGate, runSync } from '../../offline/sync.js';
  * Later login, reconnect and foreground syncs never reach this screen once a device's
  * one first setup has actually finished — see useSyncGate's own doc in offline/sync.js.
  */
-export default function FirstSetupGateScreen() {
+export default function FirstSetupGateScreen({ website = WEBSITE }) {
   const sync = useSyncGate();
   const [retrying, setRetrying] = useState(false);
 
@@ -48,7 +49,8 @@ export default function FirstSetupGateScreen() {
         <Spinner size="lg" />
       )}
 
-      <p className="text-lg font-semibold text-slate-800">Setting up this tablet</p>
+      {/* ADR 0027 — the website is no tablet and does not work without internet. */}
+      <p className="text-lg font-semibold text-slate-800">{website ? 'Setting up' : 'Setting up this tablet'}</p>
 
       {waiting ? (
         <>
@@ -64,12 +66,14 @@ export default function FirstSetupGateScreen() {
         </>
       ) : !sync.essentialsReady ? (
         <p className="max-w-sm text-base text-slate-600">
-          Copying the product list, customers and staff onto this device.
+          {website ? 'Copying the product list, customers and staff.'
+            : 'Copying the product list, customers and staff onto this device.'}
         </p>
       ) : (
         <p className="max-w-sm text-base text-slate-600">
-          Downloading the complete order history so this device keeps working without
-          internet. This happens once.
+          {website ? 'Downloading the order history.' : (
+            'Downloading the complete order history so this device keeps working without internet. This happens once.'
+          )}
           {sync.ordersSynced > 0 && (
             <>
               <br />

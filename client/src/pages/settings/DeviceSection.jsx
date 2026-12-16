@@ -28,10 +28,9 @@ export default function DeviceSection({ summary, website = WEBSITE }) {
     <SettingsSection id="device">
       {website ? (
         // ADR 0027 — the website makes no orders, so it is never given a receipt number.
-        <p className="text-base text-slate-700" data-testid="settings-device-website">
-          The website does not make receipts, so it has no receipt number. Orders are made
-          on the tablets.
-        </p>
+        <dl>
+          <SettingRow label="Receipt number" testId="settings-device-website">None</SettingRow>
+        </dl>
       ) : !summary ? (
         <p className="text-base text-slate-500">Loading…</p>
       ) : summary.series ? (

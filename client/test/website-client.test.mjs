@@ -355,7 +355,8 @@ const DeviceSection = (await import('../src/pages/settings/DeviceSection.jsx')).
 
 test('Settings > This device on the website says it has no receipt number; the app is unchanged', () => {
   const site = render(React.createElement(DeviceSection, { summary: null, website: true }));
-  assert.match(site.container.querySelector('[data-testid="settings-device-website"]').textContent, /no receipt number/);
+  assert.equal(site.container.querySelector('[data-testid="settings-device-website"]').textContent, 'None');
+  assert.match(site.text(), /Receipt number/);
   site.unmount();
   const app = render(React.createElement(DeviceSection, { summary: { series: null, lastReceiptNumber: null }, website: false }));
   assert.equal(app.container.querySelector('[data-testid="settings-device-website"]'), null);

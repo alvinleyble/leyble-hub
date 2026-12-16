@@ -7,6 +7,7 @@ import { useToast } from '../../components/ui/Toast';
 import AccountSwitchModal from '../../components/accounts/AccountSwitchModal';
 import { isOfflineError } from '../../utils/errors';
 import SettingsSection from './SettingsSection';
+import { WEBSITE } from '../../config/website';
 
 const INPUT_CLASS = `w-full h-12 px-4 border border-slate-300 rounded-lg text-base text-slate-900
   focus:outline-none focus:ring-2 focus:ring-blue-600`;
@@ -17,7 +18,7 @@ const INPUT_CLASS = `w-full h-12 px-4 border border-slate-300 rounded-lg text-ba
 // Read first, edit on a tap (design standard Q13). The edit needs a connection and queues
 // nothing: the server checks the current password, and only its answer changes anything
 // on this tablet (AuthContext.updateProfile).
-export default function ProfileSection() {
+export default function ProfileSection({ website = WEBSITE }) {
   const { user, updateProfile } = useAuth();
   const navigate = useNavigate();
   const { addToast } = useToast();
@@ -64,9 +65,13 @@ export default function ProfileSection() {
         />
       ) : (
         <>
-          <p className="mt-4 text-base text-slate-600">
-            Receipts are numbered and signed with whoever is signed in here.
-          </p>
+          {/* The website (ADR 0027) makes no receipts and holds no other account to
+              switch to: signing out and in is its way to change account. */}
+          {!website && (
+            <p className="mt-4 text-base text-slate-600">
+              Receipts are numbered and signed with whoever is signed in here.
+            </p>
+          )}
           <div className="mt-4 flex flex-col gap-3 sm:flex-row">
             <Button
               variant="secondary"
@@ -76,14 +81,16 @@ export default function ProfileSection() {
             >
               Edit details
             </Button>
-            <Button
-              variant="secondary"
-              className="w-full sm:w-auto"
-              onClick={() => setSwitcherOpen(true)}
-              data-testid="account-switcher-button"
-            >
-              Switch account
-            </Button>
+            {!website && (
+              <Button
+                variant="secondary"
+                className="w-full sm:w-auto"
+                onClick={() => setSwitcherOpen(true)}
+                data-testid="account-switcher-button"
+              >
+                Switch account
+              </Button>
+            )}
           </div>
         </>
       )}

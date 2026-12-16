@@ -6,7 +6,7 @@ import {
 } from '../offline/intentKeys.js';
 import { formatConnectionError } from '../utils/errors.js';
 import { getAppVersion, getAppBuild } from '../version/appVersion.js';
-import { WEBSITE } from '../config/website.js';
+import { WEBSITE, websiteNetworkFailure } from '../config/website.js';
 
 // Where requests go. The website (ADR 0027) always asks its own address: the site
 // forwards /api/* to the Hub's server, so the browser sees one origin and the server's
@@ -336,6 +336,9 @@ async function request(path, options = {}) {
           // Fallback if property definition fails
         }
       }
+      // ADR 0027 #9 — the website words it as the website: it keeps nothing to send
+      // later, so a save that did not get through says nothing was saved.
+      if (WEBSITE) websiteNetworkFailure(err, { write: !isSafeIdempotent });
       throw err;
     } finally {
       clearTimeout(timeoutId);

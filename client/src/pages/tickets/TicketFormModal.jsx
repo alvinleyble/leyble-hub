@@ -7,6 +7,7 @@ import FormField from '../../components/ui/FormField';
 import Spinner from '../../components/ui/Spinner';
 import Combobox from '../../components/ui/Combobox';
 import { orderRef } from '../../utils/orderRef';
+import { WEBSITE } from '../../config/website';
 
 const INPUT = `w-full h-12 px-4 border border-slate-300 rounded-lg text-base text-slate-900
                focus:outline-none focus:ring-2 focus:ring-blue-600`;
@@ -19,7 +20,7 @@ const orderMatches = (o, q) => {
          (o.customer_name || '').toLowerCase().includes(s);
 };
 
-export default function TicketFormModal({ onClose, onSaved }) {
+export default function TicketFormModal({ onClose, onSaved, website = WEBSITE }) {
   const { addToast } = useToast();
 
   const [personnel, setPersonnel] = useState([]);
@@ -72,7 +73,7 @@ export default function TicketFormModal({ onClose, onSaved }) {
       // grants an offline path (unlike orders, customers and deliveries), so a blind
       // attempt is refused with an explanation rather than a raw "Failed to fetch".
       addToast(
-        err?.status
+        err?.status || website
           ? (err.message || 'Failed to create ticket.')
           : "No connection — a ticket can't be raised offline. Try again once the tablet is back online.",
         'error'

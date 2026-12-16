@@ -34,6 +34,7 @@ import { loadToEnter, runPhotoSets, subscribePhotoSets } from '../../offline/pho
 import { useSignedInUser } from '../../context/AuthContext.jsx';
 import { loadPartnerKonnectCheck } from '../../offline/partnerKonnectCheck.js';
 import { fmtDay } from './TruckloadDialogs.jsx';
+import { WEBSITE } from '../../config/website';
 
 // Incoming Supplies opens on the sheet: one line per SIV, arranged as the AR's Payment
 // page is (SivSheet.jsx). A line opens its SIV's truckload. There is no step to start a
@@ -49,7 +50,7 @@ import { fmtDay } from './TruckloadDialogs.jsx';
 
 // `now` is the clock the 60 days are counted on (utils/sivArchive.js), and the 14 days a
 // photo is kept (utils/photoDays.js, offline/photoExpiry.js); a test passes one.
-export default function IncomingPage({ now: nowProp } = {}) {
+export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
   const { addToast } = useToast();
   const navigate = useNavigate();
   const user = useSignedInUser();
@@ -260,10 +261,11 @@ export default function IncomingPage({ now: nowProp } = {}) {
       {/* One main button, "+ New SIV": Camera and Gallery open the photo screen straight
           into taking a photo or choosing photos — they go to "To enter", read nowhere
           yet; Type opens the typing form. */}
+      {/* ADR 0027 — the website takes and adds no photos: Type alone. */}
       <PageHeader title="Incoming Supplies">
         <NewSivButton
-          onCamera={() => setPhotoTake('camera')}
-          onGallery={() => setPhotoTake('pick')}
+          onCamera={website ? undefined : () => setPhotoTake('camera')}
+          onGallery={website ? undefined : () => setPhotoTake('pick')}
           onType={() => setTyping(true)}
         />
       </PageHeader>
@@ -389,7 +391,7 @@ export default function IncomingPage({ now: nowProp } = {}) {
             findDuplicate={findDuplicate}
             onClose={() => { setOpened(null); reloadAll(); }}
             onChanged={reloadAll}
-            onPhotos={partnerKonnect ? undefined : (target) => setPhotoFill({ target })}
+            onPhotos={partnerKonnect || website ? undefined : (target) => setPhotoFill({ target })}
             reloadKey={photosClosed}
             paymentFor={(id) => paymentById.get(String(id)) || null}
             sivRowFor={(id) => sivRowById.get(String(id)) || null}
@@ -450,7 +452,8 @@ const NEW_SIV_CHOICES = [
 /**
  * "+ New SIV": the page's one main button, opening a menu of three — Camera, Gallery,
  * Type. It sits at the far right of the header, so the menu hangs from its right edge
- * and grows leftwards, never off the screen.
+ * and grows leftwards, never off the screen. A choice with no handler is not listed (the
+ * website has Type alone).
  */
 export function NewSivButton({ onCamera, onGallery, onType }) {
   const [open, setOpen] = useState(false);
@@ -478,7 +481,7 @@ export function NewSivButton({ onCamera, onGallery, onType }) {
       {open && (
         <div role="menu" aria-label="New SIV" data-testid="new-siv-menu"
              className="absolute right-0 top-full z-30 mt-1 w-48 rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
-          {NEW_SIV_CHOICES.map((c) => (
+          {NEW_SIV_CHOICES.filter((c) => run[c.key]).map((c) => (
             <button key={c.key} type="button" role="menuitem" data-testid={c.testId}
                     onClick={() => { setOpen(false); run[c.key]?.(); }}
                     className="flex w-full items-center gap-3 px-4 min-h-[48px] text-left text-base text-slate-800

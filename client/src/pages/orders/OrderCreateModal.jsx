@@ -22,6 +22,7 @@ import {
 import { formatPeso } from '../../utils/money';
 import { parseCustomerEntry } from '../../utils/customerEntry';
 import { orderCustomerMatches, isExistingOrderCustomer } from '../../utils/customerSearch';
+import { WEBSITE } from '../../config/website';
 
 // Money on screen: the shared formatter (design standard Q15) — "−₱96.00", not "₱-96.00".
 const PHP = formatPeso;
@@ -141,7 +142,7 @@ function CustomerAndOrderTypeFields({
 
 export default function OrderCreateModal({
   onClose, onSaved, onStale, editOrder = null, offlineUnsynced = false, staleWarning = false,
-  ownWriteRevision = null,
+  ownWriteRevision = null, website = WEBSITE,
 }) {
   const { addToast } = useToast();
   const isEdit = Boolean(editOrder);
@@ -151,6 +152,9 @@ export default function OrderCreateModal({
   const isDraftResume = editOrder?.status === 'draft';
   const isRealEdit    = isEdit && !isDraftResume;
   const isDraftMode   = !isRealEdit;
+  // ADR 0027 #2 — the website edits and deletes a draft but never makes it an order:
+  // its main button saves the draft, and nothing here issues a receipt number.
+  const draftOnly     = website && isDraftMode;
 
   const [customers, setCustomers]               = useState([]);
   const [products, setProducts]                 = useState([]);
@@ -217,7 +221,8 @@ export default function OrderCreateModal({
   // `draftLocalRef` is which of the two, and it decides every later draft operation.
   const draftRefOf = (o) => (o?.id ?? o?.receipt_number ?? null);
   const [draftId, setDraftId]                     = useState(isDraftResume ? draftRefOf(editOrder) : null);
-  const [draftStatus, setDraftStatus]             = useState('idle'); // 'idle' | 'saving' | 'saved'
+  const [draftStatus, setDraftStatus]             = useState('idle'); // 'idle' | 'saving' | 'saved' | 'failed' (website)
+  const [draftError, setDraftError]               = useState('');
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   const [confirmingReset, setConfirmingReset]     = useState(false);
   const creatingDraftRef                          = useRef(false);
@@ -408,14 +413,18 @@ export default function OrderCreateModal({
         payload: { name, ...(address && { address }), customer_type: 'regular' },
         profileKey,
       });
-      const localCustomer = {
-        id: `local-${rec.id}`,
-        _outboxId: rec.id,
-        name,
-        address,
-        customer_type: 'regular',
-        is_active: true,
-      };
+      // The website sends at once (ADR 0027 #9): the server's own row comes back, so the
+      // customer has her real id and nothing is left waiting.
+      const localCustomer = rec.sent && rec.response?.id !== undefined
+        ? { ...rec.response, is_active: rec.response.is_active ?? true }
+        : {
+          id: `local-${rec.id}`,
+          _outboxId: rec.id,
+          name,
+          address,
+          customer_type: 'regular',
+          is_active: true,
+        };
       setCustomers((prev) => [...prev, localCustomer]);
       setCustomerId(String(localCustomer.id));
       addToast(`${localCustomer.name} added as Customer.`, 'success');
@@ -598,6 +607,8 @@ export default function OrderCreateModal({
   // does, so the draft queues behind her and resolves when she syncs (D5).
   useEffect(() => {
     if (!isDraftMode || !customerId || draftIdRef.current || creatingDraftRef.current) return;
+    // The website makes no new orders, drafts included: only an existing draft is edited.
+    if (website) return;
     creatingDraftRef.current = true;
     setDraftStatus('saving');
     const promise = (isLocalCustomer(customerId)
@@ -658,12 +669,19 @@ export default function OrderCreateModal({
           await api.patch(`/orders/${draftIdRef.current}`, draftBody());
         }
         setDraftStatus('saved');
-      } catch {
+        setDraftError('');
+      } catch (err) {
         // A server-side draft that cannot be reached keeps whatever it last held; the
         // next change retries with the full body, so nothing is lost once the line is
         // back. (Only a draft STARTED offline can be parked locally — parking one that
         // already has a server row would create a second row on drain.)
-        setDraftStatus('idle');
+        // The website says so on the spot (ADR 0027 #9): nothing waits to be sent.
+        if (website) {
+          setDraftError(err?.message || 'Not saved.');
+          setDraftStatus('failed');
+        } else {
+          setDraftStatus('idle');
+        }
       }
     }, 800);
     autoSaveTimerRef.current = t;
@@ -726,7 +744,31 @@ export default function OrderCreateModal({
     cleanupOrphanedDraftDirect(draftRef);
   };
 
+  // The website's one way to finish with a draft: save it as a draft, now, and close.
+  const handleSaveDraft = async () => {
+    if (!draftIdRef.current) { onClose(); return; }
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    setSaving(true);
+    try {
+      await api.patch(`/orders/${draftIdRef.current}`, draftBody());
+      setDraftStatus('saved');
+      setDraftError('');
+      addToast('Draft saved.', 'success');
+      onSaved();
+    } catch (err) {
+      setDraftError(err?.message || 'Not saved.');
+      setDraftStatus('failed');
+      addToast(err?.message || 'Failed to save draft.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSubmit = async () => {
+    if (draftOnly) return handleSaveDraft();
     const errs = validate();
     if (Object.keys(errs).length) { setErrors(errs); return; }
 
@@ -1019,7 +1061,7 @@ export default function OrderCreateModal({
       onSaved(); // no orderId -> returns to list
     } catch (err) {
       addToast(
-        err?.status ? (err.message || 'Failed to discard draft.')
+        err?.status || website ? (err.message || 'Failed to discard draft.')
                     : 'Offline — this draft is on the server and needs a connection to discard.',
         'error'
       );
@@ -1053,9 +1095,15 @@ export default function OrderCreateModal({
                 <span>{isRealEdit ? `Edit Order ${orderRef(editOrder)}` : isDraftResume ? (editOrder?.receipt_number ? `Draft ${editOrder.receipt_number}` : 'Draft') : 'New Order'}</span>
               </h2>
               {isDraftMode && draftId && (
-                <p className="text-sm font-medium mt-0.5 text-slate-600">
-                  {draftStatus === 'saving' ? '● Saving draft…' : '✓ Draft saved automatically'}
-                </p>
+                draftStatus === 'failed' ? (
+                  <p role="alert" data-testid="order-draft-status" className="text-sm font-semibold mt-0.5 text-red-700">
+                    ✕ {draftError}
+                  </p>
+                ) : (
+                  <p data-testid="order-draft-status" className="text-sm font-medium mt-0.5 text-slate-600">
+                    {draftStatus === 'saving' ? '● Saving draft…' : '✓ Draft saved automatically'}
+                  </p>
+                )
               )}
             </div>
             <button
@@ -1441,7 +1489,7 @@ export default function OrderCreateModal({
                         className="whitespace-nowrap font-bold"
                       >
                         {/* Blue like every main action (design standard Q14). */}
-                        {isRealEdit ? 'Save Changes' : 'Create Order'}
+                        {isRealEdit ? 'Save Changes' : draftOnly ? 'Save draft' : 'Create Order'}
                       </Button>
                     </div>
                   )}
