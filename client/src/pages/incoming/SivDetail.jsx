@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../../api/client';
 import { useToast } from '../../components/ui/Toast';
 import Button from '../../components/ui/Button';
@@ -11,7 +11,10 @@ import { cancelReasonLabel, hasHalfCases, unitLabel } from './sivForm.js';
 import { SIV_HISTORY_ACTION, plural } from './truckloadStatus.js';
 import { PaymentPill } from './partnerkonnect/PartnerKonnectCheckList.jsx';
 import { canReport, reportMessage, reportedWords } from './sivReport.js';
-import { canAttachPhotos, photosForReport, shareToWhatsApp } from './whatsAppShare.js';
+import {
+  canAttachPhotos, photosForReport, savePhotosToComputer, serverPhotosOf, shareToWhatsApp,
+} from './whatsAppShare.js';
+import { WEBSITE } from '../../config/website';
 import { recordSivReported } from '../../offline/sivReports.js';
 import WhatsAppMark from './WhatsAppMark.jsx';
 
@@ -21,6 +24,14 @@ import WhatsAppMark from './WhatsAppMark.jsx';
 // EMPTIES block are kept but not shown; a note entered by an older build still shows. Piece 1 showed this in a side panel of its own; since the
 // truckload became the entry it opens in place inside its truckload
 // (TruckloadPanel.jsx), several at once.
+//
+// On the website (ADR 0027 #7) Report opens WhatsApp in a new tab with the message typed
+// in, and Save photos, beside it, saves the SIV's photos from the server to drag into the
+// chat. An SIV with no photo has no Save photos and its message goes alone.
+
+export const SAVE_PHOTOS = 'Save photos';
+export const PHOTOS_NOT_READ = 'Photos could not be read.';
+export const PHOTOS_NOT_SAVED = 'Photos could not be saved.';
 
 // Money on screen: the shared formatter (design standard Q15) — "−₱96.00", not "₱-96.00".
 const PHP = formatPeso;
@@ -95,10 +106,11 @@ export function savedAmount(d) {
  *                                 waiting in this device's outbox): "Reported <day>"
  * @param {object[]}[devicePhotos] this device's photos of the SIV, attached first
  * @param {Function}[onReported]   (siv id, time) after Report opened WhatsApp
+ * @param {boolean} [website]      the website build (ADR 0027): Save photos beside Report
  */
 export function SivDetail({
   delivery, payment = null, blocked = false, onCorrect, onVoided,
-  sheetRow = null, reportedAt = null, devicePhotos = [], onReported,
+  sheetRow = null, reportedAt = null, devicePhotos = [], onReported, website = WEBSITE,
 }) {
   const { addToast } = useToast();
   const [confirming, setConfirming] = useState(false);
@@ -110,6 +122,31 @@ export function SivDetail({
   const halfCases = hasHalfCases(delivery);
   const blockedTip = blocked ? 'Needs a connection' : undefined;
   const name = delivery?.delivery_no ? `SIV ${delivery.delivery_no}` : 'Entry';
+  // The website's photos of a reportable SIV: null while read, [] none, or the list.
+  const [webPhotos, setWebPhotos] = useState(null);
+  const [webPhotosFailed, setWebPhotosFailed] = useState(false);
+  const [savingPhotos, setSavingPhotos] = useState(false);
+  const webReport = website && reportable;
+
+  useEffect(() => {
+    if (!webReport) return undefined;
+    let live = true;
+    setWebPhotosFailed(false);
+    serverPhotosOf(delivery?.id)
+      .then((list) => { if (live) setWebPhotos(list); })
+      .catch(() => { if (live) { setWebPhotos([]); setWebPhotosFailed(true); } });
+    return () => { live = false; };
+  }, [webReport, delivery?.id]);
+
+  const handleSavePhotos = async () => {
+    setSavingPhotos(true);
+    try {
+      const out = await savePhotosToComputer({ photos: webPhotos || [], deliveryNo: delivery.delivery_no });
+      if (!out.ok) addToast(PHOTOS_NOT_SAVED, 'error');
+    } finally {
+      setSavingPhotos(false);
+    }
+  };
 
   const handleVoid = async () => {
     setVoiding(true);
@@ -130,12 +167,13 @@ export function SivDetail({
   const handleReport = async () => {
     setReporting(true);
     try {
-      const files = canAttachPhotos() ? await photosForReport({ devicePhotos, deliveryId: delivery.id }) : [];
+      const files = !website && canAttachPhotos() ? await photosForReport({ devicePhotos, deliveryId: delivery.id }) : [];
       const text = reportMessage({
         siv: { ...delivery, truck_day: sheetRow?.truck_day || truckDayOf(delivery.received_at) },
         check: { ...check, due_date: sheetRow?.due_date ?? null },
         amount: delivery.items ? savedAmount(delivery) : null,
-        attached: files.length > 0,
+        // The website: the photos go by hand, dragged in from Save photos.
+        attached: website ? (webPhotos?.length || 0) > 0 : files.length > 0,
       });
       const out = await shareToWhatsApp({ text, files });
       if (!out.ok) {
@@ -358,9 +396,15 @@ export function SivDetail({
         <div className={SECTION}>
           <div className="flex flex-wrap gap-2">
             {reportable && (
-              <Button variant="secondary" onClick={handleReport} loading={reporting} data-testid="siv-report">
+              <Button variant="secondary" onClick={handleReport} loading={reporting}
+                      disabled={webReport && webPhotos === null} data-testid="siv-report">
                 <WhatsAppMark />
                 Report
+              </Button>
+            )}
+            {webReport && webPhotos?.length > 0 && (
+              <Button variant="secondary" onClick={handleSavePhotos} loading={savingPhotos} data-testid="siv-save-photos">
+                {SAVE_PHOTOS}
               </Button>
             )}
             <Button variant="secondary" onClick={() => onCorrect?.(delivery)} disabled={blocked || halfCases}
@@ -374,6 +418,9 @@ export function SivDetail({
               </Button>
             )}
           </div>
+          {webReport && webPhotosFailed && (
+            <p className="text-sm text-red-700 mt-2" data-testid="siv-photos-not-read">{PHOTOS_NOT_READ}</p>
+          )}
           {blocked && (
             <p className="text-sm text-slate-600 mt-2">
               Correcting or voiding an SIV needs a connection.
