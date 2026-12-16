@@ -20,7 +20,10 @@ import { expireOldPhotos } from '../../offline/photoExpiry.js';
 import {
   loadToEnter, openSet, runPhotoSets, sessionSetKey, subscribePhotoSets, throwAwaySet,
 } from '../../offline/photoSets.js';
+import { runReadAhead } from '../../offline/readAhead.js';
+import { subscribeReadAhead } from '../../offline/readAheadStore.js';
 import { manilaDay } from '../../utils/sivArchive.js';
+import { enteredRemovedWords } from './photo/enteredDuplicates.js';
 import { onlyRemovedNotice, sessionKeptUntil } from './photo/photoSession.js';
 import { keptUntilText } from './photo/PaperPhotos.jsx';
 import { photoSrc, screenTurn } from './photo/textReader.js';
@@ -34,7 +37,10 @@ import { plural } from './truckloadStatus.js';
 // newest day on top; one card per set. Opening a set downloads its photos here and opens
 // the reading and review (PhotoFillScreen.jsx); the device that opens it holds it, so it
 // is never confirmed twice from two devices. A set another device is still sending
-// (migration 072) says so and does not open until its photos are all in.
+// (migration 072) says so and does not open until its photos are all in. A set waiting
+// here is read ahead (offline/readAhead.js) and says so once it is: opening it then shows
+// its reading at once. Papers taken out of a set as SIVs already entered are counted in
+// one line (migration 075).
 
 const LIST_REFRESH_MS = 15_000;
 const THUMBS = 4;
@@ -104,7 +110,8 @@ function SetCard({ set, session, keptForYears, busy, online, onOpen, onThrow, on
       : set.arriving ? 'Still arriving'
         : set.uploading
           ? (online ? `Sending ${set.uploading.sent + 1} of ${set.uploading.total}…` : `${plural(set.uploading.total - set.uploading.sent, 'photo')} not sent yet`)
-          : null;
+          : set.readAhead ? 'Read — ready to check'
+            : null;
   return (
     <div className="p-4 rounded-xl border border-slate-300 bg-white space-y-3" data-testid="toenter-set" data-set-key={set.key}>
       <div className="flex gap-2 overflow-hidden">
@@ -124,6 +131,7 @@ function SetCard({ set, session, keptForYears, busy, online, onOpen, onThrow, on
         {until && <p className="text-sm text-slate-700" data-testid="photofill-kept-until">{keptUntilText(until, 2)}</p>}
         {session?.removed?.count > 0 && <RemovedWaitingLine n={session.removed.count} />}
         {set.removed > 0 && <p className="text-sm text-slate-700">{plural(set.removed, 'photo')} removed after 14 days</p>}
+        {set.enteredRemoved > 0 && <p className="text-sm text-slate-700" data-testid="toenter-entered-removed">{enteredRemovedWords(set.enteredRemoved)}</p>}
       </div>
       {throwing ? (
         <div className="p-3 bg-red-50 rounded-lg border border-red-200 space-y-2">
@@ -207,15 +215,18 @@ export default function ToEnterPage({ now: nowProp } = {}) {
     // photos for years), then the list.
     expireOldPhotos({ now: nowProp || new Date() }).catch(() => {}).then(load);
     runPhotoSets().catch(() => {});
+    runReadAhead().catch(() => {});
     const offSets = subscribePhotoSets(() => { load(); });
     const offSessions = subscribePhotoSessions(() => { load(); });
-    const timer = setInterval(() => { if (checkIsOnline()) load(); }, LIST_REFRESH_MS);
+    const offAhead = subscribeReadAhead(() => { load(); });
+    // Every look at the list also reads ahead whatever has come in since.
+    const timer = setInterval(() => { if (checkIsOnline()) { load(); runReadAhead().catch(() => {}); } }, LIST_REFRESH_MS);
     timer?.unref?.(); // never keeps a test run alive
-    const refresh = () => { load(); runPhotoSets().catch(() => {}); };
+    const refresh = () => { load(); runPhotoSets().catch(() => {}); runReadAhead().catch(() => {}); };
     window.addEventListener('online', refresh);
     window.addEventListener('leyble:drain-complete', refresh);
     return () => {
-      offSets(); offSessions(); clearInterval(timer);
+      offSets(); offSessions(); offAhead(); clearInterval(timer);
       window.removeEventListener('online', refresh);
       window.removeEventListener('leyble:drain-complete', refresh);
     };

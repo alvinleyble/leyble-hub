@@ -122,7 +122,7 @@ const COLUMNS = {
     leave: ['id', 'store_key'],
   },
   paper_photo_sets: {
-    copy: ['client_key', 'taken_at', 'created_at', 'closed_at', 'closed_how', 'photo_count'],
+    copy: ['client_key', 'taken_at', 'created_at', 'closed_at', 'closed_how', 'photo_count', 'entered_removed'],
     people: ['created_by', 'closed_by'],
     refs: [],
     // Which device has a set open is a staging device: on the target nobody holds it yet.
