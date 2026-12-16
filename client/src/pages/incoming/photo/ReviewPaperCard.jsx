@@ -257,7 +257,8 @@ export function SivReviewCard({
 }) {
   const { paper, marks } = view;
   const locked = Boolean(paper.entered);
-  const [open, setOpen] = useState(() => view.blocking.some((m) => m.type === 'sum'));
+  // A form the server gave no reading for (the website, `paper.typed`) opens to be typed.
+  const [open, setOpen] = useState(() => view.blocking.some((m) => m.type === 'sum') || Boolean(paper.typed));
   const markHistory = useMarkHistory();
   const flagged = new Set(marks.filter((m) => !m.resolved && m.level !== 'info').flatMap((m) => m.fields));
   const form = withFullRows(paper.form);
@@ -327,7 +328,7 @@ export function SivReviewCard({
               />
             )}
             <p className="mt-1 text-base text-slate-700">
-              {[form.load_no ? `Load No ${form.load_no}` : 'Load No not read', plural(cases, 'case'), pagesText(paper.pages || [])].join(' · ')}
+              {[form.load_no ? `Load No ${form.load_no}` : (paper.typed ? 'No Load No' : 'Load No not read'), plural(cases, 'case'), pagesText(paper.pages || [])].join(' · ')}
             </p>
             {!locked && keptUntil && (
               <p className="text-sm text-slate-700" data-testid="review-photo-kept-until">

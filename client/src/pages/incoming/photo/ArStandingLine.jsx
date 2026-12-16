@@ -17,6 +17,8 @@ export const NO_LONGER_MATCHES_TEXT = 'No longer matches the AR';
 
 const MATCHES_ONLY = {
   second: 'without the second reading. Check it against the paper.',
+  // The website, where the server's reading is the only one (photo/web/WebSetScreen.jsx).
+  one: 'on one reading. Check it against the paper.',
   product: 'An article on it has no product of ours yet.',
   'ar-returns': 'only with Returns worked out from the AR. Check the Returns against the paper.',
 };

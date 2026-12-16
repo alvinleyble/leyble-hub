@@ -380,7 +380,13 @@ export function sivReviewPaper(group, { id, second = null, isKnownArticle = null
   const tabletSays = emptiesSay(joined);
   let secondSays = null;
   let differ = [];
-  let concluded = [];
+  // The website (ADR 0027) has one reading only, the server's, placed as the page's own
+  // (photo/web/webSets.js marks it `only_reading`): what that reader settled from the rest
+  // of the page rides with it. The tablet's own reading never carries any.
+  const oneReader = group.placed.length > 0 && group.placed.every((p) => p?.only_reading);
+  // A page of it the server gave no reading for (`not_read`): its form is typed.
+  const typed = oneReader && group.placed.every((p) => p?.not_read);
+  let concluded = oneReader ? (joined.concluded || []) : [];
   let impossible = [];
   let agreed = [];
   const pages = missingPages(group.pages || []);
@@ -496,7 +502,16 @@ export function sivReviewPaper(group, { id, second = null, isKnownArticle = null
   // The rows written by hand in the RETURNS box, as the second reader read them, or null
   // when no reading read the box. Only ever suggested (returnsSuggest.js): nothing goes
   // under Returns until a person taps "Use these returns".
-  paper.returnsRead = second?.state === 'both' ? returnsReadFrom(second.placed) : null;
+  paper.returnsRead = second?.state === 'both' ? returnsReadFrom(second.placed)
+    : (oneReader ? returnsReadFrom(group.placed) : null);
+  if (oneReader) paper.oneReader = true;
+  if (typed) {
+    // Nothing was read, so nothing "could not be read": only the Delivery No is asked
+    // for, and the page counter is the person's to see on the photo beside the form.
+    paper.typed = true;
+    paper.unread = ['delivery_no'];
+    paper.hasSummary = true;
+  }
   // The values as read, so a rebuild when the second reading arrives keeps what the
   // person has typed since (carryEdits).
   paper.read = {
