@@ -4,6 +4,7 @@ const { requireAuth } = require('../middleware/auth');
 const { logActivity } = require('../lib/activityLog');
 const { assertIssuableStation } = require('../lib/personNumbers');
 const { nextDeviceLetter } = require('../lib/deviceLetters');
+const { isWebsiteRequest } = require('../lib/websiteClient');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -184,6 +185,15 @@ async function receiptIdentity(client, userId, deviceKey, label) {
 // person on that device" is simply the first of those calls that gets through; every
 // later one returns the same letter.
 router.post('/register', async (req, res, next) => {
+  // ADR 0027 — the website is never a station. Its client never asks (offline/station.js
+  // refuses first); this is the backstop, because a letter is permanent and never reused,
+  // so one allocated to a browser would be burnt for good.
+  if (isWebsiteRequest(req)) {
+    return res.status(403).json({
+      error: 'The website does not take a receipt number. Orders are made on the tablets.',
+      code: 'website_not_a_station',
+    });
+  }
   const { device_key, label } = req.body || {};
 
   if (typeof device_key !== 'string' || !device_key.trim()) {

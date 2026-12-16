@@ -23,6 +23,7 @@ import { filterLocalHistory, localOrderRoute } from '../../utils/localOrderHisto
 import { formatCardDateTime } from '../../utils/dateFormat';
 import { handleStaleOrderWrite, orderStatusLabel } from './orderConcurrency.js';
 import { useShowEverything } from '../../config/showEverything';
+import { WEBSITE } from '../../config/website';
 import {
   listRecords, subscribeOutbox, getReceipt, listReceipts, putOrderSnapshot,
   loadParkedOrders, discardLocalDraft,
@@ -135,7 +136,7 @@ function OrdersTableSkeleton() {
   );
 }
 
-export default function OrdersPage() {
+export default function OrdersPage({ website = WEBSITE }) {
   const navigate = useNavigate();
   const { addToast } = useToast();
 
@@ -680,7 +681,11 @@ export default function OrdersPage() {
 
   return (
     <Page>
-      <PageHeader title="Outgoing Orders" primary={{ label: '+ New Order', onClick: () => setCreating(true) }} />
+      {/* ADR 0027 — the website makes no new orders: they are made on the tablets. */}
+      <PageHeader
+        title="Outgoing Orders"
+        primary={website ? undefined : { label: '+ New Order', onClick: () => setCreating(true) }}
+      />
 
       {/* Slice 3.2 — calm, factual, and never a blocker: the table below IS the real
           directory, just served from this device (ADR 0015 §9's banner tone). */}

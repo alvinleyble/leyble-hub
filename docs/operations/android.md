@@ -17,8 +17,9 @@ Android APK (Capacitor WebView)  ──HTTPS──►  Express backend (Northfla
 
 - The DB and backend are **cloud-hosted** (no on-prem computer). See "Cloud setup" below.
 - The backend service is **API-only** — it serves `/api/v1/*` and returns a 404 JSON for anything
-  else. It does **not** serve a web client, so there is no website to open in a browser; the APK
-  is the only way in.
+  else. It does **not** serve a web client. The tablets' way in is the APK; the back-office website
+  is served separately by Cloudflare and forwards to this API
+  ([website.md](website.md), [ADR 0027](../adr/0027-website-as-a-back-office-client.md)).
 - **Default Landing & Routing:** In V3.0, the app launches and opens directly on **Outgoing Orders (`/orders`)**, where order creation takes place. The V1/V2 long-press bridge and remembered `preferred_ui` preference were removed (G17); V1 is the sole application.
 - **Orientation:** Screen orientation is locked to **`sensorLandscape`** across the application to provide optimal layout for side-by-side product tiles and order lines.
 - Auth: the **Android app uses a Bearer token** stored in `@capacitor/preferences` (native,

@@ -9,6 +9,7 @@ import { getAppInfo } from '../../version/appVersion';
 import ShowEverythingSwitch from './ShowEverythingSwitch';
 import PartnerKonnectLoginRow from './PartnerKonnectLoginRow';
 import ArDailyReadingRow from './ArDailyReadingRow';
+import { WEBSITE } from '../../config/website';
 
 // The Settings screen itself: one row per sub-setting — icon, name, a one-line summary
 // and a chevron. Tapping a row opens that sub-setting on its own screen
@@ -42,14 +43,16 @@ function SavedPrinterName() {
 }
 
 export default function SettingsList({
-  userName, userId = null, receiptSummary, native = Capacitor.isNativePlatform(),
+  userName, userId = null, receiptSummary, native = Capacitor.isNativePlatform(), website = WEBSITE,
 }) {
   const about = useAboutSummary(native);
 
   const summaries = {
     profile: userName,
-    printer: native ? <SavedPrinterName /> : 'Set up in the Android app',
-    device: !receiptSummary ? '' : (receiptSummary.series || 'Not set up yet'),
+    printer: native ? <SavedPrinterName />
+      : website ? 'Test print from this computer' : 'Set up in the Android app',
+    device: website ? 'No receipt numbers on the website'
+      : !receiptSummary ? '' : (receiptSummary.series || 'Not set up yet'),
     about,
   };
 
