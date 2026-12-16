@@ -3,7 +3,8 @@ import { api } from '../api/client.js';
 import { nativeStore } from './nativeStore.js';
 import { SYNC_STATE_KEY } from './keys.js';
 import { refreshEntity, applyCatalogueDelta } from './catalogue.js';
-import { putOrderSnapshot } from './receiptHistory.js';
+import { putOrderSnapshot, removeOrderHistory } from './receiptHistory.js';
+import { WEBSITE } from '../config/website.js';
 
 // ADR 0015 §4 / Slice 3.2, revised by ADR 0019 — EAGER SYNC AT SETUP, INCREMENTAL SYNC
 // AFTER THAT.
@@ -40,6 +41,11 @@ import { putOrderSnapshot } from './receiptHistory.js';
 //   holds — catalogue deltas by id, order snapshots one key per order. A sync cut off
 //   halfway therefore leaves the tablet with strictly MORE than it started with, never
 //   less, and the cursors below mean the next attempt resumes rather than restarts.
+//
+// THE WEBSITE HAS NONE OF THIS (ADR 0027 #15). It has no first setup, keeps no order
+// history and runs no delta: `runSync` and `pollOrderDelta` refuse there before anything
+// is read, written or asked, `isFirstSetup` answers no, and `removeStoredOrderHistory`
+// takes out what a browser that once ran the first setup still holds.
 
 const RECONNECT_THROTTLE_MS = 90_000;
 const ORDER_PAGE_SIZE = 100;
@@ -91,8 +97,19 @@ function isFirstSetupPending(state) {
   return !state.setup_complete || !state.orders_backfill_complete;
 }
 
-export async function isFirstSetup() {
+export async function isFirstSetup({ website = WEBSITE } = {}) {
+  if (website) return false;
   return isFirstSetupPending(await getSyncState());
+}
+
+/**
+ * The website's start (ADR 0027 #15): removes the order history and the sync state an
+ * earlier website build stored in this browser, finished or cut short. Nothing waits on
+ * it, and nothing on the website reads either before or after it runs.
+ */
+export async function removeStoredOrderHistory() {
+  await removeOrderHistory();
+  await nativeStore.remove(SYNC_STATE_KEY);
 }
 
 // ── Observers ───────────────────────────────────────────────────────────────
@@ -305,7 +322,8 @@ let inFlight = null;
  * owners never race. Failures reject for the app-wide scheduler to back off; every
  * successfully stored page remains durable and the next run resumes from its cursor.
  */
-export async function pollOrderDelta() {
+export async function pollOrderDelta({ website = WEBSITE } = {}) {
+  if (website) return { skipped: true, reason: 'website' };
   if (inFlight) return { skipped: true, reason: 'in-flight' };
 
   const state = await getSyncState();
@@ -337,8 +355,10 @@ export async function pollOrderDelta() {
  * @param {string}  [opts.trigger]  'login' (deliberate, never throttled) | 'reconnect'
  * @param {boolean} [opts.waitForOrders] await the order-history backfill instead of
  *                  letting it stream in the background. Tests use it; the app never does.
+ * @param {boolean} [opts.website] the website build (ADR 0027 #15): nothing runs.
  */
-export async function runSync({ trigger = 'login', waitForOrders = false } = {}) {
+export async function runSync({ trigger = 'login', waitForOrders = false, website = WEBSITE } = {}) {
+  if (website) return { skipped: true, reason: 'website' };
   if (inFlight) return { skipped: true, reason: 'in-flight' };
 
   const state = await getSyncState();

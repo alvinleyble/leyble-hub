@@ -4,6 +4,11 @@ PostgreSQL is the authority for every non-draft order change. Each command carri
 
 Connected foreground tablets keep their local order copies current with a bounded cursor-based delta pull every 5 seconds, with catch-up after reconnect. This rollout starts with orders only; inventory and all other app areas remain later slices. Supabase Realtime is not used: the existing authenticated Express delta endpoint provides complete, ordered recovery without a second client credential or authorization path. Awareness never decides whether a write is valid; the database does.
 
+**The website (2026-12-17, [ADR 0027](0027-website-as-a-back-office-client.md) decision 15):**
+the first setup, the stored order history and the five-second delta below are the tablets'.
+The website build has none of them: it opens at once, reads every order from the server and
+stores none. The server's revision rule applies to it as to any client.
+
 ## Implementation status (as of 2026-09-25)
 
 - **First-setup full-history gate** — **Done.** Merged via PR #117 on `dev`

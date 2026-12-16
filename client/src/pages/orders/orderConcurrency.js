@@ -3,6 +3,7 @@ import { api } from '../../api/client.js';
 import { heldMutationAttempts } from '../../offline/intentKeys.js';
 import { putOrderSnapshot } from '../../offline/receiptHistory.js';
 import { orderRef } from '../../utils/orderRef.js';
+import { WEBSITE } from '../../config/website.js';
 
 const STATUS_LABEL = {
   draft: 'Draft',
@@ -21,10 +22,11 @@ export function isStaleOrderWrite(err) {
  * Adopt the server's authoritative representation from a stale-write response. The
  * rejected intent is deliberately discarded: callers must never retry or merge it.
  */
-export async function handleStaleOrderWrite(err, { addToast, onCurrent } = {}) {
+export async function handleStaleOrderWrite(err, { addToast, onCurrent, website = WEBSITE } = {}) {
   if (!isStaleOrderWrite(err)) return false;
   const current = err.data.order;
-  await putOrderSnapshot(current).catch(() => {});
+  // The website stores no order (ADR 0027 #15): the snapshot write is a no-op there.
+  await putOrderSnapshot(current, { website }).catch(() => {});
   onCurrent?.(current);
   const status = STATUS_LABEL[current.status] || current.status;
   addToast?.(

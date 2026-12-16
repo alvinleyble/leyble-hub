@@ -143,6 +143,9 @@ export default function OrdersPage({ website = WEBSITE }) {
 
   const [orders, setOrders]       = useState([]);
   const [loading, setLoading]     = useState(true);
+  // The website only (ADR 0027 #15): the one line a failed read left, shown where the
+  // list would be. It has no stored history to show instead.
+  const [loadError, setLoadError] = useState('');
   // Slice 3.2 — true when the table below is being served from this device's own
   // synced order history because the server could not be reached.
   const [fromLocalHistory, setFromLocalHistory] = useState(false);
@@ -228,14 +231,14 @@ export default function OrdersPage({ website = WEBSITE }) {
       // any other queued order, so no separate check is needed here.
       const queuedOrders = records.filter((r) => r.entity_type === 'order' && r.status === 'queued' && r.receipt_number);
       const withReceipts = await Promise.all(queuedOrders.map(async (r) => {
-        const receipt = await getReceipt(r.receipt_number);
+        const receipt = await getReceipt(r.receipt_number, { website });
         return receipt ? { ...receipt, id: `local-${r.id}`, _unsynced: true } : null;
       }));
       setLocalUnsyncedOrders(withReceipts.filter(Boolean));
     } catch {
       // Best-effort only — a local listing failure here should not block the page.
     }
-  }, []);
+  }, [website]);
 
   useEffect(() => {
     loadLocalUnsyncedOrders();
@@ -263,6 +266,7 @@ export default function OrdersPage({ website = WEBSITE }) {
       return loadParkedOrders()
         .then(({ drafts: parked, fromCache }) => {
           setFromLocalHistory(fromCache);
+          setLoadError('');
           const matched = filterLocalHistory(parked, {
             statusTab: 'draft', fromDate, toDate, search: debouncedSearch,
           });
@@ -285,6 +289,7 @@ export default function OrdersPage({ website = WEBSITE }) {
     return api.get(`/orders?${params}`)
       .then((res) => {
         setFromLocalHistory(false);
+        setLoadError('');
         if (res && res.orders && res.pagination) {
           setOrders(res.orders);
           setTotalOrders(res.pagination.total);
@@ -299,7 +304,19 @@ export default function OrdersPage({ website = WEBSITE }) {
           setTotalPages(1);
         }
       })
-      .catch(async () => {
+      .catch(async (err) => {
+        // ADR 0027 #15 — the website keeps no order history, so there is no copy to
+        // show: the error says its one line where the list would be. A quiet re-read
+        // that fails leaves the rows on screen as they are.
+        if (website) {
+          setFromLocalHistory(false);
+          if (silent) return;
+          setOrders([]);
+          setTotalOrders(0);
+          setTotalPages(1);
+          setLoadError(err?.message || 'Failed to load orders');
+          return;
+        }
         // Slice 3.2 — the Orders Amnesia fix. This used to be a bare error toast that
         // left the directory empty, so relaunching the tablet during an outage erased
         // every past sale from view. The device now syncs the FULL order history ahead
@@ -322,7 +339,7 @@ export default function OrdersPage({ website = WEBSITE }) {
         }
       })
       .finally(() => { if (!silent) setLoading(false); });
-  }, [statusTab, fromDate, toDate, debouncedSearch, page, pageSize, addToast]);
+  }, [statusTab, fromDate, toDate, debouncedSearch, page, pageSize, addToast, website]);
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => { loadRef.current = load; }, [load]);
@@ -480,7 +497,7 @@ export default function OrdersPage({ website = WEBSITE }) {
       // result the moment it displayed — so a later outage had no snapshot to fall back
       // to and a live draft this device had opened moments earlier still failed offline.
       // Write it the same way OrderDetailPage.jsx does for every other order it sees.
-      putOrderSnapshot(full).catch(() => {});
+      putOrderSnapshot(full, { website }).catch(() => {});
       setResumeDraft(full);
     } catch (err) {
       // Captain decision 2026-09-02: a historical (already-synced) draft is locked to
@@ -488,7 +505,7 @@ export default function OrdersPage({ website = WEBSITE }) {
       // a real order. So the offline fallback here is OrderDetailPage.jsx's read-only
       // view (via its own local-snapshot fallback), never the editable draft form.
       const offlineOrMissing = err.status === 404 || !err.status;
-      if (offlineOrMissing && await getReceipt(o.id).catch(() => null)) {
+      if (offlineOrMissing && await getReceipt(o.id, { website }).catch(() => null)) {
         navigate(`/orders/${o.id}`);
         return;
       }
@@ -581,6 +598,7 @@ export default function OrdersPage({ website = WEBSITE }) {
       } catch (err) {
         let current = null;
         const stale = await handleStaleOrderWrite(err, {
+          website,
           onCurrent: (order) => { current = order; },
         });
         failed.push({
@@ -920,6 +938,10 @@ export default function OrdersPage({ website = WEBSITE }) {
       {/* Table */}
       {loading ? (
         <OrdersTableSkeleton />
+      ) : loadError ? (
+        <p role="alert" data-testid="orders-load-error" className="text-center text-slate-700 text-base py-20">
+          {loadError}
+        </p>
       ) : filteredOrders.length === 0 && visibleLocalUnsyncedOrders.length === 0 ? (
         <p className="text-center text-slate-500 text-base py-20">
           {orders.length === 0

@@ -2,7 +2,8 @@ import { ensureStationRegistered, getReceiptIdentity } from './station.js';
 import { drainOutbox, waitingCount } from './outbox.js';
 import { resetOfflineAdvisory } from './advisory.js';
 import { nativeStore } from './nativeStore.js';
-import { runSync } from './sync.js';
+import { runSync, removeStoredOrderHistory } from './sync.js';
+import { loadCatalogue } from './catalogue.js';
 import { screenProductMutations } from './productMutations.js';
 import { startForegroundOrderSync, stopForegroundOrderSync } from './foregroundOrderSync.js';
 import { startStuckRecordCleanup } from './stuckRecordCleanup.js';
@@ -46,6 +47,15 @@ const RECONFIRM_INTERVAL_MS = 10 * 60_000;
 let timer = null;
 let lastConfirmedAt = 0;
 let lifecycleGeneration = 0;
+
+// What a start and a reconnect bring up to date. A tablet syncs (Slice 3.2): its first
+// setup, then deltas. The website (ADR 0027 #15) has no first setup and keeps no order
+// history, so all it does is refresh the held catalogue copy the way that sync used to,
+// in the background, with nothing waiting on it.
+function bringUpToDate(trigger, website) {
+  if (website) return loadCatalogue().catch(() => {});
+  return runSync({ trigger }).catch(() => {});
+}
 
 /**
  * Called once the user is signed in and a profile is chosen.
@@ -99,10 +109,16 @@ export async function startOfflineCore({ label, website = WEBSITE } = {}) {
   // Slice 3.2 — sync on login. Fire-and-forget: the app is not held up by it (a first
   // setup gates only its own reference pull, via useSyncGate in App.jsx), and a device
   // with no line yet simply syncs nothing and tries again on the next reconnect.
-  runSync({ trigger: 'login' }).catch(() => {});
-  // ADR 0019 — app-wide, orders-only foreground delta. This starts at the signed-in
-  // shell, so Inventory/Customers/etc. stay just as aware as the Orders screen.
-  startForegroundOrderSync();
+  bringUpToDate('login', website);
+  if (website) {
+    // ADR 0027 #15 — a browser that ran the first setup before the website stopped having
+    // one: what it stored is removed. Nothing reads it, so nothing waits on this.
+    removeStoredOrderHistory().catch(() => {});
+  } else {
+    // ADR 0019 — app-wide, orders-only foreground delta. This starts at the signed-in
+    // shell, so Inventory/Customers/etc. stay just as aware as the Orders screen.
+    startForegroundOrderSync();
+  }
 
   async function runDrainPass() {
     try {
@@ -165,7 +181,7 @@ export async function startOfflineCore({ label, website = WEBSITE } = {}) {
     startOfflineCore.listening = true;
     window.addEventListener('online', () => {
       runDrainPass();
-      runSync({ trigger: 'reconnect' }).catch(() => {});
+      bringUpToDate('reconnect', website);
     });
   }
 
