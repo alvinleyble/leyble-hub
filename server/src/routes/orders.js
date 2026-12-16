@@ -5,6 +5,7 @@ const { logActivity } = require('../lib/activityLog');
 const { applyDeltaMap, isStockOut } = require('../lib/inventory');
 const { parseReceiptNumber, parseBareSequence } = require('../lib/receiptNumbers');
 const { assertIssuableStation } = require('../lib/personNumbers');
+const { isWebsiteRequest } = require('../lib/websiteClient');
 const {
   normalizeRequestKey, claimRequestKey, findByRequestKey, findByReceiptNumber,
   isDuplicateRequestKey, isDuplicateReceiptNumber,
@@ -809,7 +810,20 @@ router.get('/sync', async (req, res, next) => {
 //   created_at      the device's clock at Save — the sale time printed on the paper
 //                   the customer is holding, not the moment the outbox drained. Same
 //                   pattern as supplier_deliveries.received_at. No clock policing.
+// ADR 0027 #2 — the website makes no orders: not a new one, a new draft, or an order made
+// from a draft. Its client offers none of these; this is the backstop, like the one on
+// POST /stations/register. Editing and deleting an order or a draft stay open to it.
+function refuseWebsiteOrder(req, res) {
+  if (!isWebsiteRequest(req)) return false;
+  res.status(403).json({
+    error: 'Orders are made on the tablets.',
+    code: 'website_no_orders',
+  });
+  return true;
+}
+
 router.post('/', async (req, res, next) => {
+  if (refuseWebsiteOrder(req, res)) return;
   const {
     customer_id, notes, items = [], personnel = [], order_type = 'delivery', status,
     receipt_number, request_key, created_at, adjustment = 0, adjustment_reason,
@@ -1210,6 +1224,7 @@ router.patch('/:id', async (req, res, next) => {
 
 // POST /api/v1/orders/:id/finalize — turn a draft into a real Pending order
 router.post('/:id/finalize', async (req, res, next) => {
+  if (refuseWebsiteOrder(req, res)) return;
   let requestKey;
   try {
     requestKey = orderRequestKey(req);

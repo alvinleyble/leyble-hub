@@ -51,7 +51,7 @@ export default function SettingsList({
     profile: userName,
     printer: native ? <SavedPrinterName />
       : website ? 'Test print from this computer' : 'Set up in the Android app',
-    device: website ? 'No receipt numbers on the website'
+    device: website ? 'No receipt number'
       : !receiptSummary ? '' : (receiptSummary.series || 'Not set up yet'),
     about,
   };

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { lineWords, shownLines, showMore, statusLine } from '../../utils/arDashboard';
+import { WEBSITE } from '../../config/website';
 
 // The Dashboard's AR tab: one list of what is off between the AR and the SIVs, worst
 // first, matches left out. The server works out every line and its order
@@ -13,8 +14,12 @@ import { lineWords, shownLines, showMore, statusLine } from '../../utils/arDashb
 
 const CARD = 'bg-white rounded-xl border border-slate-200 overflow-hidden';
 
-/** Incoming › Check AR, where the app signs in to the AR and reads its statement. */
-export function ReadArNow({ className = '' }) {
+/**
+ * Incoming › Check AR, where the app signs in to the AR and reads its statement. Not on
+ * the website: the live AR opens only in the Android app (ADR 0027 #8).
+ */
+export function ReadArNow({ className = '', website = WEBSITE }) {
+  if (website) return null;
   return (
     <Link to="/incoming" state={{ openAr: true }} data-testid="dashboard-ar-read-now"
           className={`inline-flex items-center min-h-[48px] text-base font-semibold text-blue-700 underline

@@ -19,7 +19,11 @@
 //   - never a station: no POST /stations/register, no device letter, no receipt number,
 //     and no "+ New Order";
 //   - the version check is the server's website rule, not the Android build number;
-//   - Settings' printer part offers a test print over the browser's serial port.
+//   - Settings' printer part offers a test print over the browser's serial port;
+//   - (piece 2) a draft is never made into an order, the paper photo entry points are
+//     gone, and every save needs a connection: nothing is queued in the browser
+//     (`enqueue()` in offline/outbox.js sends at once), and a save that cannot reach the
+//     server says so (websiteSaveFailure below).
 //
 // Functions that branch on it take an explicit `website` argument defaulting to this
 // value, because the test loader stubs import.meta.env to {} (the switch reads off there)
@@ -36,3 +40,46 @@ export const WEBSITE = readFlag('VITE_WEBSITE');
 // number (a draft's Save, for instance): orders are made on the tablets.
 export const WEBSITE_NO_ORDERS_MESSAGE =
   'Orders are made on the tablets. The website can look at orders and change them, but not make new ones.';
+
+// ADR 0027 #9 — what the website says when a request did not reach the server. A save
+// never waits to be sent later, so "Nothing was saved" is the whole truth. A request
+// that went out and got no answer in time may still have landed: that one says so
+// differently, and trying again is safe (the same retry key rides on it).
+export const WEBSITE_NO_CONNECTION_MESSAGE = 'No connection. Nothing was saved.';
+export const WEBSITE_NO_CONNECTION_READ_MESSAGE = 'No connection.';
+export const WEBSITE_NO_ANSWER_MESSAGE = 'No answer from the server. Try again.';
+
+function reword(err, message) {
+  try {
+    Object.defineProperty(err, 'message', { value: message, configurable: true, writable: true });
+  } catch {
+    // A frozen error keeps its own words; friendlyMessage below still carries these.
+  }
+  err.friendlyMessage = message;
+  return err;
+}
+
+// The site's forwarder answers this code itself when the Hub's server could not be reached
+// (web/forwarder.js): to the page that is no connection, the same as its own line down.
+// So is a 502 or 503 that is not the Hub's own JSON: the host in front of the Hub (Render,
+// Northflank) answering for an app that is not running.
+export const HUB_UNREACHABLE = 'hub_unreachable';
+
+function hubNotReached(err) {
+  if (err.status !== 502 && err.status !== 503) return false;
+  return err.data?.code === HUB_UNREACHABLE || !err.data;
+}
+
+// A request's error, worded for the website: unchanged when the server answered (its own
+// reason is the message), else one of the lines above. `write` is whether it was a save.
+// Returns the same error.
+export function websiteNetworkFailure(err, { write = true } = {}) {
+  if (!err) return err;
+  if (err.status && !hubNotReached(err)) return err;
+  if (err.timedOut || err.name === 'AbortError') return reword(err, WEBSITE_NO_ANSWER_MESSAGE);
+  reword(err, write ? WEBSITE_NO_CONNECTION_MESSAGE : WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  if (write) err.websiteNotSaved = true;
+  return err;
+}
+
+export const websiteSaveFailure = (err) => websiteNetworkFailure(err, { write: true });

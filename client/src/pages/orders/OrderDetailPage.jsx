@@ -18,6 +18,8 @@ import { usePrintReceipt } from './usePrintReceipt';
 import { useShowEverything } from '../../config/showEverything';
 import PrinterPicker from './PrinterPicker';
 import { orderRef } from '../../utils/orderRef';
+import { WEBSITE } from '../../config/website';
+import { WEBSITE_OFFLINE_BANNER } from '../../components/ui/OfflineBanner';
 import {
   getReceipt, putOrderSnapshot, updateLocalOrder, transitionLocalOrder,
   canTransitionOffline, isOrderUnsynced,
@@ -148,7 +150,7 @@ function OrderDetailSkeleton() {
   );
 }
 
-export default function OrderDetailPage() {
+export default function OrderDetailPage({ website = WEBSITE }) {
   const { id } = useParams();
   const navigate = useNavigate();
   const { addToast } = useToast();
@@ -614,7 +616,9 @@ export default function OrderDetailPage() {
       {!unsynced && fromLocalSnapshot && (
         <div className="mb-4 flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-medium text-amber-900">
           <NavIcon name="clock" className="w-5 h-5 shrink-0" />
-          <span>Offline — showing this device's saved copy of this order. Status changes need a connection.</span>
+          <span>{website
+            ? WEBSITE_OFFLINE_BANNER
+            : "Offline — showing this device's saved copy of this order. Status changes need a connection."}</span>
         </div>
       )}
 

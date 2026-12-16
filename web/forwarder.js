@@ -70,8 +70,11 @@ function withoutAccessCookie(cookieHeader) {
     .join('; ');
 }
 
-function jsonError(status, error) {
-  return withSecurityHeaders(new Response(JSON.stringify({ error }), {
+// The code on the forwarder's own answer when the Hub's server could not be reached.
+export const HUB_UNREACHABLE = 'hub_unreachable';
+
+function jsonError(status, error, code) {
+  return withSecurityHeaders(new Response(JSON.stringify(code ? { error, code } : { error }), {
     status,
     headers: { 'Content-Type': 'application/json' },
   }));
@@ -115,7 +118,9 @@ export async function forwardToApi(request, env, { fetchImpl = fetch } = {}) {
       ...(hasBody ? { duplex: 'half' } : {}),
     });
   } catch {
-    return jsonError(502, 'The Hub server did not answer. Try again in a minute.');
+    // The request never got to the Hub's server. The code lets the page say so as it
+    // says a lost connection: nothing was saved (ADR 0027 #9).
+    return jsonError(502, 'The Hub server did not answer. Try again in a minute.', HUB_UNREACHABLE);
   }
   return withSecurityHeaders(upstream);
 }

@@ -68,12 +68,7 @@ export function WebSerialTestPanel({ serial }) {
   const ok = result?.status === SERIAL_SENT;
   return (
     <>
-      <p className="text-base text-slate-700">
-        Sends a test page to the store&rsquo;s receipt printer from this computer. Pair the
-        printer with the computer by Bluetooth first, then pick it in the list the browser
-        shows. Works in Chrome or Edge.
-      </p>
-      <div className="mt-4">
+      <div>
         <Button
           variant="secondary"
           className="w-full sm:w-auto"
