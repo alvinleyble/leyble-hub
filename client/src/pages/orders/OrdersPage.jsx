@@ -24,6 +24,7 @@ import { formatCardDateTime } from '../../utils/dateFormat';
 import { handleStaleOrderWrite, orderStatusLabel } from './orderConcurrency.js';
 import { useShowEverything } from '../../config/showEverything';
 import { WEBSITE } from '../../config/website';
+import { WEBSITE_OFFLINE_BANNER } from '../../components/ui/OfflineBanner';
 import {
   listRecords, subscribeOutbox, getReceipt, listReceipts, putOrderSnapshot,
   loadParkedOrders, discardLocalDraft,
@@ -492,7 +493,7 @@ export default function OrdersPage({ website = WEBSITE }) {
         return;
       }
       addToast(
-        err?.status ? (err.message || 'Failed to open draft.')
+        err?.status || website ? (err.message || 'Failed to open draft.')
                     : 'Offline — this draft is on the server and needs a connection to open.',
         'error'
       );
@@ -517,7 +518,7 @@ export default function OrdersPage({ website = WEBSITE }) {
       loadDrafts();
     } catch (err) {
       addToast(
-        err?.status ? (err.message || 'Failed to discard draft.')
+        err?.status || website ? (err.message || 'Failed to discard draft.')
                     : 'Offline — this draft is on the server and needs a connection to discard.',
         'error'
       );
@@ -694,7 +695,7 @@ export default function OrdersPage({ website = WEBSITE }) {
                         text-base font-medium text-amber-900`}>
           <NavIcon name="clock" className="w-5 h-5 shrink-0" />
           <span>
-            {statusTab === 'draft'
+            {website ? WEBSITE_OFFLINE_BANNER : statusTab === 'draft'
               ? "Offline — showing the drafts this device holds. Only drafts started here can be opened or edited."
               : "Offline — showing this device's saved order history. Status changes need a connection."}
           </span>

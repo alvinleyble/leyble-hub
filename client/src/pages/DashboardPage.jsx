@@ -10,6 +10,7 @@ import { PHP } from '../utils/money';
 import { LOW_STOCK_THRESHOLD, toneClass } from '../utils/statusBadges';
 import { Skeleton, SkeletonGroup } from '../components/ui/Skeleton';
 import OfflineBanner from '../components/ui/OfflineBanner';
+import { WEBSITE } from '../config/website';
 import { formatCardDateTime } from '../utils/dateFormat';
 import {
   describeVerdict, describeProgress, periodLabels, formatDay, formatAsOf, dayOfMonth, monthLabel,
@@ -900,7 +901,7 @@ const offlineLink = (
   </Link>
 );
 
-export default function DashboardPage() {
+export default function DashboardPage({ website = WEBSITE }) {
   const [data, setData]       = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState('');
@@ -977,13 +978,16 @@ export default function DashboardPage() {
     return (
       <Page wide={false}>
         <PageHeader title="Dashboard" />
-        <OfflineBanner message="No connection, and this device has no dashboard figures saved yet.">
+        <OfflineBanner keepMessage message="No connection, and this device has no dashboard figures saved yet.">
           {offlineLink}
         </OfflineBanner>
-        <p className="text-base text-slate-600">
-          Taking orders works with no internet. Figures here fill in the next time this
-          tablet reaches the server.
-        </p>
+        {/* ADR 0027 — the website takes no orders and keeps nothing offline. */}
+        {!website && (
+          <p className="text-base text-slate-600">
+            Taking orders works with no internet. Figures here fill in the next time this
+            tablet reaches the server.
+          </p>
+        )}
         <button onClick={() => load()} className="mt-4 text-blue-700 underline text-base min-h-[48px]">
           Try again
         </button>

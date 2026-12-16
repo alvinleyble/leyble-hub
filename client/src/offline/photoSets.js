@@ -34,7 +34,9 @@ import { listPrepared, loadPrepared, releasePrepared, removePrepared, takePrepar
 //                and its trip — 'waiting' (not on the server yet), 'sent', 'gone' (the
 //                file went, or the server would not keep it). A photo taken here and
 //                sent is deleted from this device (keep_file false): the server has it,
-//                and the device that enters it downloads it
+//                and the device that enters it downloads it. A photo the server took out
+//                of the set as a paper already entered is 'gone' too (why 'entered'), so
+//                the count below never includes it
 //   closing      { how: 'entered'|'thrown', discard: [photo ids] } — a close not sent yet
 //   told_count   the photo count the server was last told (photoCount below)
 //   closed_elsewhere  the server refused a photo of this held set because another device
@@ -56,6 +58,10 @@ import { listPrepared, loadPrepared, releasePrepared, removePrepared, takePrepar
 const recordKey = (key) => `${PHOTO_SET_PREFIX}${key}`;
 const UPLOAD_TIMEOUT_MS = 60_000;
 const DOWNLOAD_TIMEOUT_MS = 60_000;
+// Taking papers out deletes their photos' bytes on the server, one after another: given
+// the app's usual 5 seconds, a larger one would be told "failed" here while the server
+// went on and took the photos out.
+const DROP_TIMEOUT_MS = 60_000;
 
 /** How many photos the server is told the set has: one more while still being taken. */
 export const photoCount = (rec) => rec.photos.filter((p) => p.state !== 'gone').length + (rec.taking ? 1 : 0);
@@ -586,12 +592,16 @@ export async function openSet(set, { takeOver = false } = {}) {
   // session, and only a photo it does not have yet is downloaded.
   const ahead = await takePrepared(set.key);
   if (ahead) {
+    // Released only when it did not become the session. Once it has, the set stays taken:
+    // a read-ahead pass still working on it would otherwise keep its copy again, beside
+    // the session, and that copy's end would delete photo files the session uses.
+    let out = null;
     try {
-      const out = await adoptPrepared(ahead, set, serverSet, local);
-      if (out) return out;
+      out = await adoptPrepared(ahead, set, serverSet, local);
     } finally {
-      releasePrepared(set.key);
+      if (!out) releasePrepared(set.key);
     }
+    if (out) return out;
   }
   const got = [];
   for (const p of (serverSet.photos || []).filter((x) => !x.removed_at)) {
@@ -647,7 +657,7 @@ async function adoptPrepared(ahead, set, serverSet, local) {
       : { ...pg, id: local[i - got.length].id, photo_id: null, added_at: local[i - got.length].added_at || pg.added_at }));
   const order = (pg) => (want.has(pg.photo_id) ? want.get(pg.photo_id) : photos.length);
   const pages = [...keep, ...added].sort((a, b) => order(a) - order(b));
-  const { ready: _r, updated_at: _u, ...rest } = ahead;
+  const { ready: _r, updated_at: _u, enteredKept: _k, ...rest } = ahead;
   // The session first, then the copy read ahead goes: the second readings never find the
   // pages in neither (they would let a photo go that is still being read).
   const session = await saveSession({ ...rest, set: { key: set.key, id: set.id }, created_at: serverSet.taken_at || ahead.created_at, pages });
@@ -664,17 +674,46 @@ async function adoptPrepared(ahead, set, serverSet, local) {
   return { sessionId: session.id };
 }
 
+/** This device is still taking photos for the set, or has one of its photos still to send. */
+async function stillSending(key) {
+  await mirrorSessions().catch(() => {});
+  const rec = await loadRecord(key);
+  return Boolean(rec && (rec.taking || rec.photos.some((p) => p.state === 'waiting')));
+}
+
+/**
+ * Photos the server took out of a set as already entered: this device's record of the set
+ * stops counting them, as the server's own photo count already has. Left counted, the next
+ * count this device says (a photo added, or its first after opening the set) would be that
+ * many too high, and every other device would list the set as still arriving for good.
+ */
+async function stopCounting(key, photoIds) {
+  const gone = new Set(photoIds);
+  const takenOut = (p) => p.state !== 'gone' && gone.has(p.photo_id);
+  const rec = await loadRecord(key);
+  if (!rec || !rec.photos.some(takenOut)) return;
+  await update(rec, (cur) => ({ ...cur, photos: cur.photos.map((p) => (takenOut(p) ? { ...p, state: 'gone', why: 'entered' } : p)) }));
+  runPhotoSets().catch(() => {});
+}
+
 /**
  * Ask the server to take out of a set the papers found to be SIVs already entered,
  * nothing in doubt (photo/enteredDuplicates.js cleanDuplicates; the server checks each
  * again, lib/photoSets.js dropEntered). Needs a connection; refused or unanswered, the
  * papers simply stay in the review.
- * @param {{ id }} set
+ *
+ * Never asked while this device still has a photo of the set to send (`sending`): the
+ * server takes nothing out of a set whose photos are not all in, and a set emptied before
+ * its last photo arrived would close without it.
+ * @param {{ key, id }} set
  * @param {Array<{ photoIds, figures }>} found
- * @returns {Promise<{ removed: number[], count: number, closed: boolean } | null>}
+ * @returns {Promise<{ removed: number[], count: number, closed: boolean, kept: number[][], sending?: true } | null>}
+ *   `kept`: the photos of each paper the server looked at and kept (asked again, it would
+ *   only keep it again)
  */
 export async function dropEnteredPapers(set, found, device = null) {
   if (!set?.id || !found.length || !io.online()) return null;
+  if (await stillSending(set.key)) return { removed: [], count: 0, closed: false, kept: [], sending: true };
   try {
     const out = await io.request(`/incoming/photo-sets/${set.id}/drop-entered`, {
       method: 'POST',
@@ -682,11 +721,18 @@ export async function dropEnteredPapers(set, found, device = null) {
         device_key: device || await deviceKey(),
         papers: found.map((f) => ({ photo_ids: f.photoIds, figures: f.figures })),
       }),
+      timeoutMs: DROP_TIMEOUT_MS,
     });
+    const removed = Array.isArray(out?.removed) ? out.removed : [];
+    const answers = Array.isArray(out?.papers) ? out.papers : [];
+    const closed = Boolean(out?.closed);
+    if (removed.length && !closed) await stopCounting(set.key, removed).catch(() => {});
     return {
-      removed: Array.isArray(out?.removed) ? out.removed : [],
-      count: (out?.papers || []).filter((p) => p.removed).length,
-      closed: Boolean(out?.closed),
+      removed,
+      count: answers.filter((p) => p.removed).length,
+      closed,
+      // The server answers the papers in the order asked.
+      kept: found.filter((_, i) => answers[i] && !answers[i].removed).map((f) => f.photoIds),
     };
   } catch {
     return null;

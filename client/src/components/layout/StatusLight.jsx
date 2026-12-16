@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { V25_OFFLINE_CORE } from '../../config/features.js';
+import { WEBSITE } from '../../config/website.js';
 import { useOfflineStatus } from '../../offline/status.js';
 import { useSyncActivity } from '../../offline/sync.js';
 import { useArDailyFailure } from '../../offline/arDaily.js';
@@ -62,9 +63,10 @@ export function lightStatus({
 }
 
 // Gated before any hook runs, so a build with the offline core off does not poll the
-// outbox for a light nobody sees.
-export default function StatusLight() {
-  return V25_OFFLINE_CORE ? <StatusLightButton /> : null;
+// outbox for a light nobody sees. Never on the website (ADR 0027 #9): it keeps nothing
+// waiting to send, so a light counting what waits has nothing true to say there.
+export default function StatusLight({ website = WEBSITE }) {
+  return V25_OFFLINE_CORE && !website ? <StatusLightButton /> : null;
 }
 
 // Exported for tests, which cannot switch the build flag on (see CLAUDE.md).

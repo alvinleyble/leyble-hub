@@ -20,7 +20,9 @@
 //                        closed }: take out the papers that are SIVs already entered, read
 //                        the same by both readers and equal in every figure (migration
 //                        075, lib/enteredDuplicate.js checks each again); a set left with
-//                        nothing closes as thrown away. 409 held / set_closed as above
+//                        nothing closes as thrown away. 409 held / set_closed as above;
+//                        409 arriving while its photos are not all in (fewer than its
+//                        photo_count, or no photo_count said): nothing is taken out
 //
 // Every set listed carries `entered_removed`, how many papers were taken out that way.
 //
@@ -41,10 +43,12 @@ const fail = (res) => res.status(500).json({ error: 'That did not work. Try agai
 
 const HELD = 'These photos are open on another device.';
 const CLOSED = 'These photos were already entered or thrown away.';
+const ARRIVING = 'These photos are still arriving.';
 
 function refused(res, r) {
   if (r.status === 404) return res.status(404).json({ error: 'Photo set not found', code: 'not_found' });
   if (r.code === 'held') return res.status(409).json({ error: HELD, code: 'held', holder: r.holder || null });
+  if (r.code === 'arriving') return res.status(409).json({ error: ARRIVING, code: 'arriving' });
   return res.status(409).json({ error: CLOSED, code: 'set_closed' });
 }
 

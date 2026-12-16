@@ -1,5 +1,10 @@
 import React from 'react';
 import NavIcon from '../layout/NavIcon';
+import { WEBSITE } from '../../config/website';
+
+// ADR 0027 #9 — the website keeps nothing to send later, so its banner never promises
+// that changes will sync: it says only that this is the last copy held.
+export const WEBSITE_OFFLINE_BANNER = 'No connection · Showing the last copy held';
 
 // ADR 0015 §9 — the calm amber banner every read-only-offline screen wears.
 //
@@ -25,9 +30,16 @@ function formatCachedAt(value) {
  * @param {string}  [message]   the lead sentence; defaults to §9's exact wording
  * @param {string}  [cachedAt]  ISO timestamp of the copy being shown
  * @param {node}    [children]  actions (e.g. a button through to Outgoing Orders)
+ * @param {boolean} [keepMessage] on the website, show `message` as given (one that
+ *                              promises no sync); otherwise the website's own line
  */
-export default function OfflineBanner({ message, cachedAt, children, className = '' }) {
+export default function OfflineBanner({
+  message, cachedAt, children, className = '', keepMessage = false, website = WEBSITE,
+}) {
   const stamp = formatCachedAt(cachedAt);
+  const lead = website && !keepMessage
+    ? WEBSITE_OFFLINE_BANNER
+    : (message || 'Viewing offline data · Changes sync when connected');
 
   return (
     <div
@@ -38,7 +50,7 @@ export default function OfflineBanner({ message, cachedAt, children, className =
       <NavIcon name="offline" className="w-7 h-7 shrink-0 text-amber-800" />
       <div className="min-w-0 flex-1">
         <p className="text-base font-semibold text-amber-900">
-          {message || 'Viewing offline data · Changes sync when connected'}
+          {lead}
         </p>
         {stamp && (
           <p className="text-sm text-amber-800 mt-0.5">

@@ -173,7 +173,9 @@ test('a server that does not answer is a 502 with words, not a hang or a blank',
     { fetchImpl: async () => { throw new TypeError('fetch failed'); } },
   );
   assert.equal(res.status, 502);
-  assert.match((await res.json()).error, /did not answer/);
+  const body = await res.json();
+  assert.match(body.error, /did not answer/);
+  assert.equal(body.code, 'hub_unreachable', 'the page reads it as no connection (ADR 0027 #9)');
 });
 
 test('the server address is used as set, with or without a trailing slash', async () => {

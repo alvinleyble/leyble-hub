@@ -1,9 +1,10 @@
 # The Website: a Back-office Client on Cloudflare, Never a Station
 
-**Status:** Settled (2026-12-17). Piece 1 of 6 built; pieces 2–6 to come, each on the owner's word.  
+**Status:** Settled (2026-12-17). Pieces 1 and 2 of 6 built; pieces 3–6 to come, each on the owner's word.  
 **Origin:** The owner, 2026-12-17: "i want to start a website client for leyble-hub, currently we only have android. i have a domain leyblestore.com, we can have hub.leyblestore.com subdomain for it." The plan was settled question by question; the answers are quoted below.  
 **Amends:** [ADR 0011](0011-tablets-as-stations-browser-as-dev-tier.md) — the browser is no longer only a development tier: the website is a second production client. What ADR 0011 settled about stations stands, and is made stricter for the website: it is never a station.  
 **Code (piece 1):** the switch [`client/src/config/website.js`](../../client/src/config/website.js); the site [`web/worker.js`](../../web/worker.js), [`web/forwarder.js`](../../web/forwarder.js) and [`web/wrangler.jsonc`](../../web/wrangler.jsonc); the server's side [`server/src/lib/websiteClient.js`](../../server/src/lib/websiteClient.js), [`server/src/lib/allowedOrigins.js`](../../server/src/lib/allowedOrigins.js), the version rule in [`server/src/middleware/version.js`](../../server/src/middleware/version.js) and the backstop in `POST /stations/register` ([`server/src/routes/stations.js`](../../server/src/routes/stations.js)); the test print [`client/src/utils/webSerialPrinter.js`](../../client/src/utils/webSerialPrinter.js) and [`client/src/pages/settings/PrinterSection.jsx`](../../client/src/pages/settings/PrinterSection.jsx). Tests: [`client/test/website-client.test.mjs`](../../client/test/website-client.test.mjs), [`server/test/website-client.test.js`](../../server/test/website-client.test.js), [`web/test/worker.test.mjs`](../../web/test/worker.test.mjs).  
+**Code (piece 2):** the words and the no-connection rule in [`client/src/config/website.js`](../../client/src/config/website.js), applied in [`client/src/api/client.js`](../../client/src/api/client.js); `enqueue()`'s website branch in [`client/src/offline/outbox.js`](../../client/src/offline/outbox.js); the draft form in [`client/src/pages/orders/OrderCreateModal.jsx`](../../client/src/pages/orders/OrderCreateModal.jsx); the backstop `refuseWebsiteOrder` in [`server/src/routes/orders.js`](../../server/src/routes/orders.js); the forwarder's `hub_unreachable` in [`web/forwarder.js`](../../web/forwarder.js). Tests: [`client/test/website-limits.test.mjs`](../../client/test/website-limits.test.mjs), and piece 2's part of the three files above.  
 **Owner's steps:** [docs/operations/website.md](../operations/website.md).
 
 ## Context
@@ -43,14 +44,22 @@ the rest is recorded so later pieces start from it.
    Built in piece 1: the website build of the same client, with the tablet layout as it is
    (decision 14 below) — nothing was fixed for computer width, because the screens checked at
    1440 wide (sign-in, Dashboard, Outgoing Orders, Settings > Printer) showed nothing broken.
+   **Piece 2** walked Dashboard, Outgoing Orders, an order and its Edit, Incoming Supplies and
+   its typed SIV form, Inventory, Customers and Settings at 1440 and 1920 wide: the pages keep
+   their width and centre, nothing overlaps or is cut off, so again nothing was changed.
 2. **No new orders on the website.** "ideally the website user isn't gonna create new orders,
    but editing orders should be possible. deleting should be possible, editing and deleting
    drafts should be possible but they cannot create order on the drafted order."
    **Built in piece 1:** the website never takes a receipt letter and never issues a receipt
-   number (below), and "+ New Order" is not shown. A draft cannot become an order on the
-   website — that limit, and the others (photo taking, saving without a connection), are
-   **piece 2**. Until then a draft's Save on the website is refused by the receipt-number
-   guard with the words "Orders are made on the tablets…", rather than made into an order.
+   number (below), and "+ New Order" is not shown.
+   **Built in piece 2:** a draft opens in the same form with **Save draft** where the tablet
+   has Create Order, and with Discard; it saves the draft as a draft (`PATCH`) and never
+   finalizes it, and the form never starts a draft of its own. An existing order is edited
+   with Save Changes as on the tablet (`PATCH` with its revision; no receipt number is asked
+   for). A real order is never removed in this app, only cancelled; Cancel Order works from
+   the website as on the tablet, and a draft's Discard deletes it. The server backs this up:
+   `POST /orders` and `POST /orders/:id/finalize` from a website request answer
+   `403 website_no_orders`, so even an old open tab cannot make an order.
 3. **One sign-in per account at a time stays** (ADR 0017 #8): "thats ok-single session
    stays." Signing in on the website signs that account out of its tablet.
 4. **Incoming Supplies: entering SIVs from "To enter", no photos added** — "pc user will take
@@ -66,9 +75,22 @@ the rest is recorded so later pieces start from it.
    SIV's photos to the computer to drag into the chat. **Piece 5.**
 8. **The AR on the website shows only what the daily reading and the tablets read** (AR tab,
    each SIV's check). The live AR screen cannot exist on a website: a browser does not let one
-   site read another site's page.
+   site read another site's page. **Built in piece 2:** Incoming's **Check AR** and the AR
+   tab's **Read AR now** (both open the live AR) are not shown on the website.
 9. **The website needs a connection.** Without one it says so and saves nothing; nothing waits
-   unsent in the browser (browser storage can be wiped, ADR 0007). **Piece 2.**
+   unsent in the browser (browser storage can be wiped, ADR 0007). **Built in piece 2:**
+   `enqueue()` on the website sends the write at once and stores nothing — no outbox record,
+   no `$ref` for later; a write that depends on another (a customer quick-made with her
+   prices) resolves from the answer just received. A save that does not reach the server
+   fails on the spot with **"No connection. Nothing was saved."**; one that timed out, which
+   may have landed, says **"No answer from the server. Try again."**; a refusal shows the
+   server's own reason. "Not reached" is the browser's own network failure, or the
+   forwarder's `502` with `code: 'hub_unreachable'` (it could not reach the Hub's server), or
+   a 502/503 with no Hub answer in it (the host answering for a stopped server). Nothing on
+   the website offers what cannot happen there: no connection light or waiting count
+   (`StatusLight`), no "Resume offline session", no remembered-accounts switcher, no unsent
+   banner at sign-in, and a held copy shown when the line is down says only
+   "No connection · Showing the last copy held".
 10. **"Read now" on the website's AR tab:** the server signs in to the AR and reads on the spot
     (ADR 0021's flow, started on request; one reading at a time; the daily reading keeps
     running; a refused password stops readings as today). This changes decision 8 on that one
@@ -98,6 +120,17 @@ the rest is recorded so later pieces start from it.
     **Built in piece 1:** the steps, and no workers.dev or preview address that could go
     around the gate.
 14. **Layout: the tablet layout as it is,** fixing only what looks broken at computer width.
+
+### Photos and words (piece 2)
+
+- **No photo taking or adding on the website.** "+ New SIV" lists **Type** only (no Camera,
+  no Gallery), and a truckload has no "Add papers by photo". Only the entry points changed:
+  the photos a truckload already holds still show, and To enter and its sets are untouched
+  (piece 3).
+- **Words:** no explaining sentence on a website screen unless it is an error, and short
+  labels. The printer card is the **Test print** button and its result line; Settings >
+  This device reads "Receipt number: None"; Profile has no receipt-number sentence and no
+  "Switch account".
 
 ### How piece 1 is built
 
@@ -182,7 +215,13 @@ the rest is recorded so later pieces start from it.
 
 - **The Android build is unchanged.** It never sets `VITE_WEBSITE`, so it never takes any
   website branch; the server's Android rule and station registration are as before, and the
-  tests pin both sides.
+  tests pin both sides. Piece 2 holds to it too: the server's order refusals read only the
+  forwarder's mark with no Bearer, which an Android request never matches, and the
+  forwarder's `hub_unreachable` code is read only in the website build.
+- **Typing an SIV on the website still fails at Confirm SIV** (piece 1's state, left as it
+  is): a typed SIV takes a device-issued delivery reference, the website has no device letter
+  to issue one under, and the form shows the tablet's "not been given a receipt station
+  number yet" message. Entering SIVs on the website is piece 3's.
 - **Signing in on the website signs that account out of its tablet** (ADR 0017 #8). The tablet
   is asked to sign in again on its next request; nothing it holds is lost.
 - **A tab left open runs the code it loaded** until it is reloaded. The server lets it through

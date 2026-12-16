@@ -41,7 +41,10 @@ import { isRemoveDue } from '../utils/photoDays.js';
 // `photo_id` is the server's id for the page's photo; Confirm sends the ids with each SIV.
 // A page downloaded from a "To enter" set (offline/photoSets.js) is on the server
 // already: it carries its `photo_id`, is never sent again, and its reading request says
-// which paper the page is (the server kept it unread, as a 'page').
+// which paper the page is (the server kept it unread, as a 'page'). When the server no
+// longer has that photo (404) it left its set there — taken out as already entered, or the
+// set entered or thrown away on another device — and the page is not sent again either:
+// 'off' with why 'removed'.
 
 export const RETRY_AFTER_MS = 2 * 60 * 1000;
 // Longer than the server waits for its reader (90 s, tried twice): a reading is slow by
@@ -141,7 +144,10 @@ async function readPhotoBytes(photo) {
 // The sets read here: the read sessions, and the "To enter" sets read ahead while they
 // wait (offline/readAheadStore.js) — whose pages are asked for their second reading the
 // same way, before anyone opens them.
-const allSessions = async () => [...await listSessions(), ...await listPrepared()];
+// A set read ahead is marked `ahead`: its requests say so, and the server answers one it
+// already paid for and could not use from that call instead of paying again — every device
+// reads ahead, so each would otherwise pay for the same failure.
+const allSessions = async () => [...await listSessions(), ...(await listPrepared()).map((s) => ({ ...s, ahead: true }))];
 const defaultIo = () => ({ readBytes: readPhotoBytes, sessions: allSessions, request: (...a) => api.request(...a), online: () => checkIsOnline() });
 let io = defaultIo();
 /** Tests only: stand-ins for the photo file, the sessions, the server and the line. */
@@ -215,7 +221,9 @@ async function sendPage(session, page, record) {
   try {
     const out = await io.request(`/incoming/photos/${r.photo_id}/reading`, {
       // Which paper it is, for a page the server kept unread ("To enter").
-      method: 'POST', body: JSON.stringify({ kind: 'siv', page_n: counter?.n ?? null, page_of: counter?.of ?? null }), timeoutMs: READING_TIMEOUT_MS,
+      method: 'POST',
+      body: JSON.stringify({ kind: 'siv', page_n: counter?.n ?? null, page_of: counter?.of ?? null, ...(session.ahead ? { ahead: true } : {}) }),
+      timeoutMs: READING_TIMEOUT_MS,
     });
     if (out?.reading) return { ...r, state: 'done', reading: out.reading, why: null, next_at: null };
     const why = out?.no_reading || 'unusable';
@@ -224,6 +232,10 @@ async function sendPage(session, page, record) {
     return { ...r, state: 'stopped', why };
   } catch (err) {
     if (offlineError(err)) return { ...r, offline: true };
+    // A page from a "To enter" set whose photo is gone from the server left its set there:
+    // taken out as already entered, or its set entered or thrown away on another device.
+    // It is never sent again — it would be kept as a photo of no set, and read again.
+    if (err.status === 404 && page.photo_id) return { ...r, state: 'off', why: 'removed' };
     if (err.status === 404) return { ...r, photo_id: null, state: 'waiting', why: null }; // the photo went: send it again
     return { ...r, state: 'waiting', why: 'unreachable', next_at: Date.now() + RETRY_AFTER_MS };
   }
@@ -256,14 +268,16 @@ export function runSecondReadings() {
  * request and is kept on the server whatever the second reader answers, so the page is
  * done on any answer but "out of reach". It never waits on a person and never holds an
  * SIV: nothing on the review screen reads this record.
+ * `ahead`: asked for a set read ahead. `fromSet`: the page came from a "To enter" set.
  */
-async function askManifestReading(record) {
+async function askManifestReading(record, { ahead = false, fromSet = false } = {}) {
   try {
     const out = await io.request(`/incoming/photos/${record.photo_id}/reading`, {
       method: 'POST',
       body: JSON.stringify({
         kind: 'manifest', device_reading: record.device_reading || null,
         page_n: record.device_reading?.page?.n ?? null, page_of: record.device_reading?.page?.of ?? null,
+        ...(ahead ? { ahead: true } : {}),
       }),
       timeoutMs: READING_TIMEOUT_MS,
     });
@@ -275,6 +289,8 @@ async function askManifestReading(record) {
     if (offlineError(err)) return { offline: true };
     // An older server reads no manifest page: the photo is kept, as it was there before.
     if (err.status === 400) return { ...record, state: 'done', why: 'off', next_at: null };
+    // A "To enter" set's photo that left its set on the server: never sent again (sendPage).
+    if (err.status === 404 && fromSet) return { ...record, state: 'done', why: 'removed', next_at: null };
     if (err.status === 404) return { ...record, photo_id: null, state: 'waiting', why: null, next_at: null }; // the photo went: send it again
     return { ...record, state: 'waiting', why: 'unreachable', next_at: Date.now() + RETRY_AFTER_MS };
   }
@@ -344,7 +360,7 @@ async function onePass() {
     for (const page of pages.filter((p) => p.kind === 'manifest' && kept.has(p.id))) {
       const held = records.get(page.id);
       if (!held || held.state !== 'waiting' || !held.photo_id || !due(held)) continue;
-      const out = await askManifestReading(held);
+      const out = await askManifestReading(held, { ahead: Boolean(session.ahead), fromSet: Boolean(page.photo_id) });
       if (out.offline) return;
       if (!(await stillThere(session.id, page.id))) {
         // Entered meanwhile (settleSecondReadings kept the record): it is done now.
