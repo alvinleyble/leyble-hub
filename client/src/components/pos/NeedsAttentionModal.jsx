@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { api } from '../../api/client';
 import {
   listNeedsAttention, repointRecord, isParkedForServerError, isProductCodeClash, isProductCreate,
+  isRefusedPaper, removeRefusedPaper,
 } from '../../offline/outbox';
 import ProductCodeClashCard from './ProductCodeClashCard.jsx';
 import { getReceipt } from '../../offline/receiptHistory';
@@ -33,6 +34,14 @@ function productRefusalReason(rec) {
     + 'product is already on the server it is used; if anything differs, you will be asked.';
 }
 
+// An SIV or a load manifest has no customer: the server refused the paper itself (most
+// often a Delivery No already entered), so it is sent again or removed.
+const paperName = (rec) => (rec.entity_type === 'load_manifest' ? 'load manifest' : 'SIV');
+
+function paperRefusalReason(rec) {
+  return `The server did not take this ${paperName(rec)}: ${rec.last_error || 'Unknown validation error'}`;
+}
+
 const SERVER_ERROR_REASON =
   'The server kept having an error while saving this. It is not a problem with the sale’s details — '
   + 'once the server is fixed, send it again as is.';
@@ -58,10 +67,16 @@ async function withCustomerNames(list) {
 // A record moved aside because the server kept failing on it (not refused for its
 // data) gets no picker: nothing about it needs changing, so it is sent again as is.
 //
+// An SIV or load manifest the server refused gets no picker either: it has no customer.
+// It is sent again as is (a resend of a save that did go in is recognised and clears
+// itself) or removed — the server refused it, so it holds nothing of it and added
+// nothing to stock.
+//
 // Invariants:
-// - Never discard, never auto-resolve. (The one exception is a fixed set of five,
-//   removed on three named devices at the owner's instruction of 2026-11-25 —
-//   ADR 0020, offline/stuckRecordCleanup.js. Nothing in this list removes anything.)
+// - Never discard, never auto-resolve. (Two exceptions: a fixed set of five, removed on
+//   three named devices at the owner's instruction of 2026-11-25 — ADR 0020,
+//   offline/stuckRecordCleanup.js; and a refused paper a person chooses to remove here,
+//   removeRefusedPaper in offline/outbox.js. Nothing else in this list removes anything.)
 //
 // `onShowSyncDetails`, when given, adds a footer button that opens the read-only sync
 // details (StatusLight passes it: a red light opens this list, not the popup).
@@ -79,6 +94,8 @@ export default function NeedsAttentionModal({ onClose, onShowSyncDetails }) {
   const [queries, setQueries] = useState({});
   const [openDropdownId, setOpenDropdownId] = useState(null);
   const [savingId, setSavingId] = useState(null);
+  // The refused paper whose Remove is waiting for its second tap.
+  const [confirmRemoveId, setConfirmRemoveId] = useState(null);
   const blurTimerRef = useRef(null);
 
   const loadAttentionList = async () => {
@@ -152,9 +169,27 @@ export default function NeedsAttentionModal({ onClose, onShowSyncDetails }) {
     undefined,
     isProductCreate(record)
       ? `${record.payload?.name || 'Product'} queued to send again as is.`
-      : `Receipt ${record.receipt_number || record.id} queued to send again as is.`,
+      : isRefusedPaper(record)
+        ? `${record.receipt_number || paperName(record)} queued to send again as is.`
+        : `Receipt ${record.receipt_number || record.id} queued to send again as is.`,
     'Failed to send the receipt again.',
   );
+
+  const handleRemovePaper = async (record) => {
+    setSavingId(record.id);
+    try {
+      await removeRefusedPaper(record.id);
+      setConfirmRemoveId(null);
+      addToast(`${record.receipt_number || paperName(record)} removed from this list.`, 'success');
+      const updated = await withCustomerNames(await listNeedsAttention());
+      setRecords(updated);
+      if (updated.length === 0 && !arFailure) onClose?.();
+    } catch (err) {
+      addToast(err.message || 'Failed to remove it.', 'error');
+    } finally {
+      setSavingId(null);
+    }
+  };
 
   return (
     <div
@@ -223,6 +258,7 @@ export default function NeedsAttentionModal({ onClose, onShowSyncDetails }) {
               const total = items.reduce((sum, item) => sum + (Number(item.quantity || 0) * Number(item.unit_price || 0)), 0);
               const serverError = isParkedForServerError(rec);
               const productCreate = isProductCreate(rec);
+              const refusedPaper = isRefusedPaper(rec);
 
               return (
                 <div
@@ -256,10 +292,69 @@ export default function NeedsAttentionModal({ onClose, onShowSyncDetails }) {
                   <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-3 text-sm font-semibold text-amber-200">
                     {serverError ? SERVER_ERROR_REASON
                       : productCreate ? productRefusalReason(rec)
-                        : formatRefusalReason(rec.last_error)}
+                        : refusedPaper ? paperRefusalReason(rec)
+                          : formatRefusalReason(rec.last_error)}
                   </div>
 
-                  {serverError || productCreate ? (
+                  {refusedPaper ? (
+                  <div className="space-y-3" data-testid={`attention-paper-${rec.id}`}>
+                    <p className="text-base text-v2-text">
+                      Nothing from it was added to stock. Send it again to check, or remove it from this list.
+                    </p>
+                    {confirmRemoveId === rec.id ? (
+                      <div className="space-y-2 rounded-lg border border-v2-border p-3">
+                        <p className="text-base font-semibold text-v2-text">
+                          Remove this {paperName(rec)} from the list? Anything already entered stays as it is.
+                        </p>
+                        <div className="flex flex-wrap items-center justify-end gap-3">
+                          <button
+                            type="button"
+                            disabled={savingId === rec.id}
+                            onClick={() => setConfirmRemoveId(null)}
+                            className="flex min-h-[48px] items-center rounded-xl border border-v2-border px-5 text-sm font-bold
+                                       text-v2-text hover:bg-v2-raised disabled:opacity-40
+                                       focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-v2-accent"
+                          >
+                            Keep it
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingId === rec.id}
+                            onClick={() => handleRemovePaper(rec)}
+                            className="flex min-h-[48px] items-center rounded-xl bg-red-700 px-5 text-sm font-bold
+                                       text-white hover:bg-red-600 disabled:opacity-40
+                                       focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-v2-accent"
+                          >
+                            {savingId === rec.id ? 'Removing…' : 'Yes, remove'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-end gap-3">
+                        <button
+                          type="button"
+                          disabled={savingId === rec.id}
+                          onClick={() => setConfirmRemoveId(rec.id)}
+                          className="flex min-h-[48px] items-center rounded-xl border border-v2-border px-5 text-sm font-bold
+                                     text-v2-text hover:bg-v2-raised disabled:opacity-40
+                                     focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-v2-accent"
+                        >
+                          Remove
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingId === rec.id}
+                          onClick={() => handleSendAgain(rec)}
+                          className="flex min-h-[48px] items-center gap-2 rounded-xl bg-amber-600 px-5 text-sm font-bold
+                                     text-white hover:bg-amber-500 disabled:opacity-40 shadow-sm
+                                     focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-v2-accent"
+                        >
+                          {savingId === rec.id ? 'Sending…' : 'Send again as is'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  ) : serverError || productCreate ? (
                   <div className="flex items-center justify-end pt-1">
                     <button
                       type="button"

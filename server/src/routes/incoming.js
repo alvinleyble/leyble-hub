@@ -825,7 +825,17 @@ router.post('/', async (req, res, next) => {
     }
     if (siv) {
       const live = await findLiveDeliveryNo(db, header.delivery_no);
-      if (live) return duplicateDeliveryNo(res, header.delivery_no, live);
+      if (live) {
+        // The two lookups are separate statements, so this record's own first attempt
+        // can commit between them: the key lookup above saw nothing, this one sees the
+        // SIV that attempt just entered. The device aborts after five seconds and an SIV
+        // takes longer than that to enter, so the outbox sends again while the first is
+        // still committing — and the resend was refused as a duplicate of itself. Ask
+        // the same identity question again, now that the row is visible.
+        const ownId = dedupeBy ? await dedupeBy() : null;
+        if (ownId) return res.json(await getFullDelivery(ownId));
+        return duplicateDeliveryNo(res, header.delivery_no, live);
+      }
     }
   } catch (err) {
     return next(err);
