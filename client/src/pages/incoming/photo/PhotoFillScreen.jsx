@@ -865,7 +865,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
  * read, or its SIVs carry different dates. Every other truck of the set went through
  * unasked. Tapping a day sets that truck's day; nothing changes without a tap.
  */
-function DayMark({ dest: d, onChoose, onOther }) {
+export function DayMark({ dest: d, onChoose, onOther }) {
   const truck = d.number ? `Load No ${d.number}` : 'An SIV with no Load No';
   const { reason, printed, choices } = d.dayMark;
   return (
@@ -893,7 +893,7 @@ const whereWords = (w) => (w.kind === 'new'
   ? `a new truckload${w.number ? `, Load No ${w.number}` : ''}, came ${fmtDay(w.day)}`
   : `the truckload of Load No ${w.number || '—'}, came ${fmtDay(w.day)}`);
 
-function ResultView({ result, onClose, onBack }) {
+export function ResultView({ result, onClose, onBack }) {
   const sivs = result.entered.length;
   const { waiting } = result;
   const todo = [];
@@ -958,21 +958,21 @@ function ResultView({ result, onClose, onBack }) {
 }
 
 /** How many of the SIVs entered went in matching the AR. */
-function matchedWords(matched, entered) {
+export function matchedWords(matched, entered) {
   if (!matched) return entered === 1 ? 'It did not go in matching the AR.' : 'None went in matching the AR.';
   if (matched === entered) return entered === 1 ? 'It went in matching the AR.' : `All ${entered} went in matching the AR.`;
   return `${matched} of them went in matching the AR.`;
 }
 
 /** Why a paper was left out, in the words its card uses. */
-function leftOutWhy(v) {
+export function leftOutWhy(v) {
   const m = v.marks.find((x) => x.type === 'duplicate') || v.marks.find((x) => x.type === 'skipped');
   const n = String(v.paper.form?.delivery_no || '').trim();
   return `${n ? `SIV ${n}` : 'An SIV with no Delivery No'}: ${m?.done || 'left out. Not entered.'}`;
 }
 
 /** What Finish keeps and throws away, in one sentence for the bar. */
-function finishWords({ entered, leftOut, discard }) {
+export function finishWords({ entered, leftOut, discard }) {
   const parts = [];
   if (entered.length) parts.push(`the ${plural(entered.length, 'SIV')} it entered ${entered.length === 1 ? 'stays' : 'stay'}`);
   if (discard.length) parts.push(`${plural(discard.length, 'photo')} kept with no SIV ${discard.length === 1 ? 'is' : 'are'} thrown away`);
@@ -987,7 +987,7 @@ function numbersShort(papers, shown = 4) {
 }
 
 /** "Throw these photos away": what is true of this set — what it entered stays. */
-function DiscardWords({ tally }) {
+export function DiscardWords({ tally }) {
   const { entered, discard, waiting, leftOut } = tally;
   const notEntered = waiting.length + leftOut.length;
   return (

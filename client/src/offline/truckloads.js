@@ -93,9 +93,9 @@ async function shareNumber(key, number) {
  * Enter an SIV into a truckload: piece 1's local-first save, with where it belongs.
  * @returns the same as logDeliveryLocalFirst, plus `truckloadFields`
  */
-export async function logSivIntoTruckload(payload, target, { profileKey }) {
+export async function logSivIntoTruckload(payload, target, { profileKey, website }) {
   const fields = await truckloadFields(target, { ownNumber: payload.load_no });
-  const out = await logDeliveryLocalFirst({ ...payload, ...fields }, { profileKey });
+  const out = await logDeliveryLocalFirst({ ...payload, ...fields }, { profileKey, website });
   if (!out.refused) await shareNumber(fields.truckload_key, fields.truckload_number);
   return { ...out, truckloadFields: fields };
 }

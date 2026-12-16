@@ -6,6 +6,7 @@ import { outboxKey } from './keys.js';
 import { issueDeliveryRef } from './station.js';
 import { applyCatalogueDelta, getCachedEntity } from './catalogue.js';
 import { computeSivTotals, centavosToText, paperNumberKey, toCentavos } from '../utils/sivTotals.js';
+import { WEBSITE } from '../config/website.js';
 
 // ADR 0015 §8 — logging an incoming supplier delivery works fully offline.
 //
@@ -40,9 +41,16 @@ import { computeSivTotals, centavosToText, paperNumberKey, toCentavos } from '..
  * can say so on the spot instead of parking it in Needs attention. Blind, the same
  * refusal happens at drain and the record waits in Needs attention with that message.
  *
- * @returns {Promise<{record:object, deliveryRef:string, synced:boolean, refused?:string}>}
+ * The website (ADR 0027) is never a station, so it has no device letter to issue a
+ * reference under: its SIV goes with none, which the server takes (`delivery_ref` is
+ * optional there, and the retry key is the request's own). It is sent at once and never
+ * kept (`enqueue()`'s website branch): a refusal comes back as `refused`, exactly as
+ * above, and a save that did not reach the server throws, saying nothing was saved.
+ *
+ * @returns {Promise<{record:object, deliveryRef:string|null, synced:boolean, refused?:string}>}
  */
-export async function logDeliveryLocalFirst(payload, { profileKey }) {
+export async function logDeliveryLocalFirst(payload, { profileKey, website = WEBSITE }) {
+  if (website) return logDeliveryOnWebsite(payload, { profileKey });
   const { delivery_ref } = await issueDeliveryRef();
 
   const record = await enqueue({
@@ -68,6 +76,25 @@ export async function logDeliveryLocalFirst(payload, { profileKey }) {
 
   await applyLocalRestock(payload.items);
   return { record, deliveryRef: delivery_ref, synced: !after };
+}
+
+async function logDeliveryOnWebsite(payload, { profileKey }) {
+  let record;
+  try {
+    record = await enqueue({
+      entityType: 'delivery', endpoint: '/incoming', method: 'POST', payload, profileKey, website: true,
+    });
+  } catch (err) {
+    // The server answered and refused it (a Delivery No already entered, …): its own
+    // reason, for the form. Anything else did not reach it, and is the caller's to say.
+    const status = Number(err?.status);
+    if (status >= 400 && status < 500 && !err.websiteNotSaved) {
+      return { record: null, deliveryRef: null, synced: false, refused: err.message || 'Refused' };
+    }
+    throw err;
+  }
+  await applyLocalRestock(payload.items);
+  return { record, deliveryRef: null, synced: true };
 }
 
 // Stock the truck actually left behind, applied to the held catalogue copy so the

@@ -156,7 +156,10 @@ export function sivMarks(rawPaper, ctx = {}) {
     const required = isRequired(paper, fieldId);
     marks.push({
       id: `unread:${fieldId}`, type: 'unread', level: required ? 'fix' : 'check', fields: [fieldId],
-      text: `Could not be read: ${fieldName(paper, fieldId)}. Type it from the paper.`,
+      // A form nothing was read into (the website with no reading, truckloadRead.js
+      // `typed`): nobody tried to read it, so it only says what to do.
+      text: paper.typed ? `Type the ${fieldName(paper, fieldId)} from the paper.`
+        : `Could not be read: ${fieldName(paper, fieldId)}. Type it from the paper.`,
       accept: required ? null : 'Leave it blank',
       fixed: !blank(v),
     });
@@ -471,7 +474,8 @@ export function readerNotes(rawPaper) {
     if (!fieldExists(paper, fieldId) || !stillHolds(paper, fieldId, c.value)) continue;
     notes.push({
       id: `concluded:${fieldId}`, type: 'concluded', fields: [fieldId],
-      text: `${capital(fieldName(paper, fieldId))}: ${valueWords(fieldId, c.value)}. Second reader: ${c.reason.replace(/\.$/, '')}.`,
+      // On the website the server's reader is the only one (truckloadRead.js `oneReader`).
+      text: `${capital(fieldName(paper, fieldId))}: ${valueWords(fieldId, c.value)}. ${paper.oneReader ? 'Reader' : 'Second reader'}: ${c.reason.replace(/\.$/, '')}.`,
     });
   }
   const containers = containersOf(paper.form);
