@@ -1,7 +1,7 @@
 // ADR 0027 #15 — the website has no first setup and keeps no order history: it opens at
 // once after sign-in, every order screen shows the server's answer, nothing about an
-// order is written to the browser, and what an earlier build's first setup left there is
-// removed. Each website path is driven through its explicit `website` argument (the
+// order is written to the browser, nothing is downloaded at a start or on a reconnect,
+// and what an earlier build's first setup left there is removed. Each website path is driven through its explicit `website` argument (the
 // switch reads off under the test loader), and each has its Android side pinned unchanged:
 // first setup still gates, the history still downloads, deltas still run.
 import { test, beforeEach, afterEach } from 'node:test';
@@ -12,7 +12,8 @@ import { ToastProvider } from '../src/components/ui/Toast.jsx';
 import { AuthProvider } from '../src/context/AuthContext.jsx';
 import { nativeStore, __resetMemoryBackend } from '../src/offline/nativeStore.js';
 import {
-  SYNC_STATE_KEY, RECEIPT_PREFIX, ORDER_INDEX_PREFIX, PRODUCTS_KEY, DRAFTS_KEY,
+  SYNC_STATE_KEY, RECEIPT_PREFIX, ORDER_INDEX_PREFIX, PRODUCTS_KEY, CUSTOMERS_KEY, PERSONNEL_KEY,
+  DRAFTS_KEY,
 } from '../src/offline/keys.js';
 import { __resetIssuance } from '../src/offline/station.js';
 import { __clearOutbox } from '../src/offline/outbox.js';
@@ -32,14 +33,22 @@ const { createRoot } = await import('react-dom/client');
 const { AppRoutes } = await import('../src/App.jsx');
 const OrdersPage = (await import('../src/pages/orders/OrdersPage.jsx')).default;
 const OrderDetailPage = (await import('../src/pages/orders/OrderDetailPage.jsx')).default;
+const OrderCreateModal = (await import('../src/pages/orders/OrderCreateModal.jsx')).default;
 const FirstSetupGateScreen = (await import('../src/components/setup/FirstSetupGateScreen.jsx')).default;
 const { WEBSITE_OFFLINE_BANNER } = await import('../src/components/ui/OfflineBanner.jsx');
 
 const settle = (ms = 40) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 
 const ANA = { id: 41, email: 'ana@example.com', full_name: 'Ana', role: 'admin' };
-const PRODUCTS = [{ id: 1, name: 'Cola 200ml', sku: 'C-8', category: 'Softdrinks', unit: 'cs',
-  base_wholesale_price: 300, units_per_case: 24, is_active: true, updated_at: '2026-08-20T00:00:00.000Z' }];
+const PRODUCTS = [
+  { id: 1, name: 'Cola 200ml', sku: 'C-8', category: 'Softdrinks', unit: 'cs',
+    base_wholesale_price: 300, units_per_case: 24, is_active: true, updated_at: '2026-08-20T00:00:00.000Z' },
+  // On no order below: a screen showing it can only have it from the product list.
+  { id: 2, name: 'Lemon Soda 1.5L', sku: 'L-15', category: 'Softdrinks', unit: 'cs',
+    base_wholesale_price: 420, units_per_case: 12, is_active: true, updated_at: '2026-08-20T00:00:00.000Z' },
+];
+const CUSTOMERS = [{ id: 5, name: 'Corner Store', customer_type: 'regular', is_active: true,
+  updated_at: '2026-08-20T00:00:00.000Z' }];
 
 const order = (id, overrides = {}) => ({
   id,
@@ -81,6 +90,7 @@ function stubServer({ orders = [], hang = [], down = false } = {}) {
     if (path === '/stations/register') throw new Error('not in this test');
     return {};
   };
+  api.patch = async (path) => { asked.push(`PATCH ${path}`); return {}; };
   api.get = async (path) => {
     asked.push(path);
     if (path === '/auth/me') return ANA;
@@ -124,6 +134,7 @@ function stubServer({ orders = [], hang = [], down = false } = {}) {
       throw Object.assign(new Error('Order not found'), { status: 404 });
     }
     if (path.startsWith('/products')) return PRODUCTS;
+    if (/^\/customers(\?|$)/.test(path)) return CUSTOMERS;
     return [];
   };
 }
@@ -150,6 +161,11 @@ const historyKeys = async () => [
   ...await nativeStore.keysWithPrefix(RECEIPT_PREFIX),
   ...await nativeStore.keysWithPrefix(ORDER_INDEX_PREFIX),
 ];
+
+// The three whole lists a tablet's sync downloads. A screen's read of one product, or of
+// one customer's prices, is not one of them.
+const listsAsked = () => asked.filter((p) => /^\/(products|customers|personnel)(\?|$)/.test(p));
+const LIST_KEYS = [PRODUCTS_KEY, CUSTOMERS_KEY, PERSONNEL_KEY];
 
 function mountAt(at, element) {
   const container = document.createElement('div');
@@ -199,11 +215,10 @@ test('the website opens even when every read fails: nothing waits on a download'
   view.unmount();
 });
 
-test('on the website the sync asks nothing and stores nothing, on a start and on a later check', async () => {
+test('on the website the sync asks nothing and stores nothing, on a start and on a reconnect', async () => {
   stubServer({ orders: [order(1)] });
   assert.deepEqual(await runSync({ trigger: 'login', website: true }), { skipped: true, reason: 'website' });
   assert.deepEqual(await runSync({ trigger: 'reconnect', website: true }), { skipped: true, reason: 'website' });
-  assert.deepEqual(await pollOrderDelta({ website: true }), { skipped: true, reason: 'website' });
   assert.deepEqual(asked, []);
   assert.equal(await nativeStore.getString(SYNC_STATE_KEY), null, 'no watermark, no cursor');
   assert.deepEqual(await historyKeys(), []);
@@ -305,7 +320,6 @@ test('on the website the order store writes nothing and reads nothing', async ()
 
   await putOrderSnapshot(order(3), { website: false });
   assert.equal(await getReceipt(3, { website: true }), null, 'a copy left in the browser is not read');
-  assert.deepEqual(await listReceipts({ website: true }), []);
   assert.equal((await getReceipt(3, { website: false }))?.id, 3, 'a tablet reads it as before');
 });
 
@@ -336,12 +350,44 @@ test('a whole website visit leaves no order history and no sync state in the bro
   assert.equal(asked.filter((p) => p.startsWith('/orders/sync')).length, 0);
 });
 
-test('the website\'s start still refreshes the held catalogue copy, in the background', async () => {
+// ── 3b. Nothing is downloaded at a start or on a reconnect ───────────────────
+
+test('at sign-in and on a reconnect the website asks for no product, customer or staff list and stores none', async () => {
+  // The reconnect listener is added once per page load, by the first start; in this file
+  // that is a website start.
   await startOfflineCore({ website: true });
-  await settle(20);
-  assert.deepEqual(await nativeStore.getJson(PRODUCTS_KEY), PRODUCTS);
-  assert.ok(asked.includes('/products?include_inactive=true'));
+  await settle(40);
+  assert.deepEqual(listsAsked(), [], 'none at sign-in');
+
+  await act(async () => { window.dispatchEvent(new window.Event('online')); });
+  await settle(40);
+  assert.deepEqual(listsAsked(), [], 'none on a reconnect');
+  assert.equal(asked.filter((p) => p.startsWith('/orders/sync')).length, 0);
+  for (const key of LIST_KEYS) assert.equal(await nativeStore.getString(key), null, `${key} is not stored`);
 });
+
+for (const [what, editOrder] of [
+  ['a draft', order(501, { status: 'draft' })],
+  ['an order\'s Edit', order(502, { receipt_number: '1A-00010' })],
+]) {
+  test(`${what} on the website reads the lists from the server when it is opened, in a browser holding none`, async () => {
+    await startOfflineCore({ website: true });
+    await settle(40);
+    assert.deepEqual(listsAsked(), [], 'nothing was downloaded ahead of the screen');
+
+    const view = mountAt('/orders', React.createElement(OrderCreateModal, {
+      editOrder, website: true, onClose: () => {}, onSaved: () => {},
+    }));
+    await settle(80);
+    assert.deepEqual(listsAsked().sort(), [
+      '/customers?include_inactive=true', '/personnel?include_inactive=true', '/products?include_inactive=true',
+    ]);
+    assert.ok(asked.includes('/customers/5/prices?order_type=delivery'), 'and the customer\'s prices');
+    assert.match(view.container.textContent, /Lemon Soda 1\.5L/, 'the product list is the server\'s');
+    assert.match(view.container.textContent, /Corner Store/, 'the customer is the server\'s');
+    view.unmount();
+  });
+}
 
 // ── 4. A browser that already ran first setup ────────────────────────────────
 
@@ -406,7 +452,7 @@ test('outside the website, the start downloads the whole history and stores it (
   const state = await getSyncState();
   assert.equal(state.setup_complete, true);
   assert.equal(state.orders_backfill_complete, true);
-  assert.equal((await listReceipts({ website: false })).length, 3);
+  assert.equal((await listReceipts()).length, 3);
   assert.equal(await isFirstSetup({ website: false }), false);
 });
 
@@ -425,7 +471,7 @@ test('outside the website, the delta still runs and stores what changed elsewher
   const changed = order(2, { status: 'in_transit', revision: '2', updated_at: '2026-09-01T02:00:00.000Z' });
   stubServer({ orders: [first[0], changed] });
 
-  const result = await pollOrderDelta({ website: false });
+  const result = await pollOrderDelta();
   assert.equal(result.ran, true);
   assert.equal(result.ordersSynced, 1);
   assert.ok(asked.some((p) => p.startsWith('/orders/sync?direction=forward')));

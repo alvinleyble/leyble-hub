@@ -43,9 +43,10 @@ import { WEBSITE } from '../config/website.js';
 //   less, and the cursors below mean the next attempt resumes rather than restarts.
 //
 // THE WEBSITE HAS NONE OF THIS (ADR 0027 #15). It has no first setup, keeps no order
-// history and runs no delta: `runSync` and `pollOrderDelta` refuse there before anything
-// is read, written or asked, `isFirstSetup` answers no, and `removeStoredOrderHistory`
-// takes out what a browser that once ran the first setup still holds.
+// history and runs no delta: `runSync` refuses there before anything is read, written or
+// asked, its start (offline/index.js) never starts the order poller, `isFirstSetup`
+// answers no, and `removeStoredOrderHistory` takes out what a browser that once ran the
+// first setup still holds.
 
 const RECONNECT_THROTTLE_MS = 90_000;
 const ORDER_PAGE_SIZE = 100;
@@ -322,8 +323,7 @@ let inFlight = null;
  * owners never race. Failures reject for the app-wide scheduler to back off; every
  * successfully stored page remains durable and the next run resumes from its cursor.
  */
-export async function pollOrderDelta({ website = WEBSITE } = {}) {
-  if (website) return { skipped: true, reason: 'website' };
+export async function pollOrderDelta() {
   if (inFlight) return { skipped: true, reason: 'in-flight' };
 
   const state = await getSyncState();

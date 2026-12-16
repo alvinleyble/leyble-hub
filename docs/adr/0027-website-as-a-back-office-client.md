@@ -9,7 +9,7 @@
 **Code (piece 4):** the bar [`client/src/pages/dashboard/ArReadNow.jsx`](../../client/src/pages/dashboard/ArReadNow.jsx) on the AR tab ([`ArPanel.jsx`](../../client/src/pages/dashboard/ArPanel.jsx)), its words in [`client/src/utils/arReadNow.js`](../../client/src/utils/arReadNow.js), `readArNow` in [`client/src/offline/arDaily.js`](../../client/src/offline/arDaily.js); the server's `readNow` in [`server/src/lib/arDaily/job.js`](../../server/src/lib/arDaily/job.js), `POST /partnerkonnect/daily/read` in [`server/src/routes/partnerkonnect.js`](../../server/src/routes/partnerkonnect.js), migration [`076_ar_read_now.sql`](../../server/db/migrations/076_ar_read_now.sql). Tests: [`client/test/website-ar-read-now.test.mjs`](../../client/test/website-ar-read-now.test.mjs), [`server/test/ar-read-now.test.js`](../../server/test/ar-read-now.test.js). The rules are [ADR 0021](0021-ar-daily-reading-on-the-server.md)'s amendment.  
 **Code (piece 5, printing):** the way to the printer in [`client/src/utils/webSerialPrinter.js`](../../client/src/utils/webSerialPrinter.js) (`sendToSerialPrinter`, `rememberedPrinter`, `choosePrinter`), the website branch of [`client/src/pages/orders/usePrintReceipt.js`](../../client/src/pages/orders/usePrintReceipt.js) and [`client/src/pages/shared/usePrintList.js`](../../client/src/pages/shared/usePrintList.js), the printer card in [`client/src/pages/settings/PrinterSection.jsx`](../../client/src/pages/settings/PrinterSection.jsx). Tests: [`client/test/website-printing.test.mjs`](../../client/test/website-printing.test.mjs).  
 **Code (piece 5, the WhatsApp Report):** the link and the saved photos in [`client/src/pages/incoming/whatsAppShare.js`](../../client/src/pages/incoming/whatsAppShare.js) (`whatsAppLink`, `serverPhotosOf`, `photoFileName`, `savePhotosToComputer`), the two buttons in [`SivDetail.jsx`](../../client/src/pages/incoming/SivDetail.jsx). Tests: [`client/test/website-whatsapp-report.test.mjs`](../../client/test/website-whatsapp-report.test.mjs).  
-**Code (decision 15):** the website's refusals in [`client/src/offline/sync.js`](../../client/src/offline/sync.js) (`runSync`, `pollOrderDelta`, `isFirstSetup`, `removeStoredOrderHistory`) and in the order store [`client/src/offline/receiptHistory.js`](../../client/src/offline/receiptHistory.js); the start in [`client/src/offline/index.js`](../../client/src/offline/index.js); the gate in [`client/src/App.jsx`](../../client/src/App.jsx); the two order screens' one-line errors in [`client/src/pages/orders/OrdersPage.jsx`](../../client/src/pages/orders/OrdersPage.jsx) and [`client/src/pages/orders/OrderDetailPage.jsx`](../../client/src/pages/orders/OrderDetailPage.jsx). Tests: [`client/test/website-no-history.test.mjs`](../../client/test/website-no-history.test.mjs).  
+**Code (decision 15):** the website's refusals in [`client/src/offline/sync.js`](../../client/src/offline/sync.js) (`runSync`, `isFirstSetup`, `removeStoredOrderHistory`) and in the order store [`client/src/offline/receiptHistory.js`](../../client/src/offline/receiptHistory.js) (`putReceipt`, `putOrderSnapshot`, `getReceipt`); the start in [`client/src/offline/index.js`](../../client/src/offline/index.js), which starts no order poller; the two order screens' one-line errors in [`client/src/pages/orders/OrdersPage.jsx`](../../client/src/pages/orders/OrdersPage.jsx) and [`client/src/pages/orders/OrderDetailPage.jsx`](../../client/src/pages/orders/OrderDetailPage.jsx). Tests: [`client/test/website-no-history.test.mjs`](../../client/test/website-no-history.test.mjs).  
 **Owner's steps:** [docs/operations/website.md](../operations/website.md).
 
 ## Context
@@ -137,9 +137,10 @@ the rest is recorded so later pieces start from it.
     order a tablet holds can be found and opened. A read that fails says its one line
     ("No connection.") where the list or the order would be, and shows no stored copy. A
     browser that ran the first setup before this, finished or cut short, has what it
-    stored removed at the next start. The catalogue's held copy (products, customers,
-    staff) is still refreshed in the background at each start and reconnect, in full,
-    with nothing waiting on it; the other held copies are as piece 2 left them.
+    stored removed at the next start. Nothing is downloaded at a start or on a
+    reconnect: the product, customer and staff lists and a customer's prices are read
+    from the server by the screen that shows them, when it is opened, the draft form and
+    an order's Edit included.
 
 ### Where it lives
 
@@ -369,6 +370,12 @@ the rest is recorded so later pieces start from it.
   were read, until the page is opened or refreshed again. Saving is as safe as on a
   tablet: the server still refuses a save made against an older revision and answers with
   the current order (ADR 0019).
+- **The website holds only what its screens have read** (decision 15). With no download
+  at a start, the copy shown when the line is down ("No connection · Showing the last copy
+  held") is as old as the last screen that read it: the product, customer and staff lists
+  are kept when a draft or an order's Edit opens. With the line down and no copy held,
+  Inventory and Customers show no list and the tablet's "connect once to set it up"
+  message (left as it is).
 - **An SIV entered on the website has no device reference** (piece 3): typed ("+ New SIV" >
   Type) or from To enter, it is saved with none. A tablet's SIV keeps its own.
 - **On the website a page with no reading is its own form.** A two-page SIV whose pages

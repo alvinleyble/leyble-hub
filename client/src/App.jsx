@@ -61,9 +61,10 @@ function AuthedShell({ website }) {
   // resume of one that was interrupted), when it does not yet hold the complete order
   // history required to work offline. Every later login and reconnect is a delta and
   // never reaches this gate — see useSyncGate's own doc in offline/sync.js.
-  // The website has no first setup (ADR 0027 #15): it opens at once.
+  // The website has no first setup (ADR 0027 #15): its sync never runs, so this never
+  // blocks there and it opens at once.
   const sync = useSyncGate();
-  if (!website && sync.blocking) return <FirstSetupGateScreen />;
+  if (sync.blocking) return <FirstSetupGateScreen />;
 
   // ADR 0025 — the "What's new" showcase opens from here, never above the sign-in screen,
   // the first-time download or the must-update screen, none of which render this.

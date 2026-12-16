@@ -18,11 +18,11 @@ import { WEBSITE } from '../config/website.js';
 // deliberate use (and for the tests that pin its behaviour) but nothing calls it on
 // its own any more — see offline/index.js.
 //
-// ADR 0027 #15 — the website keeps no order history. Every writer and reader below takes
-// `website` (the build's switch by default): on the website a write stores nothing and a
-// read finds nothing, whatever an earlier build left in the browser, so every order
-// screen there shows the server's answer or its error. `removeOrderHistory` takes out
-// what was left.
+// ADR 0027 #15 — the website keeps no order history. `putReceipt`, `putOrderSnapshot` and
+// `getReceipt` take `website` (the build's switch by default): on the website a write
+// stores nothing and a read finds nothing, whatever an earlier build left in the browser,
+// so every order screen there shows the server's answer or its error. `listReceipts` has
+// no caller there. `removeOrderHistory` takes out what was left.
 
 export const RETENTION_DAYS = 30;
 
@@ -97,7 +97,7 @@ export async function getReceipt(identifier, { website = WEBSITE } = {}) {
     if (viaIndex) return viaIndex;
   }
 
-  const all = await listReceipts({ website });
+  const all = await listReceipts();
   return all.find((r) => String(r.id) === key) || null;
 }
 
@@ -110,8 +110,7 @@ export async function getReceipt(identifier, { website = WEBSITE } = {}) {
 const READ_BATCH = 50;
 
 // Newest first, matching how History and the orders list read.
-export async function listReceipts({ website = WEBSITE } = {}) {
-  if (website) return [];
+export async function listReceipts() {
   const keys = await nativeStore.keysWithPrefix(RECEIPT_PREFIX);
   const receipts = [];
   for (let i = 0; i < keys.length; i += READ_BATCH) {
