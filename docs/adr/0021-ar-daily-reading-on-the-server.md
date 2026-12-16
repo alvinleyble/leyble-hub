@@ -1,8 +1,9 @@
 # The AR Daily Reading Runs on the Server, with the AR Login Kept There
 
 **Status:** Settled (2026-12-13)  
+**Amended:** 2026-12-17 — a reading started on request, the website's "Read now" ([below](#a-reading-started-on-request-read-now-amended-2026-12-17)).  
 **Origin:** Owner's request and acceptance, 2026-12-13 ("Okay, im good with all")  
-**Code:** [`server/src/lib/arDaily/`](../../server/src/lib/arDaily/) (job, flow, address rule, sealed login), migration [`061_ar_daily_reading.sql`](../../server/db/migrations/061_ar_daily_reading.sql), `GET /partnerkonnect/daily` and `PUT`/`DELETE /partnerkonnect/daily/login` in [`server/src/routes/partnerkonnect.js`](../../server/src/routes/partnerkonnect.js); on the device [`client/src/offline/arDaily.js`](../../client/src/offline/arDaily.js), [`ArDailyReadingRow.jsx`](../../client/src/pages/settings/ArDailyReadingRow.jsx) and the line in [`NeedsAttentionModal.jsx`](../../client/src/components/pos/NeedsAttentionModal.jsx)  
+**Code:** [`server/src/lib/arDaily/`](../../server/src/lib/arDaily/) (job, flow, address rule, sealed login), migrations [`061_ar_daily_reading.sql`](../../server/db/migrations/061_ar_daily_reading.sql) and [`076_ar_read_now.sql`](../../server/db/migrations/076_ar_read_now.sql), `GET /partnerkonnect/daily`, `PUT`/`DELETE /partnerkonnect/daily/login` and `POST /partnerkonnect/daily/read` in [`server/src/routes/partnerkonnect.js`](../../server/src/routes/partnerkonnect.js); on the device [`client/src/offline/arDaily.js`](../../client/src/offline/arDaily.js), [`ArDailyReadingRow.jsx`](../../client/src/pages/settings/ArDailyReadingRow.jsx) and the line in [`NeedsAttentionModal.jsx`](../../client/src/components/pos/NeedsAttentionModal.jsx)  
 **See also:** [CONTEXT.md, "Daily reading"](../../CONTEXT.md)
 
 ## Context
@@ -36,7 +37,8 @@ sign-in is unchanged.
   (`client-copy/`, written by `copyClientReader.js`) and a test fails the moment the copy
   and the client file differ. The reading is saved through the same path as a phone's,
   marked as read by the server.
-- **One try.** One sign-in a day and no retry. A refused login is forgotten and stops
+- **One try.** One sign-in a day by itself and no retry (a person can ask for another,
+  [below](#a-reading-started-on-request-read-now-amended-2026-12-17)). A refused login is forgotten and stops
   the job until a person types it again in Settings. After the login was posted,
   anything but a clear sign-in (an answer that cannot be told from a refusal, or no
   answer) stops the job the same way, and so does a saved login that can no longer be
@@ -57,6 +59,41 @@ sign-in is unchanged.
   while nothing will run again. The status light turns red for it only while the device
   is online: offline, the light stays orange as before. Behind Settings > Show
   everything, like the rest of Incoming Supplies.
+
+## A reading started on request: "Read now" (amended 2026-12-17)
+
+The owner, on the website's AR tab ([ADR 0027](0027-website-as-a-back-office-client.md) #10):
+"let's include the read now build". A person at the website can ask the server to read the
+AR on the spot. It is the reading above, run by the same code with the same saved login,
+with one more way to start it (`POST /partnerkonnect/daily/read`, `readNow` in `job.js`).
+
+- **From the website only.** The request is taken only when the site's forwarder marked it
+  and it signed in by cookie (`isWebsiteRequest`); the Android app, which signs in with
+  Bearer and has its own AR screen, is answered `403 website_only`. Any signed-in account
+  may ask, as with the login itself.
+- **One reading at a time.** A request while any attempt is unfinished — another Read now,
+  the day's own reading, a save's — starts nothing and answers `409 reading_running`. The
+  other way round, the day's own reading waits: while a reading started on request is
+  running it leaves its day unclaimed, and claims it at the next look at the clock, a
+  minute later. Both claims are made under one database lock, so neither slips past the
+  other. An attempt whose server stopped counts as running until the clock settles it (an
+  hour, as before).
+- **Recorded as its own.** The attempt's `started_by` is `read_now` and `requested_by` is
+  the account that asked (migration 076). Everything else in the record is as above.
+- **Never the day's reading.** It does not claim its Manila day, so the daily reading
+  still runs once that day by its own rule, whether a Read now came before it or after it;
+  and a weekday the daily reading missed is still recorded as "did not run".
+- **A refused sign-in is handled as ever.** The login is forgotten and every reading, the
+  daily one included, stops until it is typed again in Settings; so does anything but a
+  clear sign-in after the post. A Read now with no usable login starts nothing
+  (`409 no_login`, or `stopped` once readings have stopped; `not_available` where the
+  reading is off on the server).
+- **Its failures are the server's failures.** The latest attempt is the latest attempt,
+  whoever started it: a Read now that fails shows in the Needs Attention details as any
+  failed reading does, and one that reads takes a failed day's line away, as "a later
+  reading by the server" always has.
+- **Not built, by choice:** a limit on how often it may be asked, and a Read now in the
+  Android app.
 
 ## Considered
 

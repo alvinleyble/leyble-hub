@@ -23,7 +23,9 @@
 //   - (piece 2) a draft is never made into an order, the paper photo entry points are
 //     gone, and every save needs a connection: nothing is queued in the browser
 //     (`enqueue()` in offline/outbox.js sends at once), and a save that cannot reach the
-//     server says so (websiteSaveFailure below).
+//     server says so (websiteSaveFailure below);
+//   - (piece 4) the Dashboard's AR tab has Read now, which has the server read the AR on
+//     the spot (pages/dashboard/ArReadNow.jsx).
 //
 // Functions that branch on it take an explicit `website` argument defaulting to this
 // value, because the test loader stubs import.meta.env to {} (the switch reads off there)

@@ -110,6 +110,19 @@ are not affected.
 5. Report what the screen said and whether paper came out. That decides whether receipts are
    printed from the website (piece 5).
 
+## 6. Read now, on the AR tab
+
+1. Open **Dashboard** → **AR**. The line above the list says when the AR was last read.
+2. **Read now** has the server sign in to the AR and read it on the spot, with the AR login
+   kept in **Settings** → **AR daily reading**. The line says **Reading…** until it is done,
+   then the tab shows the new reading.
+3. If it says **No AR login saved.** or **The AR refused the login. Type it again in
+   Settings.**, type the login in **Settings** → **AR daily reading**. A refused login stops
+   every reading, the daily one too, until it is typed again.
+4. If it says **AR reading is off on this server.**, the server has no `AR_LOGIN_SECRET`
+   set: the daily reading is off there too
+   ([ADR 0021](../adr/0021-ar-daily-reading-on-the-server.md)).
+
 ## Leave these off on `leyblestore.com`
 
 The website allows only its own scripts (its content security policy). Cloudflare features that
