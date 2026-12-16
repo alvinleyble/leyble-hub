@@ -141,7 +141,7 @@
 // where two readings' rows say it (`readingRows`; lib/partnerKonnectPayment.js's "The
 // bills a payment covers"). None of it changes an outcome above.
 
-const { toCentavos, paperNumberKey } = require('./sivTotals');
+const { toCentavos, paperNumberKey, onePercentDeduction } = require('./sivTotals');
 const { deliveryNoFrom } = require('./partnerKonnect');
 const { billPayment, isOwnPayment, paymentBills, paymentSummary } = require('./partnerKonnectPayment');
 
@@ -324,6 +324,77 @@ function reasonFor(gap, w) {
   const fits = parts.filter(([, v]) => v === gap).map(([k]) => k);
   if (parts.length > 1 && w.taken_off === gap) fits.push('taken_off');
   return fits.length === 1 ? fits[0] : null;
+}
+
+// ── Which credit the AR has not taken off (the Dashboard's AR tab) ─────────────
+// reasonFor above matches the gap against the three totals; the Dashboard names the
+// credit itself: one credit written on the SIV, or two that share nothing, equal to the
+// gap to the centavo. Each credit is a set of parts of computeAmountToPay's answer
+// (lib/sivReturns.js) — an empties size `e<i>`, a returned line's goods `g<i>`, its
+// deposit `d<i>` — so two credits overlap when they share a part.
+//
+//   empties     one size of empties back, or every size together
+//   bo          a line's BO goods (after the 1% cut where the Total took it), alone or
+//               with that line's deposit; or every BO line's goods together
+//   cancelled   the same for Cancelled
+//   deposits    a returned line's deposit alone, or every such deposit together
+//   returns     a line with both BO and Cancelled; or a fit made of two different kinds
+const CREDIT_KINDS = ['empties', 'bo', 'cancelled', 'deposits', 'returns'];
+
+/**
+ * The credits written on one SIV, from computeAmountToPay's answer. Centavos.
+ * @returns {Array<{ kind: string, amount: number, parts: string[] }>}
+ */
+function sivCredits(r) {
+  if (!r) return [];
+  const out = [];
+  const add = (kind, amount, parts) => { if (Number.isInteger(amount) && amount > 0) out.push({ kind, amount, parts }); };
+  const empties = r.empties || [];
+  empties.forEach((e, i) => add('empties', e.amount, [`e${i}`]));
+  if (empties.length > 1) add('empties', r.emptiesTotal, empties.map((_, i) => `e${i}`));
+  const goods = r.goods || [];
+  const deposits = new Map((r.deposits || []).map((d) => [d.index, d]));
+  const cut = (amount) => (r.rule === 'one_percent' ? onePercentDeduction(amount) : 0);
+  const kindOf = (g) => (g.bo && g.cancelled ? 'returns' : g.bo ? 'bo' : 'cancelled');
+  for (const g of goods) {
+    const net = g.amount - cut(g.amount);
+    add(kindOf(g), net, [`g${g.index}`]);
+    const d = deposits.get(g.index);
+    if (d) {
+      add('deposits', d.amount, [`d${g.index}`]);
+      add(kindOf(g), net + d.amount, [`g${g.index}`, `d${g.index}`]);
+    }
+  }
+  if (goods.length > 1) {
+    const kinds = new Set(goods.map(kindOf));
+    add(kinds.size === 1 ? [...kinds][0] : 'returns', r.goodsTotal, goods.map((g) => `g${g.index}`));
+  }
+  if (deposits.size > 1) add('deposits', r.depositsTotal, [...deposits.keys()].map((i) => `d${i}`));
+  return out;
+}
+
+/**
+ * Which credit the AR has not taken off, when one credit — or two that share no part —
+ * equals the gap to the centavo, and every such fit names the same kind. Only for an AR
+ * that asks more: a gap the other way has two opposite readings (a credit taken off
+ * twice, or a return left off the SIV), and the words would have to guess.
+ * @returns {string|null} one of CREDIT_KINDS
+ */
+function creditNotTakenOff(gap, credits) {
+  if (!Number.isInteger(gap) || gap < SMALL_GAP || !Array.isArray(credits)) return null;
+  const one = (kinds) => (kinds.size === 1 ? [...kinds][0] : null);
+  const singles = new Set(credits.filter((c) => c.amount === gap).map((c) => c.kind));
+  if (singles.size) return one(singles);
+  const pairs = new Set();
+  for (let i = 0; i < credits.length; i += 1) {
+    for (let j = i + 1; j < credits.length; j += 1) {
+      const a = credits[i];
+      const b = credits[j];
+      if (a.amount + b.amount !== gap || a.parts.some((p) => b.parts.includes(p))) continue;
+      pairs.add(a.kind === b.kind ? a.kind : 'returns');
+    }
+  }
+  return one(pairs);
 }
 
 const intOrNull = (v) => (Number.isInteger(v) ? v : null);
@@ -634,4 +705,5 @@ function compactCheck(result) {
 
 module.exports = {
   BUSINESS_DAYS_TO_REACH, SMALL_GAP, amountGapDiffers, manilaDay, addBusinessDays, comparePartnerKonnect, compactCheck, ownBillDocDates,
+  CREDIT_KINDS, sivCredits, creditNotTakenOff,
 };

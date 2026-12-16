@@ -241,23 +241,19 @@ async function main() {
       rec.finish('7-finish-later.webp');
     }
 
-    // 8 — The Dashboard's AR tab: what the AR asks, what to pay by the week's last
-    // banking day, a bill gone late, and billed and paid by week.
+    // 8 — The Dashboard's AR tab: what is off between the AR and the SIVs, worst first,
+    // and the SIVs that match.
     await page.goto(`${h.url}/dashboard`);
     await page.waitForSelector('[data-testid="dashboard-tab-ar"]');
     await page.waitForTimeout(600);
     await rec.hold(900);
     await rec.draw([{ box: '[data-testid="dashboard-tab-ar"]', label: 'Tap AR', side: 'below', gap: 90 }], 1800);
     await rec.tap('[data-testid="dashboard-tab-ar"]');
-    await page.waitForSelector('[data-testid="dashboard-ar"]');
+    await page.waitForSelector('[data-testid="dashboard-ar-lines"]');
     await page.waitForTimeout(500);
     await rec.hold(900);
-    await rec.draw([{ box: '[data-testid="dashboard-ar-owed"]', label: 'What the AR asks', side: 'below', gap: 70 }], 2400);
-    await rec.draw([{ box: '[data-testid="dashboard-ar-week"]', label: 'Pay this by that day', side: 'below', gap: 70 }], 2600);
-    await rec.draw([{ box: '[data-testid="dashboard-ar-past-due"]', label: 'A bill gone late', side: 'below', gap: 90 }], 2400);
-    await scrollTo(page, '[data-testid="dashboard-ar-weeks"]', 'start');
-    await rec.hold(800);
-    await rec.draw([{ box: '[data-testid="dashboard-ar-weeks"] > div:nth-child(2)', label: 'Billed and paid, each week', side: 'above', gap: 30 }], 2800);
+    await rec.draw([{ box: '[data-testid="dashboard-ar-lines"]', label: 'What is off, worst first', side: 'below', gap: 110 }], 2600);
+    await rec.draw([{ box: '[data-testid="dashboard-ar-matches"]', label: 'The rest match', side: 'below', gap: 90 }], 2400);
     rec.finish('8-the-ar-tab.webp');
   } finally {
     if (h.unknown.length) console.log(`Requests the made-up server had no answer for:\n  ${h.unknown.join('\n  ')}`);
