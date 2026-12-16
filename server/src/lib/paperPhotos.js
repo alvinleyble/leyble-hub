@@ -38,6 +38,20 @@ async function learnKind(q, photoId, { kind, pageN = null, pageOf = null }) {
 }
 
 /**
+ * A photo read as one paper is the other (the website's person said so, ADR 0027 piece
+ * 3): only while no SIV and no truckload holds it. Its page number belonged to the
+ * reading it had, so it goes. True when it changed.
+ */
+async function changeKind(q, photoId, kind) {
+  if (!READ_KINDS.has(kind)) return false;
+  const { rowCount } = await q.query(
+    `UPDATE paper_photos SET kind = $2, page_n = NULL, page_of = NULL
+      WHERE id = $1 AND kind <> $2 AND kind <> 'page' AND delivery_id IS NULL AND truckload_id IS NULL`,
+    [photoId, kind]);
+  return rowCount > 0;
+}
+
+/**
  * Keep a photo. The same bytes sent twice are kept once: the second time answers with
  * the photo already kept (and, sent as an SIV or manifest page, tells a 'page' kept
  * unread which it is) — or, when that one was removed 14 days after it was added
@@ -145,5 +159,5 @@ async function discardUnlinked(pool, photoId) {
 }
 
 module.exports = {
-  MAX_PHOTO_BYTES, TOO_LARGE, KINDS, READ_KINDS, sha256, keepPhoto, learnKind, photoIdList, linkPhotos, photosOfDelivery, discardUnlinked,
+  MAX_PHOTO_BYTES, TOO_LARGE, KINDS, READ_KINDS, sha256, keepPhoto, learnKind, changeKind, photoIdList, linkPhotos, photosOfDelivery, discardUnlinked,
 };

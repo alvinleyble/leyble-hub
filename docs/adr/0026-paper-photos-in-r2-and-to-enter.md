@@ -45,6 +45,9 @@ entered only there: whoever took them had to be the one to enter them.
    review exactly as before; Confirm enters the clean SIVs and closes the set (its photos not
    kept with an SIV are thrown away); throwing a set away removes its photos. The sets left
    unfinished on a device by an older build become sets in "To enter", held by that device.
+   The website opens a set too, without downloading it or reading it itself
+   ([ADR 0027](0027-website-as-a-back-office-client.md), piece 3): it holds the set the same
+   way and fills each form from the server's reading alone.
 7. **One device holds a set at a time.** Opening a set marks it held by that device. Another
    device sees "Open on <name>'s device" and can only Take over, after a question; then the
    first device's Confirm is refused before anything is entered, its copy is dropped, and it

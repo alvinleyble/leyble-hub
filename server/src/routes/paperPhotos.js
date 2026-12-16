@@ -33,6 +33,14 @@
 //                            device reading a set ahead, before anyone opened it) a page
 //                            the reader already answered unusably is answered no_reading
 //                            'unusable' from that call, and the reader is not paid again.
+//                            The website (ADR 0027 piece 3) has no reader of its own,
+//                            so it cannot tell which paper an unread page is. With
+//                            { guess: true } from the website an unread page is read as
+//                            the { kind } named and stays unread ('page'): a guess
+//                            teaches the server nothing. With { rekind: true } from the
+//                            website (a person said which paper it is) a photo no SIV or
+//                            truckload holds becomes the { kind } named, and is read as
+//                            that. A reading kept is answered only for the paper asked.
 //   GET    /?delivery_id=    the photos kept with one SIV: ids, page numbers, added_at,
 //                            and removed_at for a photo removed (no bytes behind it)
 //   GET    /:id              one photo's bytes; 410 (code photo_removed, removed_at) for
@@ -55,6 +63,7 @@ const spending = require('../lib/secondReader/spending');
 const { knownArticles, knownEmptySizes } = require('../lib/secondReader/knownArticles');
 const manifestCheck = require('../lib/manifestCheck');
 const photoSets = require('../lib/photoSets');
+const { isWebsiteRequest } = require('../lib/websiteClient');
 const sharp = require('sharp');
 
 const THUMB_SIDE = 320;
@@ -135,27 +144,42 @@ router.post('/:id/reading', async (req, res) => {
     const { rows: [found] } = await db.query('SELECT id, kind, mime_type, removed_at FROM paper_photos WHERE id = $1', [id]);
     if (!found) return res.status(404).json({ error: 'Photo not found' });
     let photo = found;
+    const website = isWebsiteRequest(req);
+    const named = photos.READ_KINDS.has(req.body?.kind) ? req.body.kind : null;
+    // The website's guess at an unread page (ADR 0027 piece 3: it has no reader to tell
+    // the two papers apart): read as the paper named, and the photo stays unread.
+    const guess = website && req.body?.guess === true && photo.kind === 'page' && named;
     // A page from a "To enter" set, read on a device (the one that opened it, or one
     // reading it ahead while it waits): now it is a paper.
-    if (photo.kind === 'page' && photos.READ_KINDS.has(req.body?.kind)) {
-      await photos.learnKind(db, id, { kind: req.body.kind, pageN: req.body.page_n, pageOf: req.body.page_of });
-      photo = { ...photo, kind: req.body.kind };
+    if (photo.kind === 'page' && named && !guess) {
+      await photos.learnKind(db, id, { kind: named, pageN: req.body.page_n, pageOf: req.body.page_of });
+      photo = { ...photo, kind: named };
     }
-    if (!photos.READ_KINDS.has(photo.kind)) return res.status(400).json({ error: 'Only an SIV or a load manifest page is read.' });
+    // The website's person said which paper it is: only the website, only for a photo
+    // nothing holds yet, and only to the other of the two papers.
+    if (req.body?.rekind === true && website && named && photos.READ_KINDS.has(photo.kind) && photo.kind !== named) {
+      if (await photos.changeKind(db, id, named)) photo = { ...photo, kind: named };
+    }
+    // The paper this request reads the photo as.
+    const readAs = guess ? named : photo.kind;
+    if (!photos.READ_KINDS.has(readAs)) return res.status(400).json({ error: 'Only an SIV or a load manifest page is read.' });
 
     // A load manifest page carries the device's own reading of it (migration 063): kept
     // first, whatever the second reader then answers, so the papers check has it even
     // when the second reader is off or at its limit.
-    if (photo.kind === 'manifest') {
+    if (readAs === 'manifest') {
       const deviceReading = manifestCheck.deviceReadingToKeep(req.body?.device_reading);
       if (deviceReading) {
         await db.query('UPDATE paper_photos SET device_reading = $2 WHERE id = $1', [id, JSON.stringify(deviceReading)]);
       }
     }
 
+    // The last reading kept of the paper asked for: one read as the other paper (the
+    // website's guess, or before its person said which it is) is never answered as this one.
     const keptReading = async () => (await db.query(
       `SELECT reading FROM second_reader_calls WHERE photo_id = $1 AND outcome = 'read'
-        ORDER BY id DESC LIMIT 1`, [id])).rows[0]?.reading || null;
+          AND (reading->>'kind' IS NULL OR reading->>'kind' = $2)
+        ORDER BY id DESC LIMIT 1`, [id, readAs])).rows[0]?.reading || null;
 
     const readUnusable = async () => (await db.query(
       "SELECT 1 FROM second_reader_calls WHERE photo_id = $1 AND outcome = 'unusable' LIMIT 1", [id])).rows.length > 0;
@@ -174,7 +198,7 @@ router.post('/:id/reading', async (req, res) => {
     // set ahead (client offline/readAhead.js), so two may ask for the same page together.
     // Asked again while it is being read, a request waits for that reading instead of
     // sending the page to the reader a second time.
-    const got = await readOnce(id, async () => {
+    const got = await readOnce(readAs === photo.kind ? id : `${id}:${readAs}`, async () => {
       const kept = await keptReading();
       if (kept) return { reading: kept };
       // A device reading a set ahead, before anyone opened it: a page the reader was
@@ -191,8 +215,8 @@ router.post('/:id/reading', async (req, res) => {
       // still read, from the page alone.
       // On an SIV page, so do the remembered sizes of empties, for its handwritten RETURNS box.
       const known = await knownArticles(db).catch(() => []);
-      const emptySizes = photo.kind === 'siv' ? await knownEmptySizes(db).catch(() => []) : [];
-      const out = await secondReader.readPage(photo.kind, { bytes, mimeType: photo.mime_type },
+      const emptySizes = readAs === 'siv' ? await knownEmptySizes(db).catch(() => []) : [];
+      const out = await secondReader.readPage(readAs, { bytes, mimeType: photo.mime_type },
         { adapter, knownArticles: known, emptySizes });
       const cost = spending.costUsd(out.usage, spending.pricesFor(adapter));
       const call = {

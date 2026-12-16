@@ -298,6 +298,9 @@ async function request(path, options = {}) {
     try {
       res = await fetch(`${BASE}${path}`, {
         credentials: useCookie ? 'include' : 'omit',
+        // The website keeps no photo in the browser, its own cache of answers included
+        // (ADR 0027 piece 3): a photo is fetched from the server each time it is shown.
+        ...(WEBSITE && binary ? { cache: 'no-store' } : {}),
         ...fetchOptions,
         headers,
         signal: controller.signal,

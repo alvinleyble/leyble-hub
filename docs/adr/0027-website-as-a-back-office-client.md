@@ -1,10 +1,11 @@
 # The Website: a Back-office Client on Cloudflare, Never a Station
 
-**Status:** Settled (2026-12-17). Pieces 1 and 2 of 6 built; pieces 3–6 to come, each on the owner's word.  
+**Status:** Settled (2026-12-17). Pieces 1, 2 and 3 of 6 built; pieces 4–6 to come, each on the owner's word.  
 **Origin:** The owner, 2026-12-17: "i want to start a website client for leyble-hub, currently we only have android. i have a domain leyblestore.com, we can have hub.leyblestore.com subdomain for it." The plan was settled question by question; the answers are quoted below.  
 **Amends:** [ADR 0011](0011-tablets-as-stations-browser-as-dev-tier.md) — the browser is no longer only a development tier: the website is a second production client. What ADR 0011 settled about stations stands, and is made stricter for the website: it is never a station.  
 **Code (piece 1):** the switch [`client/src/config/website.js`](../../client/src/config/website.js); the site [`web/worker.js`](../../web/worker.js), [`web/forwarder.js`](../../web/forwarder.js) and [`web/wrangler.jsonc`](../../web/wrangler.jsonc); the server's side [`server/src/lib/websiteClient.js`](../../server/src/lib/websiteClient.js), [`server/src/lib/allowedOrigins.js`](../../server/src/lib/allowedOrigins.js), the version rule in [`server/src/middleware/version.js`](../../server/src/middleware/version.js) and the backstop in `POST /stations/register` ([`server/src/routes/stations.js`](../../server/src/routes/stations.js)); the test print [`client/src/utils/webSerialPrinter.js`](../../client/src/utils/webSerialPrinter.js) and [`client/src/pages/settings/PrinterSection.jsx`](../../client/src/pages/settings/PrinterSection.jsx). Tests: [`client/test/website-client.test.mjs`](../../client/test/website-client.test.mjs), [`server/test/website-client.test.js`](../../server/test/website-client.test.js), [`web/test/worker.test.mjs`](../../web/test/worker.test.mjs).  
 **Code (piece 2):** the words and the no-connection rule in [`client/src/config/website.js`](../../client/src/config/website.js), applied in [`client/src/api/client.js`](../../client/src/api/client.js); `enqueue()`'s website branch in [`client/src/offline/outbox.js`](../../client/src/offline/outbox.js); the draft form in [`client/src/pages/orders/OrderCreateModal.jsx`](../../client/src/pages/orders/OrderCreateModal.jsx); the backstop `refuseWebsiteOrder` in [`server/src/routes/orders.js`](../../server/src/routes/orders.js); the forwarder's `hub_unreachable` in [`web/forwarder.js`](../../web/forwarder.js). Tests: [`client/test/website-limits.test.mjs`](../../client/test/website-limits.test.mjs), and piece 2's part of the three files above.  
+**Code (piece 3):** the website's "To enter" in [`client/src/pages/incoming/photo/web/webSets.js`](../../client/src/pages/incoming/photo/web/webSets.js) (no React), its review [`WebSetScreen.jsx`](../../client/src/pages/incoming/photo/web/WebSetScreen.jsx) and photo pane [`WebPhotoPane.jsx`](../../client/src/pages/incoming/photo/web/WebPhotoPane.jsx), and the website's list in [`client/src/pages/incoming/ToEnterPage.jsx`](../../client/src/pages/incoming/ToEnterPage.jsx); the SIV saved with no device reference in [`client/src/offline/deliveries.js`](../../client/src/offline/deliveries.js); `guess` and `rekind` on `POST /incoming/photos/:id/reading` in [`server/src/routes/paperPhotos.js`](../../server/src/routes/paperPhotos.js). Tests: [`client/test/website-siv-entry.test.mjs`](../../client/test/website-siv-entry.test.mjs), [`server/test/website-siv-entry.test.js`](../../server/test/website-siv-entry.test.js).
 **Owner's steps:** [docs/operations/website.md](../operations/website.md).
 
 ## Context
@@ -63,14 +64,15 @@ the rest is recorded so later pieces start from it.
 3. **One sign-in per account at a time stays** (ADR 0017 #8): "thats ok-single session
    stays." Signing in on the website signs that account out of its tablet.
 4. **Incoming Supplies: entering SIVs from "To enter", no photos added** — "pc user will take
-   from the To enter entries, then fill up from there." **Piece 3.**
+   from the To enter entries, then fill up from there." **Built in piece 3** (below).
 5. **Printing: the store's printer only, proven during the build** — "we only have store
    printer, so that should get proven in the process." **Built in piece 1:** the test print
    (below). Receipt and list printing from the website are **piece 5**, built only if the test
    print works on the real printer.
 6. **Reading a To enter set on the website:** the server's reading alone fills the form, the
    photo shows beside it, and the printed-sum checks still mark what does not add up; with the
-   server's reader off or stopped, the person types with the photo beside the form. **Piece 3.**
+   server's reader off or stopped, the person types with the photo beside the form. **Built
+   in piece 3** (below).
 7. **The WhatsApp Report:** WhatsApp opens with the message typed in, and a button saves the
    SIV's photos to the computer to drag into the chat. **Piece 5.**
 8. **The AR on the website shows only what the daily reading and the tablets read** (AR tab,
@@ -125,12 +127,59 @@ the rest is recorded so later pieces start from it.
 
 - **No photo taking or adding on the website.** "+ New SIV" lists **Type** only (no Camera,
   no Gallery), and a truckload has no "Add papers by photo". Only the entry points changed:
-  the photos a truckload already holds still show, and To enter and its sets are untouched
-  (piece 3).
+  the photos a truckload already holds still show. To enter is piece 3's (below).
 - **Words:** no explaining sentence on a website screen unless it is an error, and short
   labels. The printer card is the **Test print** button and its result line; Settings >
   This device reads "Receipt number: None"; Profile has no receipt-number sentence and no
   "Switch account".
+
+### Entering SIVs from "To enter" (piece 3)
+
+- **The list is the tablet's.** The same open sets, by the same rules: a set still arriving
+  does not open, and a set another device holds can only be taken over. The website holds a
+  set under this browser's own id (the id a tablet holds under), so a tablet lists it as
+  open on that person's device. The browser keeps that id and nothing else of a set.
+- **One reading, the server's.** A set's pages ask the server for their reading when the set
+  is opened, three at a time, and never before: the website reads no set ahead. A page a
+  tablet already read is answered from the reading kept, at no cost. That reading is placed
+  as the page's only reading, and the review is the tablet's own code from there: the same
+  cards, the same Confirm, and every check that rests on one reading.
+- **What carries over from the tablet's review:** a value that was not read; every
+  printed-sum check (an item's amount and discount, Sub Total, Products, Discount, the
+  empties rows and their totals, Containers, the Total); pages missing; a Delivery No. of an
+  unusual shape; an SIV already entered, or twice in the set; the form's own refusals; the
+  truck's day; what the reader worked out, said as "Reader:"; Returns suggested from the
+  handwritten RETURNS box or from the AR; and each SIV's standing against the AR.
+- **What cannot exist on one reading, and is not shown:** a value the two readers read
+  differently, and its two values to tap; a value settled because the sums agree with one
+  reader; a number put right because the other reader read it; "matches the AR" as agreed
+  between two readers (the line says "on one reading. Check it against the paper."); the
+  waiting for a second reading; the summary of how the photos read. **No paper leaves a set
+  without a person's say:** the website never asks the server to take out a paper already
+  entered (ADR 0026 #9); it is marked, and left out.
+- **No reading: an empty form, the photo beside it.** With the reader off the form is simply
+  empty. Where the tablet says why its second reading stopped, the website says so in one
+  line ("Not read: this month's limit for the reader is reached.", "…the reader refused the
+  key.", "…the reader could not read this photo."), and a reading that did not come offers
+  **Try again**.
+- **Which paper a page is.** The website has no reader to tell an SIV page from a load
+  manifest page. A page a tablet already read is what the tablet said. A page nobody read is
+  asked for as an SIV page, as a guess the server does not keep (`guess`); a person can say
+  **It is a load manifest**, or **It is an SIV** of a load manifest set aside, and that the
+  server keeps (`rekind`, taken from the website only, and only for a photo no SIV or
+  truckload holds). A load manifest is set aside, never entered, as on the tablet.
+- **The photo** comes from the server each time it is shown (`Cache-Control: no-store` on the
+  request), is held in memory only, and is as wide as its half of the screen, with zoom,
+  Turn and the tablet's full-screen viewer.
+- **Confirm** sends each clean SIV at once with its photos' ids, as the tablet attaches
+  them, and with **no device reference**: the website has no device letter to issue one
+  under, the server has always taken an SIV without one, and nothing shows or looks an SIV
+  up by it (every screen names an SIV by its Delivery No.). A save that does not reach the
+  server says so and saves nothing. When every paper is entered or left out the set is
+  closed on the server on the spot, and leaves To enter on every device.
+- **Kept in memory only.** A set being worked on lives in the page: closing the review and
+  opening the set again keeps what was typed; a reload starts from the server's readings,
+  and what was already entered shows as already entered.
 
 ### How piece 1 is built
 
@@ -218,10 +267,13 @@ the rest is recorded so later pieces start from it.
   tests pin both sides. Piece 2 holds to it too: the server's order refusals read only the
   forwarder's mark with no Bearer, which an Android request never matches, and the
   forwarder's `hub_unreachable` code is read only in the website build.
-- **Typing an SIV on the website still fails at Confirm SIV** (piece 1's state, left as it
-  is): a typed SIV takes a device-issued delivery reference, the website has no device letter
-  to issue one under, and the form shows the tablet's "not been given a receipt station
-  number yet" message. Entering SIVs on the website is piece 3's.
+- **An SIV entered on the website has no device reference** (piece 3): typed ("+ New SIV" >
+  Type) or from To enter, it is saved with none. A tablet's SIV keeps its own.
+- **On the website a page with no reading is its own form.** A two-page SIV whose pages
+  both have no reading opens as two empty forms: type it in one and leave the other out
+  (its photo is then thrown away when the set closes, not kept with the SIV).
+- **A save that got no answer may still have landed.** Confirm again and the server refuses
+  the SIV as already entered, which is the truth.
 - **Signing in on the website signs that account out of its tablet** (ADR 0017 #8). The tablet
   is asked to sign in again on its next request; nothing it holds is lost.
 - **A tab left open runs the code it loaded** until it is reloaded. The server lets it through
