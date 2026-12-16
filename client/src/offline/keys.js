@@ -185,6 +185,10 @@ export const SECOND_READER_OFF_KEY = `${NS}secondReaderOff`;
 // still has work for — photos taken here not yet on the server, a set it holds open, a
 // close not yet sent. The photo files stay where the TextReader bridge put them.
 export const PHOTO_SET_PREFIX = `${NS}photoset.`;
+// A "To enter" set read ahead on this device while it waits (offline/readAhead.js): its
+// photos downloaded and read, kept here — held by nobody — until someone opens it here
+// (it becomes that read session) or it leaves "To enter". One key per set.
+export const READ_AHEAD_PREFIX = `${NS}readahead.`;
 // This device's own key for holding a set open (never a person: one per install).
 export const PHOTO_SET_DEVICE_KEY = `${NS}photoSetDevice`;
 // What the server last said: its photos are kept for years (R2, ADR 0026), so a waiting

@@ -18,7 +18,7 @@ import {
 } from '../utils/salesDashboard';
 import { loadWithCache, readBackOfficeCache, DASHBOARD_CACHE, DASHBOARD_AR_CACHE } from '../offline/backOfficeCache.js';
 import ArPanel from './dashboard/ArPanel.jsx';
-import { arForToday, isArPayload } from '../utils/arDashboard';
+import { arForNow, badgeWords, isArPayload } from '../utils/arDashboard';
 import { nativeStore } from '../offline/nativeStore.js';
 import { DASHBOARD_TAB_KEY } from '../offline/keys.js';
 
@@ -29,9 +29,9 @@ import { DASHBOARD_TAB_KEY } from '../offline/keys.js';
 //             and the month-by-month trend.
 //   Products  its own month pager, and that month's best sellers and slow movers.
 //   Stock     the low-stock list, as of right now.
-//   AR        what the AR asks, what to pay by the week's last banking day, past due,
-//             and billed and paid by week (pages/dashboard/ArPanel.jsx; the server's
-//             lib/arDashboard.js). Its tab button carries the past-due badge.
+//   AR        what is off between the AR and the SIVs, worst first (pages/dashboard/
+//             ArPanel.jsx; the server's lib/arDashboard.js). Its tab button carries
+//             "N to check" while the reading can be trusted.
 // Every figure — and what counts as a sale — is computed on the server
 // (server/src/lib/salesDashboard.js); this screen only lays them out.
 //
@@ -573,12 +573,11 @@ function DashboardTabs({ tab, onChange, lowStockCount, arBadge }) {
                 {lowStockCount} low
               </span>
             )}
-            {t.key === 'ar' && arBadge?.count > 0 && (
-              // Red when a bill has gone late; amber while the AR holds a payment it has
-              // not applied yet (grill.md Q7, Q7b). Never counted from an old reading.
-              <span className={`${PILL} ${toneClass(arBadge.tone === 'red' ? 'red' : 'amber')}`} data-testid="dashboard-tab-ar-count"
-                    data-tone={arBadge.tone}>
-                {arBadge.count} past due
+            {t.key === 'ar' && arBadge > 0 && (
+              // Amber: "look at this", as on Stock. Never counted from a reading that
+              // cannot be trusted (the server and arForNow leave it out).
+              <span className={`${PILL} ${toneClass('amber')}`} data-testid="dashboard-tab-ar-count">
+                {badgeWords(arBadge)}
               </span>
             )}
           </button>
@@ -993,8 +992,8 @@ export default function DashboardPage() {
   }
 
   const asOf = formatAsOf(data.as_of);
-  // A copy worked out on an earlier day keeps its amounts, never its "by Fri" or past due.
-  const arToday = arForToday(ar);
+  // A held copy whose reading has since turned old says so, and loses its badge.
+  const arNow = arForNow(ar);
 
   return (
     <Page>
@@ -1002,12 +1001,12 @@ export default function DashboardPage() {
 
       {fromCache && <OfflineBanner cachedAt={cachedAt}>{offlineLink}</OfflineBanner>}
 
-      <DashboardTabs tab={tab} onChange={chooseTab} lowStockCount={data.low_stock.length} arBadge={arToday?.badge} />
+      <DashboardTabs tab={tab} onChange={chooseTab} lowStockCount={data.low_stock.length} arBadge={arNow?.badge} />
 
       <TabPanel id="sales" tab={tab}><SalesPanel data={data} mv={salesMonth} asOf={asOf} /></TabPanel>
       <TabPanel id="products" tab={tab}><ProductsPanel mv={productsMonth} /></TabPanel>
       <TabPanel id="stock" tab={tab}><StockPanel lowStock={data.low_stock} /></TabPanel>
-      <TabPanel id="ar" tab={tab}><ArPanel ar={arToday} /></TabPanel>
+      <TabPanel id="ar" tab={tab}><ArPanel ar={arNow} /></TabPanel>
     </Page>
   );
 }

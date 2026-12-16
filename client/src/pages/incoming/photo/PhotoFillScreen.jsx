@@ -25,11 +25,12 @@ import {
 } from './photoSession.js';
 import { chooseValue } from './reviewMarks.js';
 import {
-  discardServerPhotos, loadSeconds, retrySecondReadings, runSecondReadings, subscribeSecondReadings,
+  discardServerPhotos, forgetSecondReadings, loadSeconds, retrySecondReadings, runSecondReadings, subscribeSecondReadings,
 } from '../../../offline/secondReadings.js';
 import {
-  closeSessionSet, dropLostSession, photosKeptForYears, runPhotoSets, sessionOffScreen, sessionOnScreen, stillHeld,
+  closeSessionSet, dropEnteredPapers, dropLostSession, photosKeptForYears, runPhotoSets, sessionOffScreen, sessionOnScreen, stillHeld,
 } from '../../../offline/photoSets.js';
+import { cleanDuplicates, enteredRemovedWords } from './enteredDuplicates.js';
 import { isSmallPhoto, pickPhotos, photoSrc, readerAvailable, screenTurn, takePhoto } from './textReader.js';
 import { SivReviewCard } from './ReviewPaperCard.jsx';
 import PhotoViewer from './PhotoViewer.jsx';
@@ -264,6 +265,47 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     if (takeMatchingReturns(session, state, { sizes, arCheck }) === session) return;
     update((s) => takeMatchingReturns(s, reviewState(s, { truckloads, findDuplicate: dupFinder, arCheck }), { sizes, arCheck }));
   }, [session, state, sizes, arCheck, truckloads, dupFinder, update]);
+
+  // A set from "To enter", once read: a paper that is an SIV already entered, nothing in
+  // doubt, is taken out of the set without asking (enteredDuplicates.js; the server checks
+  // it again). Usually done before the set was opened (offline/readAhead.js); this is the
+  // same for a set read here. Each paper is asked about once; without a connection it
+  // simply stays, as before. A set left with nothing is closed by the server.
+  const dropAsked = useRef(new Set());
+  useEffect(() => {
+    if (!session || !state || session._done || !session.set?.id || state.stillReading || !seconds) return;
+    if (!checkIsOnline()) return;
+    const found = cleanDuplicates(session, state, { findDuplicate: dupFinder, records: seconds.records })
+      .filter((f) => !dropAsked.current.has(f.paper.id));
+    if (!found.length) return;
+    found.forEach((f) => dropAsked.current.add(f.paper.id));
+    (async () => {
+      const out = await dropEnteredPapers(session.set, found);
+      // Not asked: a photo of this set is still on its way up from this device. Asked
+      // again once the screen changes with every photo in.
+      if (out?.sending) found.forEach((f) => dropAsked.current.delete(f.paper.id));
+      if (!out?.removed.length || !ref.current || ref.current._done) return;
+      const gone = new Set(out.removed);
+      const pageIds = ref.current.pages.filter((pg) => gone.has(pg.photo_id)).map((pg) => pg.id);
+      let next = ref.current;
+      for (const id of pageIds) next = await removePage(next, id, secondsRef.current);
+      await forgetSecondReadings(pageIds).catch(() => {});
+      next = { ...next, enteredRemoved: (next.enteredRemoved || 0) + out.count };
+      // Only with no page left here: a page the server never had (added just now) is
+      // never deleted because the set closed without it.
+      if (!next.pages.length) {
+        // Nothing left to enter: the set is closed, and leaves "To enter".
+        clearTimeout(saveTimer.current);
+        ref.current = { ...next, _done: true };
+        await dropLostSession(next);
+        addToast(`${enteredRemovedWords(out.count)} Nothing is left to enter.`, 'success');
+        onClose();
+        return;
+      }
+      holdPlaces();
+      await update(() => next, { now: true });
+    })().catch(() => {});
+  }, [session, state, seconds, dupFinder]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Where each card sits, sorted by its standing against the AR (placeByStanding). The
   // list sorts itself until a person changes something on the screen — a size chosen,
@@ -598,6 +640,11 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
                           onAdd={() => addFrom('pick')}
                           onAgain={(pageId, source) => addFrom(source === 'camera' ? 'camera' : 'pick', { replacing: pageId })}
                           onLeaveOut={dropPage} onView={viewPage} />
+            )}
+            {session.enteredRemoved > 0 && (
+              <p className="px-4 sm:px-6 pt-3 text-sm text-slate-700" data-testid="photofill-entered-removed">
+                {enteredRemovedWords(session.enteredRemoved)}
+              </p>
             )}
             {/* ── Photos ── */}
             <section className={SECTION} data-testid="photofill-photos">

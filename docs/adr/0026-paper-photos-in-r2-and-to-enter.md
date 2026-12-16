@@ -62,6 +62,43 @@ entered only there: whoever took them had to be the one to enter them.
    no count (an older app) opens as before. An app closed mid-photo has its set marked done
    on its next start, so the count it said does not hold the set back for ever; a set that
    never completes (its device lost) can still be thrown away.
+9. **A set is read while it waits** (added 2026-12-17, captain: the photos should be read
+   while they wait, not when someone taps Open). Opening a set used to download each photo,
+   read each page on the tablet and then wait for the second reading of each SIV page, one
+   after another; the second reading is the long part. Now every device that has the
+   tablet's reader and a connection reads each complete, unheld open set ahead
+   (`offline/readAhead.js`, from the drain loop and while "To enter" is open): the photos
+   downloaded, the pages read, the second readings asked for, all kept in a copy of its own
+   (`v25.readahead.<set>`, `offline/readAheadStore.js`) that holds nobody's place. The card
+   then says "Read — ready to check", and Open makes that copy the session, so the review is
+   there at once. Nothing else changes: Open still holds the set; a set still arriving, held
+   by a device or seen offline is not read ahead and reads on open as before; a set past the
+   monthly limit reads as far as it can and finishes on open. Two devices reading one set
+   ahead ask for the same page's second reading: the server reads a page once (it answers
+   from the reading kept, and a second ask while the first is still being read waits for
+   it), so it is never paid for twice. A page the reader answered but whose answer could
+   not be used is not paid for again by the next device reading ahead either: a request
+   from a set read ahead says so (`ahead`), and is answered from that call. The device that
+   opens the set asks the reader itself, as before. A page whose photo has left its set on
+   the server (404) is never sent again from a device's copy.
+   **A paper already entered, with nothing in doubt, leaves the set without asking.** Once
+   a set is read, an SIV page marked "Already entered" whose Delivery No. both readers read
+   the same, with no other mark, nothing unread, nothing the readers read differently and no
+   number put right, is sent to `POST /incoming/photo-sets/:id/drop-entered`. The server
+   checks it again — a live SIV holds that Delivery No., the second reader read it on every
+   photo, and every figure on the paper is the entered SIV's (`lib/enteredDuplicate.js`) —
+   and only then takes its photos out of the set and counts it (`entered_removed`,
+   migration 075). The card and the review say "1 SIV already entered was removed."; a set
+   left with nothing is closed as thrown away and leaves "To enter". The entered SIV keeps
+   its own photos. Anything short of that stays in the review exactly as before.
+   **Nothing is taken out of a set until its photos are all in.** The server refuses
+   (`409 arriving`) while fewer photos are in the set than its count says, and for a set
+   whose count was never said (an older app): emptied early, the set would close and the
+   photo still to come would be refused. A device does not ask while it still has a photo
+   of the set to send, and it does not ask again about a paper the server looked at and
+   kept. The check costs the same number of queries however many papers are asked about.
+   The server lowers the set's photo count by the photos taken out, and the device holding
+   the set stops counting them too, so the two never disagree.
 
 ## Consequences
 

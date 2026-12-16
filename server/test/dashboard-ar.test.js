@@ -1,6 +1,7 @@
-// The Dashboard's AR tab: the paying week and its bank-closed days (lib/bankDays.js) and
-// the tab's figures (lib/arDashboard.js). Every Delivery No., document number, amount and
-// reading here is invented; the 2026 closed days are Proclamation No. 1006's.
+// The Dashboard's AR tab (lib/arDashboard.js): the lines, their order, the reading's
+// state and the badge; and which credit the AR has not taken off
+// (lib/partnerKonnectCheck.js sivCredits / creditNotTakenOff). Every Delivery No.,
+// document number, amount and reading here is invented. Money in centavos.
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
@@ -8,251 +9,229 @@ const cookieParser = require('cookie-parser');
 const jwt = require('jsonwebtoken');
 const http = require('node:http');
 
-const { payingWeek, isBankDay, closedDayName, easter, lastBankDay } = require('../src/lib/bankDays');
-const { arDashboard } = require('../src/lib/arDashboard');
+const { arDashboard, arLines, readingState, oldFrom } = require('../src/lib/arDashboard');
+const { sivCredits, creditNotTakenOff } = require('../src/lib/partnerKonnectCheck');
+const { computeAmountToPay } = require('../src/lib/sivReturns');
 
 // A Manila wall-clock time as an instant (UTC+8 all year).
 const mnl = (local) => new Date(`${local}+08:00`);
 
-describe('bank days and the paying week', () => {
-  it('an ordinary week: pay by Friday, every bill due before next Friday', () => {
-    const w = payingWeek('2026-11-11'); // a Wednesday
-    assert.equal(w.week, '2026-11-09');
-    assert.equal(w.pay_by, '2026-11-13');
-    assert.equal(w.due_before, '2026-11-20');
-    assert.equal(w.due_to, '2026-11-19');
-    assert.deepEqual(w.next, { week: '2026-11-16', pay_by: '2026-11-20', due_before: '2026-11-27' });
-    assert.deepEqual(w.closed, []);
+// ── Which credit the AR has not taken off ─────────────────────────────────────
+
+// An invented SIV: two items, one with 2 BO cases, one with 1 Cancelled case; two sizes
+// of empties back. Printed Total on the plain rule (no 1% cut).
+const PAPER = {
+  printed_total: '10260.00',
+  containers_amount: '0.00',
+  lines: [
+    { cases: 10, unit_price: '513.00', discount_per_case: '0.00', bo_cases: 2, return_deposit_per_case: '47.00' },
+    { cases: 10, unit_price: '513.00', discount_per_case: '0.00', cancelled_cases: 1, return_deposit_per_case: '44.00' },
+  ],
+  returned_empties: [
+    { size_name: 'Small', cases: 4, deposit_per_case: '87.00' },
+    { size_name: 'Large', cases: 3, deposit_per_case: '133.00' },
+  ],
+};
+
+describe('which credit the AR has not taken off', () => {
+  const credits = sivCredits(computeAmountToPay(PAPER));
+
+  it('lists each credit written on the SIV, by kind and the parts it is made of', () => {
+    const got = credits.map((c) => `${c.kind}:${c.amount}:${c.parts.join('+')}`);
+    assert.deepEqual(got, [
+      'empties:34800:e0', 'empties:39900:e1', 'empties:74700:e0+e1',
+      'bo:102600:g0', 'deposits:9400:d0', 'bo:112000:g0+d0',
+      'cancelled:51300:g1', 'deposits:4400:d1', 'cancelled:55700:g1+d1',
+      'returns:153900:g0+g1', 'deposits:13800:d0+d1',
+    ]);
   });
 
-  it('special non-working days count as closed, like regular holidays (call G)', () => {
-    for (const day of ['2026-12-24', '2026-12-25', '2026-12-30', '2026-12-31', '2027-01-01']) {
-      assert.equal(isBankDay(day), false, day);
-    }
-    assert.equal(closedDayName('2026-12-24'), 'Christmas Eve');
-    assert.equal(closedDayName('2026-12-30'), 'Rizal Day');
-    assert.equal(isBankDay('2026-12-23'), true);
-    assert.equal(isBankDay('2026-12-29'), true);
+  it('one credit equal to the gap to the centavo names it', () => {
+    assert.equal(creditNotTakenOff(74700, credits), 'empties');
+    assert.equal(creditNotTakenOff(112000, credits), 'bo');
+    assert.equal(creditNotTakenOff(55700, credits), 'cancelled');
+    assert.equal(creditNotTakenOff(4400, credits), 'deposits');
+    assert.equal(creditNotTakenOff(153900, credits), 'returns');
   });
 
-  it('the week before Christmas counts up to the day before Wed Dec 23', () => {
-    const w = payingWeek('2026-12-16');
-    assert.equal(w.pay_by, '2026-12-18');
-    assert.equal(w.due_before, '2026-12-23');
-    assert.equal(w.due_to, '2026-12-22');
-    assert.equal(w.next.pay_by, '2026-12-23');
+  it('two credits that share no part: their kind, or "returns" when the kinds differ', () => {
+    assert.equal(creditNotTakenOff(34800 + 39900, credits), 'empties'); // the two sizes, as one
+    assert.equal(creditNotTakenOff(74700 + 102600, credits), 'returns'); // empties + a BO line
+    // a BO line's goods with its own deposit is one credit, never "two"; with the other's:
+    assert.equal(creditNotTakenOff(102600 + 4400, credits), 'returns');
   });
 
-  it('Dec 21–25: Thu and Fri closed, so the week is paid by Wed Dec 23', () => {
-    const w = payingWeek('2026-12-21');
-    assert.equal(w.week, '2026-12-21');
-    assert.equal(w.pay_by, '2026-12-23');
-    assert.deepEqual(w.closed.map((c) => c.day), ['2026-12-24', '2026-12-25']);
-    // Next week's last banking day is Tue Dec 29 (Dec 30, 31 and Jan 1 closed).
-    assert.equal(w.due_before, '2026-12-29');
-    assert.equal(w.due_to, '2026-12-28');
+  it('nothing when no credit fits, a centavo off, two fits disagree, or the AR asks less', () => {
+    assert.equal(creditNotTakenOff(74701, credits), null);
+    assert.equal(creditNotTakenOff(-74700, credits), null);
+    assert.equal(creditNotTakenOff(99, credits), null);
+    assert.equal(creditNotTakenOff(34800, [...credits, { kind: 'deposits', amount: 34800, parts: ['d9'] }]), null);
+    assert.equal(creditNotTakenOff(571, []), null);
+    assert.equal(creditNotTakenOff(571, undefined), null);
   });
 
-  it('Dec 28 – Jan 1: only Mon and Tue open, paid by Tue Dec 29', () => {
-    const w = payingWeek('2026-12-28');
-    assert.equal(w.pay_by, '2026-12-29');
-    assert.deepEqual(w.closed.map((c) => c.day), ['2026-12-30', '2026-12-31', '2027-01-01']);
-    assert.equal(w.due_before, '2027-01-08');
+  it('a pair that overlaps is not a fit', () => {
+    const c = [{ kind: 'bo', amount: 437, parts: ['g0'] }, { kind: 'bo', amount: 619, parts: ['g0', 'd0'] }];
+    assert.equal(creditNotTakenOff(1056, c), null);
   });
 
-  it('the week moves on the day after its last banking day, never showing a passed deadline', () => {
-    assert.equal(payingWeek('2026-12-23').pay_by, '2026-12-23');
-    assert.equal(payingWeek('2026-12-24').week, '2026-12-28'); // Thu, Dec 24: next week already
-    assert.equal(payingWeek('2026-12-24').pay_by, '2026-12-29');
-    assert.equal(payingWeek('2026-12-30').week, '2027-01-04');
-    assert.equal(payingWeek('2026-11-14').week, '2026-11-16'); // an ordinary Saturday
-    assert.equal(payingWeek('2026-11-13').week, '2026-11-09'); // its Friday is still this week
-  });
-
-  it('works out Holy Week and National Heroes Day by rule', () => {
-    assert.equal(easter(2026), '2026-04-05');
-    assert.equal(easter(2027), '2027-03-28');
-    assert.equal(closedDayName('2026-04-02'), 'Maundy Thursday');
-    assert.equal(closedDayName('2026-04-03'), 'Good Friday');
-    assert.equal(closedDayName('2026-08-31'), 'National Heroes Day');
-    assert.equal(closedDayName('2027-08-30'), 'National Heroes Day');
-    assert.equal(lastBankDay('2026-03-30'), '2026-04-01');
-  });
-
-  it("holds 2027's declared days (Proclamation No. 1427)", () => {
-    assert.equal(closedDayName('2027-02-06'), 'Chinese New Year');
-    assert.equal(closedDayName('2027-12-24'), 'Christmas Eve');
-    assert.equal(closedDayName('2027-12-31'), 'Last Day of the Year');
+  it('the 1% comes off a returned line where the printed Total took it', () => {
+    const r = computeAmountToPay({
+      printed_total: '5084.20', containers_amount: '0.00',
+      lines: [{ cases: 10, unit_price: '513.00', discount_per_case: '0.00', bo_cases: 1, return_deposit_per_case: '0.00' }],
+    });
+    assert.equal(r.rule, 'one_percent');
+    const [goods] = sivCredits(r);
+    assert.equal(goods.amount, r.goodsTotal);
+    assert.equal(creditNotTakenOff(r.goodsTotal, sivCredits(r)), 'bo');
   });
 });
 
-// ── The tab's figures, from an invented check ─────────────────────────────────
+// ── The lines ─────────────────────────────────────────────────────────────────
 
-const LATEST = 9;
-let seq = 1;
-/** A statement line still to pay (unlocked, open). Money in centavos. */
-function line(o) {
+const TODAY = '2026-12-16';
+const differs = (o) => ({
+  siv_id: o.id, delivery_no: o.no, truck_day: o.day, due_date: o.due ?? '2026-12-30', pk_due_date: o.pkDue ?? o.due ?? '2026-12-30',
+  gap: o.gap ?? 0, amount_differs: Math.abs(o.gap ?? 0) >= 100, due_differs: Boolean(o.pkDue), on_statement: true,
+  payment: o.payment === undefined ? { state: 'to_pay' } : o.payment, outcome: 'differs',
+});
+function check(bills = {}, o = {}) {
   return {
-    document_no: o.no ?? `61000${seq++}`,
-    doc_date: o.doc ?? '2026-12-07',
-    due_date: o.due,
-    amount: o.amt,
-    open_amount: o.open ?? o.amt,
-    amount_paid: null,
-    offsetting_amount: null,
-    locked: o.locked ?? false,
-    remainder: Boolean(o.remainder),
-    stands_in: o.stands_in ?? null,
-    last_seen_reading_id: o.seen ?? LATEST,
-  };
-}
-/** A bill still to pay: an SIV on the statement, or (hub: false) a Delivery No. not entered. */
-function bill({ due, amt, hub = true, lines }) {
-  const ls = lines || [line({ due, amt })];
-  return { hub, on_statement: true, due_date: due, lines: ls, payment: { state: 'to_pay', amount: amt } };
-}
-function check({ bills = [], read = '2026-12-15T18:30:00', unapplied = false, known = true, asOf = '2026-12-14' } = {}) {
-  const hub = bills.filter((b) => b.hub);
-  const not = bills.filter((b) => !b.hub);
-  return {
-    statement: { reading_id: LATEST, read_at: mnl(read).toISOString(), statement_as_of: asOf },
-    payments: {
-      known,
-      to_pay: { count: bills.length, total: bills.reduce((s, b) => s + b.payment.amount, 0) },
-      payment_documents: unapplied ? [{ document_no: '1400000001', amount: 5000000 }] : [],
+    today: TODAY,
+    statement: o.statement === null ? null : {
+      reading_id: 9, read_at: (o.read ?? mnl('2026-12-16T09:13:00')).toISOString(), statement_as_of: '2026-12-15', document_count: 40,
     },
-    sivs: hub,
-    bills: { not_entered: not },
+    counts: { matches: o.matches ?? 20 },
+    bills: { differs: [], not_seen: [], others: [], not_entered: [], ...bills },
   };
 }
-const READINGS = [{ outcome: 'read', document_count: 40, statement_as_of: '2026-12-10' }];
-const tab = (c, now, extra = {}) => arDashboard({ check: c, readings: READINGS, now: mnl(now), ...extra });
+const BUSY = check({
+  differs: [
+    differs({ id: 1, no: '900000001', day: '2026-12-11', gap: 74700 }),
+    differs({ id: 2, no: '900000002', day: '2026-12-12', gap: 318000 }),
+    differs({ id: 3, no: '900000003', day: '2026-12-12', gap: -125000 }),
+    differs({ id: 4, no: '900000004', day: '2026-12-14', pkDue: '2026-12-24', due: '2026-12-21' }),
+    differs({ id: 5, no: '900000005', day: '2026-12-13', pkDue: '2026-12-20', due: '2026-12-19', payment: { state: 'paid' } }),
+    differs({ id: 6, no: '900000006', day: '2026-12-10', gap: 50000, pkDue: '2026-12-25', due: '2026-12-21' }),
+  ],
+  not_seen: [{ siv_id: 7, delivery_no: '900000007', truck_day: '2026-12-10', should_ask: 4417250 }],
+  others: [
+    { label: 'Late Payment Charge', doc_date: '2026-12-15', amount: 150000 },
+    { label: 'Incentive', doc_date: '2026-12-04', amount: -2761300 },
+  ],
+  not_entered: [
+    { delivery_no: '900000008', doc_date: '2026-12-08', total: 19736815, open_to_pay: true },
+    { delivery_no: '900000009', doc_date: '2026-12-14', total: 5381429, open_to_pay: true },
+    { delivery_no: '900000010', doc_date: '2026-12-15', total: 1158342, open_to_pay: true }, // yesterday
+    { delivery_no: '900000011', doc_date: TODAY, total: 999900, open_to_pay: true }, // today
+    { delivery_no: '900000012', doc_date: '2026-12-01', total: 5000000, open_to_pay: false }, // paid
+  ],
+});
+const CREDITS = new Map([[1, sivCredits(computeAmountToPay(PAPER))], [3, sivCredits(computeAmountToPay(PAPER))]]);
+
+describe('the AR tab\'s lines', () => {
+  const lines = arLines({ check: BUSY, credits: CREDITS });
+
+  it('worst first: more, not in AR, extra charge, not in Hub, less, due date; biggest first within a kind', () => {
+    assert.deepEqual(lines.map((l) => `${l.kind} ${l.delivery_no || l.label}`), [
+      'more 900000002',
+      'more 900000001',
+      'more 900000006',
+      'not_in_ar 900000007',
+      'charge Late Payment Charge',
+      'not_in_hub 900000008',
+      'not_in_hub 900000009',
+      'less 900000003',
+      'due 900000004',
+    ]);
+  });
+
+  it('each line carries its day and the figure its phrase names', () => {
+    const by = Object.fromEntries(lines.map((l) => [l.delivery_no || l.label, l]));
+    assert.deepEqual(by['900000001'], { kind: 'more', day: '2026-12-11', delivery_no: '900000001', amount: 74700, reason: 'empties' });
+    assert.equal(by['900000002'].reason, null, 'a gap no credit explains');
+    assert.deepEqual(by['900000003'], { kind: 'less', day: '2026-12-12', delivery_no: '900000003', amount: 125000 });
+    assert.equal('reason' in by['900000003'], false, '"AR asks less" never gets a reason');
+    assert.deepEqual(by['900000007'], { kind: 'not_in_ar', day: '2026-12-10', delivery_no: '900000007', amount: 4417250 });
+    assert.deepEqual(by['Late Payment Charge'], { kind: 'charge', day: '2026-12-15', label: 'Late Payment Charge', amount: 150000 });
+    assert.deepEqual(by['900000008'], { kind: 'not_in_hub', day: '2026-12-08', delivery_no: '900000008', amount: 19736815 });
+    assert.deepEqual(by['900000004'], { kind: 'due', day: '2026-12-14', delivery_no: '900000004', ar_due: '2026-12-24', siv_due: '2026-12-21' });
+  });
+
+  it('left out: Not in Hub from yesterday or today, paid ones, a due date on a paid bill, AR credits', () => {
+    const names = lines.map((l) => l.delivery_no || l.label);
+    for (const n of ['900000010', '900000011', '900000012', '900000005', 'Incentive']) assert.ok(!names.includes(n), n);
+  });
+
+  it('one line per SIV: amount and due date both off shows the amount', () => {
+    assert.deepEqual(lines.filter((l) => l.delivery_no === '900000006').map((l) => l.kind), ['more']);
+  });
+
+  it('a due date with the paying state not known counts as still to pay', () => {
+    const c = check({ differs: [differs({ id: 1, no: '900000001', day: '2026-12-11', pkDue: '2026-12-24', due: '2026-12-21', payment: null })] });
+    assert.deepEqual(arLines({ check: c }).map((l) => l.kind), ['due']);
+  });
+});
+
+// ── The reading, the badge ────────────────────────────────────────────────────
 
 describe('the AR tab', () => {
-  it('counts this week up to the day before next week\'s last banking day (Q10)', () => {
-    const out = tab(check({
-      bills: [
-        bill({ due: '2026-12-18', amt: 100000 }),
-        bill({ due: '2026-12-22', amt: 20000 }),           // last day this week counts
-        bill({ due: '2026-12-23', amt: 3000 }),            // next week's own last banking day
-        bill({ due: '2026-12-28', amt: 400 }),             // next week, up to the day before Dec 29
-        bill({ due: '2026-12-29', amt: 50, hub: false }),  // the week after
-      ],
-    }), '2026-12-16T08:00');
-    assert.equal(out.week.pay_by, '2026-12-18');
-    assert.equal(out.week.due_to, '2026-12-22');
-    assert.deepEqual([out.week.count, out.week.total], [2, 120000]);
-    assert.deepEqual(out.next_week, { pay_by: '2026-12-23', count: 2, total: 3400 });
-    assert.deepEqual(out.still_to_pay, { count: 5, total: 123450 });
-    assert.deepEqual(out.not_in_hub, { count: 1, total: 50 });
-    assert.equal(out.past_due.count, 0);
-    assert.equal(out.badge, null);
+  it('a reading to trust: the lines, the matches and the badge', () => {
+    const t = arDashboard({ check: BUSY, credits: CREDITS, now: mnl('2026-12-16T12:00:00') });
+    assert.equal(t.reading.state, 'ok');
+    assert.equal(t.reading.read_day, '2026-12-16');
+    assert.equal(t.reading.statement_as_of, '2026-12-15');
+    assert.equal(t.matches, 20);
+    assert.equal(t.badge, 9);
+    assert.equal(t.lines.length, 9);
   });
 
-  it('a missed week: past due is counted in this week, red, and on the badge (Q7)', () => {
-    const out = tab(check({
-      read: '2026-12-18T18:30',
-      bills: [bill({ due: '2026-12-15', amt: 7000 }), bill({ due: '2026-12-16', amt: 8000 }), bill({ due: '2026-12-22', amt: 9000 })],
-    }), '2026-12-21T07:00');
-    assert.equal(out.reading.old, false);
-    assert.equal(out.week.pay_by, '2026-12-23');
-    assert.deepEqual([out.week.count, out.week.total], [3, 24000]);
-    assert.deepEqual(out.past_due, { count: 2, total: 15000, tone: 'red' });
-    assert.deepEqual(out.badge, { count: 2, tone: 'red' });
+  it('nothing to check: no lines, no badge', () => {
+    const t = arDashboard({ check: check({}, { matches: 31 }), now: mnl('2026-12-16T12:00:00') });
+    assert.deepEqual(t.lines, []);
+    assert.equal(t.matches, 31);
+    assert.equal(t.badge, null);
   });
 
-  it('amber while the AR holds a payment it has not applied (Q7b)', () => {
-    const out = tab(check({ unapplied: true, bills: [bill({ due: '2026-12-14', amt: 600 })] }), '2026-12-16T08:00');
-    assert.equal(out.unapplied, true);
-    assert.equal(out.past_due.tone, 'amber');
-    assert.deepEqual(out.badge, { count: 1, tone: 'amber' });
+  it('not read since the last weekday window closed: old, its lines kept, no badge', () => {
+    const c = { ...BUSY, statement: { ...BUSY.statement, read_at: mnl('2026-12-13T13:16:00').toISOString() } };
+    const before = arDashboard({ check: c, now: mnl('2026-12-14T17:59:00') });
+    assert.equal(before.reading.state, 'ok', 'Monday\'s window has not closed yet');
+    const t = arDashboard({ check: c, now: mnl('2026-12-14T18:00:00') });
+    assert.equal(t.reading.state, 'old');
+    assert.equal(t.reading.read_day, '2026-12-13');
+    assert.equal(t.badge, null);
+    assert.equal(t.lines.length, 9);
   });
 
-  it('an old reading: says so, no red, no badge (call A)', () => {
-    const out = tab(check({ read: '2026-12-15T18:30', bills: [bill({ due: '2026-12-15', amt: 700 })] }), '2026-12-21T07:00');
-    assert.deepEqual([out.reading.old, out.reading.why], [true, 'late']);
-    assert.equal(out.past_due.tone, 'grey');
-    assert.equal(out.past_due.count, 1);
-    assert.equal(out.badge, null);
+  it('turns old at old_from, the next weekday\'s window closing', () => {
+    assert.equal(oldFrom('2026-12-13'), mnl('2026-12-14T18:00:00').toISOString()); // a Sunday
+    assert.equal(oldFrom('2026-12-15'), mnl('2026-12-16T18:00:00').toISOString());
+    assert.equal(oldFrom('2026-12-18'), mnl('2026-12-21T18:00:00').toISOString()); // a Friday
   });
 
-  it('is not old before the day\'s reading window closes, and is once it has', () => {
-    const c = check({ read: '2026-12-15T18:30' });
-    assert.equal(tab(c, '2026-12-16T17:59').reading.old, false);
-    assert.equal(tab(c, '2026-12-16T18:00').reading.old, true);
-    assert.equal(tab(c, '2026-12-19T10:00').reading.old, true); // Saturday: Friday's reading is missing
+  it('the daily reading failed after the last good one: failed, on that day', () => {
+    const daily = { available: true, stopped: null, failure: { day: '2026-12-17', kind: 'page' } };
+    const statement = { read_at: mnl('2026-12-16T09:13:00').toISOString(), statement_as_of: '2026-12-15' };
+    const r = readingState({ statement, daily, now: mnl('2026-12-17T19:00:00') });
+    assert.equal(r.state, 'failed');
+    assert.equal(r.failed_on, '2026-12-17');
+    assert.equal(r.read_day, '2026-12-16');
+    const t = arDashboard({ check: { ...BUSY, statement }, daily, now: mnl('2026-12-17T19:00:00') });
+    assert.equal(t.badge, null);
   });
 
-  it('is old when the daily reading has stopped or failed since the last reading', () => {
-    const stopped = tab(check({ read: '2026-12-15T18:30' }), '2026-12-16T08:00',
-      { daily: { available: true, stopped: 'refused', failure: null } });
-    assert.deepEqual([stopped.reading.old, stopped.reading.why], [true, 'stopped']);
-    const failed = tab(check({ read: '2026-12-16T17:30' }), '2026-12-17T17:00',
-      { daily: { available: true, stopped: null, failure: { day: '2026-12-17', kind: 'page' } } });
-    assert.deepEqual([failed.reading.old, failed.reading.why], [true, 'failed']);
-    const off = tab(check({ read: '2026-12-15T18:30' }), '2026-12-16T08:00',
-      { daily: { available: false, stopped: 'refused', failure: { day: '2026-12-16' } } });
-    assert.equal(off.reading.old, false);
+  it('the daily reading stopped: old', () => {
+    const daily = { available: true, stopped: 'refused', failure: null };
+    const statement = { read_at: mnl('2026-12-15T09:13:00').toISOString(), statement_as_of: '2026-12-14' };
+    assert.equal(readingState({ statement, daily, now: mnl('2026-12-16T09:00:00') }).state, 'old');
   });
 
-  it('checkboxes not read yet: the reading, but no amounts to pay', () => {
-    const out = tab(check({ known: false, bills: [bill({ due: '2026-12-18', amt: 100 })] }), '2026-12-16T08:00');
-    assert.equal(out.reading.statement_as_of, '2026-12-14');
-    assert.equal(out.known, false);
-    assert.equal(out.week, null);
-    assert.equal(out.badge, null);
-  });
-
-  it('before the first reading: nothing but the empty history', () => {
-    const out = arDashboard({ check: { statement: null, payments: null, sivs: [], bills: { not_entered: [] } }, readings: [], now: mnl('2026-12-16T08:00') });
-    assert.equal(out.reading, null);
-    assert.deepEqual(out.weeks, []);
-    assert.equal(out.badge, null);
-  });
-
-  it('a bill\'s due date is its earliest line still to pay', () => {
-    const lines = [line({ due: '2026-12-14', amt: 300 }), line({ due: '2026-12-21', amt: 900 }),
-      line({ due: '2026-12-12', amt: 50, locked: true })];
-    const out = tab(check({ bills: [{ ...bill({ due: '2026-12-21', amt: 1200 }), lines }] }), '2026-12-16T08:00');
-    assert.equal(out.past_due.count, 1);
-  });
-
-  it('billed and paid by week, from the week of the first statement read (Q2, Q11)', () => {
-    const sivLines = [
-      line({ doc: '2026-12-08', due: '2026-12-15', amt: 10000 }),
-      line({ doc: '2026-12-09', due: '2026-12-16', amt: 4000, remainder: true }),     // what an offset left: not new
-      line({ doc: '2026-12-10', due: '2026-12-17', amt: 4000, stands_in: ['x'] }),   // re-issued: not new
-      line({ doc: '2026-12-10', due: '2026-12-10', amt: -500 }),                      // the truck's credit
-      line({ doc: '2026-12-15', due: '2026-12-22', amt: 2500 }),
-    ];
-    const c = check({ bills: [{ ...bill({ due: '2026-12-22', amt: 2500 }), lines: sivLines }] });
-    const documents = [
-      { document_no: '1400000001', doc_date: '2026-12-11', reference_no: '700001', assignment_no: '5000001', invoice_amount: '-60.00' },
-      { document_no: '0190000001', doc_date: '2026-12-11', reference_no: '700001', assignment_no: '5000001', invoice_amount: '-60.00' }, // the same payment, re-numbered
-      { document_no: '0190000002', doc_date: '2026-11-26', reference_no: '700000', assignment_no: '5000001', invoice_amount: '-10.00' },
-      { document_no: '9000000001', doc_date: '2026-12-02', reference_no: '9000000001', assignment_no: '0800000099', delivery_no: '800000099', invoice_amount: '30.00' },
-    ];
-    const out = tab(c, '2026-12-23T08:00', { documents });
-    assert.deepEqual(out.weeks, [
-      { week: '2026-12-07', billed: 9500, paid: 6000, current: false },
-      { week: '2026-12-14', billed: 2500, paid: 0, current: false },
-      { week: '2026-12-21', billed: 0, paid: 0, current: true },
-    ]);
-    assert.deepEqual(out.last_payment, { amount: 6000, doc_date: '2026-12-11' });
-  });
-
-  it('the last payment is the newest one, even while the AR still holds it open (Q9)', () => {
-    const documents = [
-      { document_no: '0190000002', doc_date: '2026-12-11', reference_no: '700002', assignment_no: '5000001', invoice_amount: '-80.00' },
-      { document_no: '1400000001', doc_date: '2026-12-15', reference_no: '700003', assignment_no: '5000001', invoice_amount: '-50000.00' },
-    ];
-    // Held open: its ticked bills are already out of the AR's total, so it is already deducted.
-    const held = tab(check({ unapplied: true, bills: [bill({ due: '2026-12-18', amt: 600 })] }), '2026-12-16T08:00', { documents });
-    assert.deepEqual(held.last_payment, { amount: 5000000, doc_date: '2026-12-15' });
-    // Applied later under a new document number, keeping its Reference No.: still the one payment.
-    const renumbered = [...documents, { document_no: '0190000003', doc_date: '2026-12-15', reference_no: '700003', assignment_no: '5000001', invoice_amount: '-50000.00' }];
-    const applied = tab(check({ bills: [bill({ due: '2026-12-18', amt: 600 })] }), '2026-12-17T08:00', { documents: renumbered });
-    assert.deepEqual(applied.last_payment, { amount: 5000000, doc_date: '2026-12-15' });
+  it('before the first reading: no reading, no lines, no badge', () => {
+    const t = arDashboard({ check: check(BUSY.bills, { statement: null }), now: mnl('2026-12-16T12:00:00') });
+    assert.equal(t.reading, null);
+    assert.deepEqual(t.lines, []);
+    assert.equal(t.badge, null);
   });
 });
 
@@ -291,6 +270,7 @@ describe('GET /api/v1/dashboard/ar', () => {
     const res = await fetch(baseUrl, { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(res.status, 200);
     const body = await res.json();
-    for (const k of ['today', 'reading', 'known', 'week', 'past_due', 'badge', 'last_payment', 'weeks']) assert.ok(k in body, k);
+    for (const k of ['today', 'reading', 'lines', 'matches', 'badge']) assert.ok(k in body, k);
+    assert.ok(Array.isArray(body.lines));
   });
 });

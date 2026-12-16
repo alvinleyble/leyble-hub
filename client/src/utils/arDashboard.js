@@ -1,6 +1,13 @@
-// Pure helpers for the Dashboard's AR tab. The server works out every figure and every
-// date (server/src/lib/arDashboard.js, lib/bankDays.js); these only word and page them.
+// The Dashboard's AR tab: its words. The server works out every line, its order and
+// whether the reading can be trusted (server/src/lib/arDashboard.js); this file is the
+// wording standard, a closed set — one fixed phrase per kind, never reworded per case.
+//
+// A line:   <day> · <what is off>[ · <reason>]          <figure>
+//           Delivery No. <no>
+//
+// The day is the truck day for an SIV, the AR's Doc. Date for a line with no SIV.
 import { formatDay } from './salesDashboard';
+import { PHP } from './money';
 
 const MANILA_OFFSET_MS = 8 * 60 * 60 * 1000;
 
@@ -9,73 +16,97 @@ export function manilaToday(now = new Date()) {
   return new Date(now.getTime() + MANILA_OFFSET_MS).toISOString().slice(0, 10);
 }
 
-/** A payload GET /dashboard/ar answers. Anything else (an older server) draws no tab. */
-export function isArPayload(p) {
-  return Boolean(p) && typeof p === 'object' && typeof p.today === 'string' && Array.isArray(p.weeks);
-}
+/** What is off, one phrase per kind, in the order the list shows them. */
+export const PHRASE = {
+  more: 'AR asks more',
+  not_in_ar: 'Not in AR',
+  charge: 'Extra charge',
+  not_in_hub: 'Not in Hub',
+  less: 'AR asks less',
+  due: 'Due date differs',
+};
 
-/**
- * The tab as the screen may show it today. A copy worked out on an earlier day (the held
- * copy the Dashboard paints first, or the only one offline) keeps its amounts but loses
- * every word that depends on the day: the week's deadline, past due, the badge, "old".
- */
-export function arForToday(ar, today = manilaToday()) {
-  if (!isArPayload(ar)) return null;
-  if (ar.today === today) return { ...ar, stale: false };
-  return {
-    ...ar,
-    stale: true,
-    week: null,
-    next_week: null,
-    past_due: null,
-    badge: null,
-    reading: ar.reading ? { ...ar.reading, old: false } : null,
-  };
-}
+/** The credit the AR has not taken off: only on "AR asks more", only when it fits to the centavo. */
+export const REASON = {
+  empties: 'empties not taken off',
+  bo: 'BO not taken off',
+  cancelled: 'Cancelled not taken off',
+  deposits: 'deposits not taken off',
+  returns: 'returns not taken off',
+};
+
+/** Lines shown before "Show N more". */
+export const SHOW = 6;
 
 /** "Mon, Dec 14" */
 export const longDay = (ymd) => formatDay(ymd);
 /** "Dec 14" */
 export const shortDay = (ymd) => formatDay(ymd, { month: 'short', day: 'numeric' });
 
-/** "AR as of Mon, Dec 14" */
-export function arAsOf(reading) {
-  return reading?.statement_as_of ? `AR as of ${longDay(reading.statement_as_of)}` : 'AR';
-}
-
-/** "Fri, Dec 25 · Christmas Day · banks closed", or several days on one line. */
-export function closedLine(closed) {
-  if (!closed?.length) return '';
-  if (closed.length === 1) return `${longDay(closed[0].day)} · ${closed[0].name} · banks closed`;
-  const days = closed.map((c) => longDay(c.day));
-  return `Banks closed ${days.slice(0, -1).join(', ')} and ${days[days.length - 1]}`;
-}
-
-/** "N bill" / "N bills" */
-export const billCount = (n) => `${n} ${n === 1 ? 'bill' : 'bills'}`;
-
-const addDays = (ymd, n) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
-
-/** "Dec 7 – 13", "Dec 28 – Jan 3" */
-export function weekLabel(monday) {
-  const end = addDays(monday, 6);
-  const same = monday.slice(5, 7) === end.slice(5, 7);
-  return `${shortDay(monday)} – ${same ? Number(end.slice(8, 10)) : shortDay(end)}`;
-}
-
-export const WEEKS_PER_PAGE = 8;
+// The server answers in whole centavos (the AR check's unit); the screen shows pesos.
+const P = (centavos) => PHP(centavos / 100);
 
 /**
- * The weeks one page shows, oldest first: page 0 is the newest eight, page 1 the eight
- * before them. Always eight slots wide, so the chart keeps its scale of a week as it
- * fills.
- * @returns {{ weeks: object[], slots: number, pages: number, page: number }}
+ * One line's words.
+ * @returns {{ text: string, sub: string, figure: string }}
  */
-export function weekPage(weeks, page = 0) {
-  const list = Array.isArray(weeks) ? weeks : [];
-  const pages = Math.max(1, Math.ceil(list.length / WEEKS_PER_PAGE));
-  const p = Math.min(Math.max(0, page), pages - 1);
-  const end = list.length - p * WEEKS_PER_PAGE;
-  const start = Math.max(0, end - WEEKS_PER_PAGE);
-  return { weeks: list.slice(start, end), slots: WEEKS_PER_PAGE, pages, page: p };
+export function lineWords(line) {
+  let text = `${shortDay(line.day)} · ${PHRASE[line.kind]}`;
+  if (line.kind === 'charge') text += `: ${line.label}`;
+  if (line.kind === 'more' && REASON[line.reason]) text += ` · ${REASON[line.reason]}`;
+  const figure = line.kind === 'due'
+    ? `AR ${shortDay(line.ar_due)} · SIV ${shortDay(line.siv_due)}`
+    : P(line.amount);
+  return { text, sub: line.delivery_no ? `Delivery No. ${line.delivery_no}` : '', figure };
+}
+
+/** The lines on screen: the first SHOW, or all of them once opened. */
+export function shownLines(lines, open = false) {
+  const list = Array.isArray(lines) ? lines : [];
+  return { shown: open ? list : list.slice(0, SHOW), more: open ? 0 : Math.max(0, list.length - SHOW) };
+}
+
+/** "Show 3 more" */
+export const showMore = (n) => `Show ${n} more`;
+
+/** "N to check", on the tab button. */
+export const badgeWords = (n) => `${n} to check`;
+
+const sivs = (n) => `${n} ${n === 1 ? 'SIV matches' : 'SIVs match'}`;
+
+/**
+ * The status sentence: what was checked, or why the check cannot be trusted.
+ * @returns {{ tone: 'ok'|'clear'|'warn', text: string }|null}
+ */
+export function statusLine(ar) {
+  const r = ar?.reading;
+  if (!r) return { tone: 'warn', text: 'No reading of the AR yet' };
+  if (r.state === 'failed') return { tone: 'warn', text: `AR reading failed on ${longDay(r.failed_on)} · last read ${longDay(r.read_day)}` };
+  if (r.state !== 'ok') return { tone: 'warn', text: `AR not read since ${longDay(r.read_day)}` };
+  const asOf = `AR as of ${longDay(r.statement_as_of)}`;
+  if (!ar.lines?.length) {
+    const n = ar.matches;
+    const text = n > 1 ? `All ${n} SIVs match` : n === 1 ? '1 SIV matches' : 'No SIVs checked yet';
+    return { tone: n ? 'clear' : 'ok', text: `${text} · ${asOf}` };
+  }
+  return { tone: 'ok', text: `${sivs(ar.matches)} · ${asOf}` };
+}
+
+/** A payload GET /dashboard/ar answers. Anything else (an older server or copy) draws no tab. */
+export function isArPayload(p) {
+  return Boolean(p) && typeof p === 'object' && typeof p.today === 'string' && Array.isArray(p.lines);
+}
+
+/**
+ * The tab as the screen may trust it now. A reading turns old at its `old_from` with no
+ * new one, so a copy held on the device (painted first, or the only one offline) stops
+ * being trusted on its own: it says so, and loses its badge.
+ */
+export function arForNow(ar, now = new Date()) {
+  if (!isArPayload(ar)) return null;
+  const r = ar.reading;
+  if (r?.state === 'ok' && r.old_from && now.getTime() >= Date.parse(r.old_from)) {
+    return { ...ar, reading: { ...r, state: 'old' }, badge: null };
+  }
+  return ar;
 }

@@ -8,6 +8,7 @@ import { startForegroundOrderSync, stopForegroundOrderSync } from './foregroundO
 import { startStuckRecordCleanup } from './stuckRecordCleanup.js';
 import { runSecondReadings } from './secondReadings.js';
 import { runPhotoSets } from './photoSets.js';
+import { runReadAhead } from './readAhead.js';
 
 // The V2.5 offline core's entry point. startOfflineCore() itself runs unconditionally
 // (G30); individual UI surfaces (the marker, orderRef's receipt-number display) still
@@ -116,6 +117,9 @@ export async function startOfflineCore({ label } = {}) {
     // "To enter": photos taken here and not on the server yet, and sets closed here
     // (photoSets.js) — sent the same way.
     runPhotoSets().catch(() => {});
+    // "To enter" read while it waits (readAhead.js): each set whose photos are all in is
+    // downloaded and read here, so opening it shows its reading at once.
+    runReadAhead().catch(() => {});
   }
 
   if (!timer && typeof setInterval === 'function') {

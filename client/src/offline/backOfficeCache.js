@@ -167,7 +167,7 @@ export async function loadWithCache(name, fetcher, { cacheable = true, dateField
 
 // Test seam.
 export async function __clearBackOfficeCache() {
-  for (const name of [DASHBOARD_CACHE, TICKETS_CACHE, DELIVERIES_CACHE,
+  for (const name of [DASHBOARD_CACHE, DASHBOARD_AR_CACHE, TICKETS_CACHE, DELIVERIES_CACHE,
                       AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE, ARTICLE_MATCHES_CACHE, ARTICLE_SUGGESTIONS_CACHE,
                       TRUCKLOADS_CACHE, TRUCKLOAD_DETAILS_CACHE, EMPTY_SIZES_CACHE, EMPTIES_DEPOSITS_CACHE, SIV_LIST_CACHE,
                       ARTICLE_PRICES_CACHE, PRODUCT_PRICE_HISTORY_CACHE, PK_CHECK_CACHE, AR_DAILY_CACHE]) {

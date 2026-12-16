@@ -18,11 +18,16 @@
 // that takes them said it has (photo_count, migration 072): no other device opens it
 // until they are all in. A set with no count said (an older app) opens as before.
 //
+// The devices read a waiting set ahead, before anyone opens it (client offline/readAhead.js).
+// A paper of it that is an SIV already entered, nothing in doubt, is taken out of the set
+// without asking (dropEntered, migration 075); a set left with nothing closes.
+//
 // The photos of a set are ordinary paper photos (paperPhotos.js): kind 'page' until the
 // device that reads them says which paper each one is. A photo linked to an SIV or a
 // truckload is never thrown away from here.
 
 const store = require('./paperPhotoStore');
+const entered = require('./enteredDuplicate');
 
 const CLIENT_KEY = /^[A-Za-z0-9_-]{8,100}$/;
 const DEVICE_KEY = /^[A-Za-z0-9_-]{8,100}$/;
@@ -39,7 +44,8 @@ function takenAt(v, now = new Date()) {
 }
 
 const SET_COLUMNS = `s.id, s.client_key, s.taken_at, s.created_at, s.created_by, cu.full_name AS created_by_name,
-  s.holder_device, s.holder_by, hu.full_name AS holder_by_name, s.held_at, s.closed_at, s.closed_how, s.photo_count`;
+  s.holder_device, s.holder_by, hu.full_name AS holder_by_name, s.held_at, s.closed_at, s.closed_how, s.photo_count,
+  s.entered_removed`;
 const SET_FROM = `paper_photo_sets s
   LEFT JOIN users cu ON cu.id = s.created_by
   LEFT JOIN users hu ON hu.id = s.holder_by`;
@@ -58,6 +64,8 @@ function shape(row, photos = []) {
     closed_at: row.closed_at || null,
     closed_how: row.closed_how || null,
     photo_count: row.photo_count ?? null,
+    // Papers taken out as already entered (migration 075, dropEntered).
+    entered_removed: row.entered_removed ?? 0,
     // Every photo in it counts as arrived, one removed after its days included.
     arriving: row.photo_count != null && photos.length < row.photo_count,
     photos,
@@ -210,6 +218,94 @@ async function closeSet(client, id, { device, userId, how, discard = null }) {
   return { set: await getSet(client, id), discarded };
 }
 
+const MAX_DROP_PAPERS = 100;
+
+/**
+ * Take out of a set the papers a device found to be SIVs already entered, nothing in
+ * doubt (migration 075, lib/enteredDuplicate.js) — the server checks each one again and
+ * keeps any it cannot prove. A paper taken out loses its photos from the set, and they
+ * go as a thrown-away set's photos go (a photo an SIV or a truckload holds stays). A set
+ * left with no photo is closed as thrown away; it leaves "To enter".
+ *
+ * Refused while another device holds the set (that device reads and decides it), once
+ * the set is closed, and while its photos are not all in (409 arriving: fewer in it than
+ * the count said, or no count said at all). Any device may take papers out of a set
+ * nobody holds: the devices read a waiting set ahead, and the answer is the same
+ * whichever asks.
+ *
+ * The queries do not grow with the papers asked about: the app gives a request 5 seconds,
+ * and one that ran past it would still take the photos out behind an app told it failed.
+ *
+ * @param {object[]} papers  [{ photo_ids: [ids], figures: { delivery_no, …, items, empties } }]
+ * @returns {Promise<{ set, removed: number[], papers: Array<{ delivery_no, removed, why?, differs? }>, closed }
+ *                   | { refuse: { status, code, holder? } }>}
+ */
+async function dropEntered(client, id, { device, userId, papers }) {
+  const { rows: [s] } = await client.query(
+    'SELECT id, holder_device, closed_at, photo_count FROM paper_photo_sets WHERE id = $1 FOR UPDATE', [id]);
+  if (!s) return { refuse: { status: 404, code: 'not_found' } };
+  if (s.closed_at) return { refuse: { status: 409, code: 'set_closed' } };
+  if (s.holder_device && s.holder_device !== device) {
+    const held = await getSet(client, id);
+    return { refuse: { status: 409, code: 'held', holder: held.holder } };
+  }
+  const { rows: pages } = await client.query('SELECT photo_id FROM paper_photo_set_pages WHERE set_id = $1', [id]);
+  const inSet = new Set(pages.map((r) => r.photo_id));
+  // Nothing is taken out of a set until its photos are all in: emptied while one is still
+  // to come, the set would close, that photo would be refused and its paper never reach
+  // "To enter". A set whose count was never said (an older app) cannot be known to be all
+  // in, so it is left alone too, and read in the review as before.
+  if (s.photo_count == null || inSet.size < s.photo_count) return { refuse: { status: 409, code: 'arriving' } };
+
+  // Which papers could go, before any query: their photos are all in the set, none twice.
+  const asked = (Array.isArray(papers) ? papers : []).slice(0, MAX_DROP_PAPERS).map((paper) => {
+    const figures = paper?.figures || null;
+    const ids = [...new Set((Array.isArray(paper?.photo_ids) ? paper.photo_ids : []).map(Number))];
+    return { figures, deliveryNo: figures?.delivery_no ?? null, ids, inSet: ids.length > 0 && ids.every((x) => Number.isInteger(x) && inSet.has(x)) };
+  });
+  // Everything the check needs, for all of them at once: never a query per paper (each is
+  // a round trip to the database, inside this transaction, with the set's row locked).
+  const mayGo = asked.filter((a) => a.inSet);
+  const sivs = await entered.liveSivsFor(client, mayGo.map((a) => a.deliveryNo));
+  const secondRead = await entered.secondReadDeliveryNos(client, [...new Set(mayGo.flatMap((a) => a.ids))]);
+
+  const removed = new Set();
+  const answers = [];
+  for (const { figures, deliveryNo, ids, inSet: allIn } of asked) {
+    const keep = (why, extra = {}) => answers.push({ delivery_no: deliveryNo, removed: false, why, ...extra });
+    if (!allIn || ids.some((x) => removed.has(x))) { keep('not_in_set'); continue; }
+    const key = entered.deliveryNoKey(deliveryNo);
+    const siv = key ? sivs.get(key) : null;
+    if (!siv) { keep('not_entered'); continue; }
+    if (!ids.every((x) => secondRead.get(x) === key)) { keep('readers_differ'); continue; }
+    // Which figure first differs, by name only (never a value): for the log of a device run.
+    const differs = entered.firstDifference(figures, siv);
+    if (differs) { keep('figures_differ', { differs }); continue; }
+    ids.forEach((x) => removed.add(x));
+    answers.push({ delivery_no: deliveryNo, removed: true });
+  }
+  const gone = [...removed];
+  let closed = false;
+  if (gone.length) {
+    await discardSetPhotos(client, id, gone);
+    await client.query('DELETE FROM paper_photo_set_pages WHERE set_id = $1 AND photo_id = ANY($2::int[])', [id, gone]);
+    // The count said comes down with the photos taken out, so the set never reads as
+    // still arriving for want of them. A set left with no photo closes as thrown away —
+    // its photos were all in (above), so none is still to come.
+    closed = inSet.size === gone.length;
+    await client.query(
+      `UPDATE paper_photo_sets
+          SET entered_removed = entered_removed + $2::int,
+              photo_count = GREATEST(photo_count - $3::int, 0),
+              closed_at = CASE WHEN $4::boolean THEN NOW() ELSE closed_at END,
+              closed_how = CASE WHEN $4::boolean THEN 'thrown' ELSE closed_how END,
+              closed_by = CASE WHEN $4::boolean THEN $5::int ELSE closed_by END
+        WHERE id = $1`, [id, answers.filter((a) => a.removed).length, gone.length, closed, userId || null]);
+  }
+  return { set: await getSet(client, id), removed: gone, papers: answers, closed };
+}
+
 module.exports = {
   setKey, deviceKey, takenAt, photoCount, getSet, openSets, startSet, setForUpload, addPage, holdSet, closeSet, discardSetPhotos,
+  dropEntered,
 };

@@ -15,6 +15,16 @@
 //                        another device holds it, 409 set_closed once it is closed
 //   POST   /:id/close    { device_key, how: entered|thrown, discard?: [photo ids] }
 //                        → { set, discarded }; 409 held when another device holds it
+//   POST   /:id/drop-entered  { device_key, papers: [{ photo_ids, figures }] } → { set,
+//                        removed: [photo ids], papers: [{ delivery_no, removed, why? }],
+//                        closed }: take out the papers that are SIVs already entered, read
+//                        the same by both readers and equal in every figure (migration
+//                        075, lib/enteredDuplicate.js checks each again); a set left with
+//                        nothing closes as thrown away. 409 held / set_closed as above;
+//                        409 arriving while its photos are not all in (fewer than its
+//                        photo_count, or no photo_count said): nothing is taken out
+//
+// Every set listed carries `entered_removed`, how many papers were taken out that way.
 //
 // A set's photos go up through POST /incoming/photos?set_id=&set_order= (paperPhotos.js).
 
@@ -33,10 +43,12 @@ const fail = (res) => res.status(500).json({ error: 'That did not work. Try agai
 
 const HELD = 'These photos are open on another device.';
 const CLOSED = 'These photos were already entered or thrown away.';
+const ARRIVING = 'These photos are still arriving.';
 
 function refused(res, r) {
   if (r.status === 404) return res.status(404).json({ error: 'Photo set not found', code: 'not_found' });
   if (r.code === 'held') return res.status(409).json({ error: HELD, code: 'held', holder: r.holder || null });
+  if (r.code === 'arriving') return res.status(409).json({ error: ARRIVING, code: 'arriving' });
   return res.status(409).json({ error: CLOSED, code: 'set_closed' });
 }
 
@@ -105,6 +117,21 @@ router.post('/:id/close', async (req, res) => {
     const out = await inTransaction((c) => sets.closeSet(c, id, { device, userId: req.user.id, how, discard }));
     if (out.refuse) return refused(res, out.refuse);
     return res.json({ set: out.set, discarded: out.discarded });
+  } catch {
+    return fail(res);
+  }
+});
+
+router.post('/:id/drop-entered', async (req, res) => {
+  const id = idParam(req.params.id);
+  const device = sets.deviceKey(req.body?.device_key);
+  if (!id) return res.status(404).json({ error: 'Photo set not found', code: 'not_found' });
+  if (!device) return res.status(400).json({ error: 'device_key is required' });
+  if (!Array.isArray(req.body?.papers)) return res.status(400).json({ error: 'papers must be a list' });
+  try {
+    const out = await inTransaction((c) => sets.dropEntered(c, id, { device, userId: req.user.id, papers: req.body.papers }));
+    if (out.refuse) return refused(res, out.refuse);
+    return res.json(out);
   } catch {
     return fail(res);
   }
