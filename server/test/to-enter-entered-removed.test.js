@@ -197,9 +197,9 @@ describe('papers already entered taken out of a "To enter" set (routes)', () => 
     products: '960.00', discount: '0.00', containers: '0.00', total: '960.00', concluded: [], returns: [],
   });
   /** A set of photos, each of the paper with that Delivery No, all in; each read a second time unless told not to. */
-  async function setOf(deliveryNos, { read = true, readAs = {} } = {}) {
+  async function setOf(deliveryNos, { read = true, readAs = {}, count = deliveryNos.length } = {}) {
     const s = await call('/incoming/photo-sets', {
-      method: 'POST', body: { client_key: `set-${crypto.randomUUID()}`, taken_at: new Date().toISOString(), photo_count: deliveryNos.length },
+      method: 'POST', body: { client_key: `set-${crypto.randomUUID()}`, taken_at: new Date().toISOString(), photo_count: count ?? undefined },
     });
     setIds.add(s.body.set.id);
     const ids = [];
@@ -302,6 +302,97 @@ describe('papers already entered taken out of a "To enter" set (routes)', () => 
     assert.equal(closed.status, 409);
     assert.equal(closed.body.code, 'set_closed');
     assert.equal((await drop(set.id, 'nope')).status, 400);
+  });
+
+  // ── A set is only ever emptied once its photos are all in ──────────────────
+
+  it('a set with a photo still to come is left alone: nothing is taken out, it stays open, and the photo still to come lands', async () => {
+    const dup = nextNo();
+    await enter(dup);
+    // Two photos said, one in so far — and that one is a paper already entered.
+    const set = await setOf([dup], { count: 2 });
+    const r = await drop(set.id, [{ photo_ids: set.photos, figures: figures(dup) }]);
+    assert.equal(r.status, 409, 'refused while its photos are still arriving');
+    assert.equal(r.body.code, 'arriving');
+    const s = await listed(set.id);
+    assert.ok(s, 'still in "To enter"');
+    assert.deepEqual(s.photos.map((p) => p.id), set.photos, 'nothing taken out');
+    assert.equal(s.photo_count, 2);
+    const late = await call(`/incoming/photos?kind=page&set_id=${set.id}&set_order=2`, { method: 'POST', raw: fakePhoto() });
+    assert.equal(late.status, 201, 'the photo still to come is taken');
+    photoIds.add(late.body.id);
+    assert.equal((await listed(set.id)).photos.length, 2);
+  });
+
+  it('a set whose photo count was never said (an older app) is never emptied and closed: a photo sent later still lands', async () => {
+    const dup = nextNo();
+    await enter(dup);
+    const set = await setOf([dup], { count: null });
+    const r = await drop(set.id, [{ photo_ids: set.photos, figures: figures(dup) }]);
+    assert.equal(r.status, 409);
+    assert.equal(r.body.code, 'arriving', 'the server cannot know its photos are all in');
+    assert.equal((await listed(set.id)).photos.length, 1, 'nothing taken out');
+    const late = await call(`/incoming/photos?kind=page&set_id=${set.id}&set_order=2`, { method: 'POST', raw: fakePhoto() });
+    assert.equal(late.status, 201, 'the older app\'s next photo is taken');
+    photoIds.add(late.body.id);
+  });
+
+  // ── One trip to the database however many papers ───────────────────────────
+
+  it('taking papers out costs the same number of queries for eight papers as for one', async () => {
+    const photoSets = require('../src/lib/photoSets');
+    const counted = async (howMany) => {
+      const nos = Array.from({ length: howMany }, () => nextNo());
+      for (const no of nos) await enter(no);
+      const set = await setOf([...nos, nextNo()]); // one new paper stays, so the set stays open
+      const client = await db.connect();
+      const real = client.query;
+      let queries = 0;
+      try {
+        await real.call(client, 'BEGIN');
+        client.query = (...a) => { queries += 1; return real.apply(client, a); };
+        const out = await photoSets.dropEntered(client, set.id, {
+          device: 'dev-reading-ahead-1', userId,
+          papers: nos.map((no, i) => ({ photo_ids: [set.photos[i]], figures: figures(no) })),
+        });
+        client.query = real;
+        await real.call(client, 'COMMIT');
+        assert.equal(out.removed.length, howMany, 'every paper already entered went');
+        assert.equal(out.closed, false);
+      } finally {
+        client.query = real;
+        client.release();
+      }
+      return queries;
+    };
+    const one = await counted(1);
+    const eight = await counted(8);
+    assert.equal(eight, one, `one paper took ${one} queries, eight took ${eight}`);
+    assert.ok(one <= 14, `${one} queries for a take-out`);
+  });
+
+  // ── A page the paid reader could not use is not paid for by every device ───
+
+  it('a page the reader answered but could not be used: a second device reading ahead is answered from that, the reader is not paid again', async () => {
+    const set = await setOf([nextNo()], { read: false });
+    const { rows: [ph] } = await db.query('SELECT sha256 FROM paper_photos WHERE id = $1', [set.photos[0]]);
+    answers.set(ph.sha256, null); // the reader answers, and its answer has not the shape of a reading
+    const ahead = () => call(`/incoming/photos/${set.photos[0]}/reading`, { method: 'POST', body: { kind: 'siv', page_n: 1, page_of: 1, ahead: true } });
+    const first = await ahead();
+    assert.equal(first.body.no_reading, 'unusable');
+    assert.equal(adapterCalls.length, 1);
+    const second = await ahead();
+    assert.equal(second.body.no_reading, 'unusable', 'the same answer');
+    assert.equal(adapterCalls.length, 1, 'the reader is not called again for a device reading ahead');
+    const { rows } = await db.query('SELECT count(*)::int AS n FROM second_reader_calls WHERE photo_id = $1', [set.photos[0]]);
+    assert.equal(rows[0].n, 1, 'one call against the monthly limit');
+    // The device that opened the set, asking by itself or on Try again: the reader is asked again.
+    answers.set(ph.sha256, answerFor(nextNo()));
+    const open = await call(`/incoming/photos/${set.photos[0]}/reading`, { method: 'POST', body: { kind: 'siv', page_n: 1, page_of: 1 } });
+    assert.ok(open.body.reading, 'read this time');
+    assert.equal(adapterCalls.length, 2);
+    assert.ok((await ahead()).body.reading, 'and a device reading ahead now gets the reading kept');
+    assert.equal(adapterCalls.length, 2);
   });
 
   it('two devices asking for the same page\'s second reading at once: it is sent to the reader once, and both get it', async () => {

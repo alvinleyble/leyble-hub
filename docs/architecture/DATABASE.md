@@ -278,6 +278,8 @@ set), `taken_at`, `created_by`; `holder_device`/`holder_by`/`held_at` (the one d
 it); `closed_at`/`closed_how` (`entered`/`thrown`)/`closed_by` — an open set has `closed_at NULL`;
 `photo_count` (072, nullable, 0–10000) — how many photos its device said it has; while fewer are
 in it the set is still arriving and opens on no other device. `NULL` (an older app) opens as before.
+It comes down by each photo taken out as already entered (below); nothing is taken out while the set
+is still arriving, or of a set where it is `NULL`.
 `entered_removed` (075, `INT NOT NULL DEFAULT 0`, `>= 0`) — how many papers already entered, nothing in
 doubt, were taken out of the set without asking (ADR 0026 #9); their photos left the set with them.
 `paper_photo_set_pages (set_id, photo_id, page_order, added_at)`, primary key `(set_id, photo_id)`,
