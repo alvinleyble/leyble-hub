@@ -1,12 +1,13 @@
 # The Website: a Back-office Client on Cloudflare, Never a Station
 
-**Status:** Settled (2026-12-17). Pieces 1, 2, 3 and 4 of 6 built; pieces 5–6 to come, each on the owner's word.  
+**Status:** Settled (2026-12-17). Pieces 1, 2, 3 and 4 of 6 built, and piece 5's WhatsApp Report; piece 5's printing waits for the owner's test print, and piece 6 is to come, each on the owner's word.  
 **Origin:** The owner, 2026-12-17: "i want to start a website client for leyble-hub, currently we only have android. i have a domain leyblestore.com, we can have hub.leyblestore.com subdomain for it." The plan was settled question by question; the answers are quoted below.  
 **Amends:** [ADR 0011](0011-tablets-as-stations-browser-as-dev-tier.md) — the browser is no longer only a development tier: the website is a second production client. What ADR 0011 settled about stations stands, and is made stricter for the website: it is never a station.  
 **Code (piece 1):** the switch [`client/src/config/website.js`](../../client/src/config/website.js); the site [`web/worker.js`](../../web/worker.js), [`web/forwarder.js`](../../web/forwarder.js) and [`web/wrangler.jsonc`](../../web/wrangler.jsonc); the server's side [`server/src/lib/websiteClient.js`](../../server/src/lib/websiteClient.js), [`server/src/lib/allowedOrigins.js`](../../server/src/lib/allowedOrigins.js), the version rule in [`server/src/middleware/version.js`](../../server/src/middleware/version.js) and the backstop in `POST /stations/register` ([`server/src/routes/stations.js`](../../server/src/routes/stations.js)); the test print [`client/src/utils/webSerialPrinter.js`](../../client/src/utils/webSerialPrinter.js) and [`client/src/pages/settings/PrinterSection.jsx`](../../client/src/pages/settings/PrinterSection.jsx). Tests: [`client/test/website-client.test.mjs`](../../client/test/website-client.test.mjs), [`server/test/website-client.test.js`](../../server/test/website-client.test.js), [`web/test/worker.test.mjs`](../../web/test/worker.test.mjs).  
 **Code (piece 2):** the words and the no-connection rule in [`client/src/config/website.js`](../../client/src/config/website.js), applied in [`client/src/api/client.js`](../../client/src/api/client.js); `enqueue()`'s website branch in [`client/src/offline/outbox.js`](../../client/src/offline/outbox.js); the draft form in [`client/src/pages/orders/OrderCreateModal.jsx`](../../client/src/pages/orders/OrderCreateModal.jsx); the backstop `refuseWebsiteOrder` in [`server/src/routes/orders.js`](../../server/src/routes/orders.js); the forwarder's `hub_unreachable` in [`web/forwarder.js`](../../web/forwarder.js). Tests: [`client/test/website-limits.test.mjs`](../../client/test/website-limits.test.mjs), and piece 2's part of the three files above.  
 **Code (piece 3):** the website's "To enter" in [`client/src/pages/incoming/photo/web/webSets.js`](../../client/src/pages/incoming/photo/web/webSets.js) (no React), its review [`WebSetScreen.jsx`](../../client/src/pages/incoming/photo/web/WebSetScreen.jsx) and photo pane [`WebPhotoPane.jsx`](../../client/src/pages/incoming/photo/web/WebPhotoPane.jsx), and the website's list in [`client/src/pages/incoming/ToEnterPage.jsx`](../../client/src/pages/incoming/ToEnterPage.jsx); the SIV saved with no device reference in [`client/src/offline/deliveries.js`](../../client/src/offline/deliveries.js); `guess` and `rekind` on `POST /incoming/photos/:id/reading` in [`server/src/routes/paperPhotos.js`](../../server/src/routes/paperPhotos.js). Tests: [`client/test/website-siv-entry.test.mjs`](../../client/test/website-siv-entry.test.mjs), [`server/test/website-siv-entry.test.js`](../../server/test/website-siv-entry.test.js).
 **Code (piece 4):** the bar [`client/src/pages/dashboard/ArReadNow.jsx`](../../client/src/pages/dashboard/ArReadNow.jsx) on the AR tab ([`ArPanel.jsx`](../../client/src/pages/dashboard/ArPanel.jsx)), its words in [`client/src/utils/arReadNow.js`](../../client/src/utils/arReadNow.js), `readArNow` in [`client/src/offline/arDaily.js`](../../client/src/offline/arDaily.js); the server's `readNow` in [`server/src/lib/arDaily/job.js`](../../server/src/lib/arDaily/job.js), `POST /partnerkonnect/daily/read` in [`server/src/routes/partnerkonnect.js`](../../server/src/routes/partnerkonnect.js), migration [`076_ar_read_now.sql`](../../server/db/migrations/076_ar_read_now.sql). Tests: [`client/test/website-ar-read-now.test.mjs`](../../client/test/website-ar-read-now.test.mjs), [`server/test/ar-read-now.test.js`](../../server/test/ar-read-now.test.js). The rules are [ADR 0021](0021-ar-daily-reading-on-the-server.md)'s amendment.  
+**Code (piece 5, the WhatsApp Report):** the link and the saved photos in [`client/src/pages/incoming/whatsAppShare.js`](../../client/src/pages/incoming/whatsAppShare.js) (`whatsAppLink`, `serverPhotosOf`, `photoFileName`, `savePhotosToComputer`), the two buttons in [`SivDetail.jsx`](../../client/src/pages/incoming/SivDetail.jsx). Tests: [`client/test/website-whatsapp-report.test.mjs`](../../client/test/website-whatsapp-report.test.mjs).  
 **Owner's steps:** [docs/operations/website.md](../operations/website.md).
 
 ## Context
@@ -77,7 +78,25 @@ the rest is recorded so later pieces start from it.
    server's reader off or stopped, the person types with the photo beside the form. **Built
    in piece 3** (below).
 7. **The WhatsApp Report:** WhatsApp opens with the message typed in, and a button saves the
-   SIV's photos to the computer to drag into the chat. **Piece 5.**
+   SIV's photos to the computer to drag into the chat. **Built in piece 5:** an SIV's
+   **Report** opens WhatsApp in a new tab with the message typed in, and **Save photos**
+   beside it saves the SIV's photos from the server, one file each, named
+   "SIV 0801319259 page 1 of 2.jpg" (one photo alone: "SIV 0801319259.jpg"), so they sort
+   and drag in page order. Every photo is read before any is saved; one that fails saves
+   none and says "Photos could not be saved."; a list that cannot be read says
+   "Photos could not be read." and the message goes alone. An SIV with no photo (typed, or
+   its photos removed) has no Save photos and its message goes alone, without
+   "SIV attached.", as on the tablet. Chrome asks once whether the site may save several
+   files.
+   **The link kept is `https://wa.me/?text=…`,** after trying the forms WhatsApp offers on a
+   computer (checked in a browser with no WhatsApp signed in, as the build was told not to
+   sign in): `wa.me/?text=` and `api.whatsapp.com/send?text=` land on WhatsApp's "Share on
+   WhatsApp" page with the message shown, and its **Open app** and **Continue to WhatsApp
+   Web** both carry the text on; `web.whatsapp.com/send?text=` goes to WhatsApp Web only
+   (signed out it holds the text through its sign-in page); `whatsapp://send?text=` does
+   nothing on a computer without the desktop app. wa.me is the one WhatsApp documents for a
+   message with no number, and the only one that reaches either the desktop app or WhatsApp
+   Web. It is the link the Report already opened off the device, so that line is unchanged.
 8. **The AR on the website shows only what the daily reading and the tablets read** (AR tab,
    each SIV's check). The live AR screen cannot exist on a website: a browser does not let one
    site read another site's page. **Built in piece 2:** Incoming's **Check AR** and the AR
@@ -298,7 +317,9 @@ the rest is recorded so later pieces start from it.
   forwarder's `hub_unreachable` code is read only in the website build. Piece 4 too: the
   Read now bar is drawn only in the website build, the tablet's tab keeps its own "Read AR
   now", and the server refuses `POST /partnerkonnect/daily/read` from anything but a
-  website request (`403 website_only`).
+  website request (`403 website_only`). Piece 5 too: Save photos and its list of the SIV's
+  photos are drawn only in the website build; the tablet's Report still hands the text and
+  every photo to the WhatsApp app and reads no photos until it is tapped.
 - **A Read now is a sign-in to the AR from the server,** like the daily one. It can be asked
   as often as a person presses it; no limit was built.
 - **An SIV entered on the website has no device reference** (piece 3): typed ("+ New SIV" >

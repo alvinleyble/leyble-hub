@@ -26,6 +26,8 @@
 //     server says so (websiteSaveFailure below);
 //   - (piece 4) the Dashboard's AR tab has Read now, which has the server read the AR on
 //     the spot (pages/dashboard/ArReadNow.jsx).
+//   - (piece 5) an SIV's Report opens WhatsApp in a new tab with the message typed in,
+//     and Save photos saves the SIV's photos to the computer (pages/incoming/SivDetail.jsx).
 //
 // Functions that branch on it take an explicit `website` argument defaulting to this
 // value, because the test loader stubs import.meta.env to {} (the switch reads off there)
