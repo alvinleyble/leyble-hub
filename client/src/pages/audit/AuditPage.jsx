@@ -16,6 +16,7 @@ import { getCachedEntity } from '../../offline/catalogue.js';
 import {
   loadWithCache, AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE,
 } from '../../offline/backOfficeCache.js';
+import { WEBSITE } from '../../config/website';
 
 const ACTION_LABELS = {
   manual_adjustment: 'Manual Adjustment',
@@ -152,7 +153,7 @@ export function filterActivityRows(rows, { entityType, fromDate, toDate }) {
   );
 }
 
-export default function AuditPage() {
+export default function AuditPage({ website = WEBSITE } = {}) {
   const { addToast } = useToast();
 
   const [tab, setTab] = useState('inventory');
@@ -169,6 +170,9 @@ export default function AuditPage() {
 
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt]   = useState(null);
+  // The website only: the one line the open list's failed read left when no copy is
+  // held, shown where that list would be.
+  const [loadError, setLoadError] = useState('');
 
   // Load product list once (including inactive — old logs may reference them).
   // Offline this comes from the catalogue the tablet already holds, so the product
@@ -207,10 +211,14 @@ export default function AuditPage() {
         setEntries(cached ? filterInventoryRows(rows, { productId, actionType, fromDate, toDate }) : rows);
         setFromCache(cached);
         setCachedAt(at);
+        setLoadError('');
       })
-      .catch(() => addToast('Offline and this device has no audit log saved yet — connect once to set it up.', 'error'))
+      .catch((err) => {
+        if (website) setLoadError(err?.message || 'Failed to load the audit log.');
+        else addToast('Offline and this device has no audit log saved yet — connect once to set it up.', 'error');
+      })
       .finally(() => { if (!silent) setLoading(false); });
-  }, [productId, actionType, fromDate, toDate, hasFilters, addToast]);
+  }, [productId, actionType, fromDate, toDate, hasFilters, addToast, website]);
 
   useEffect(() => { if (tab === 'inventory') load(); }, [tab, load]);
 
@@ -241,10 +249,14 @@ export default function AuditPage() {
           : rows);
         setFromCache(cached);
         setCachedAt(at);
+        setLoadError('');
       })
-      .catch(() => addToast('Offline and this device has no activity log saved yet — connect once to set it up.', 'error'))
+      .catch((err) => {
+        if (website) setLoadError(err?.message || 'Failed to load the activity log.');
+        else addToast('Offline and this device has no activity log saved yet — connect once to set it up.', 'error');
+      })
       .finally(() => { if (!silent) setActivityLoading(false); });
-  }, [entityType, activityFromDate, activityToDate, hasActivityFilters, addToast]);
+  }, [entityType, activityFromDate, activityToDate, hasActivityFilters, addToast, website]);
 
   useEffect(() => { if (tab === 'activity') loadActivity(); }, [tab, loadActivity]);
 
@@ -354,6 +366,8 @@ export default function AuditPage() {
             <div className="flex items-center justify-center h-64">
               <Spinner size="lg" />
             </div>
+          ) : loadError ? (
+            <p role="alert" data-testid="audit-load-error" className="text-center text-slate-700 text-base py-20">{loadError}</p>
           ) : entries.length === 0 ? (
             <p className="text-center text-slate-500 text-base py-20">
               {hasFilters ? 'No entries match your filters.' : 'No audit entries yet.'}
@@ -499,6 +513,8 @@ export default function AuditPage() {
             <div className="flex items-center justify-center h-64">
               <Spinner size="lg" />
             </div>
+          ) : loadError ? (
+            <p role="alert" data-testid="audit-activity-load-error" className="text-center text-slate-700 text-base py-20">{loadError}</p>
           ) : activityEntries.length === 0 ? (
             <p className="text-center text-slate-500 text-base py-20">
               {hasActivityFilters ? 'No entries match your filters.' : 'No activity recorded yet.'}

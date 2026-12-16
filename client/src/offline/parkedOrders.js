@@ -310,17 +310,19 @@ export async function getCachedServerDrafts() {
  * Never throws — a first-run device with no cache and no line simply has no drafts,
  * the same contract loadCatalogue() gives order taking.
  *
- * @returns {Promise<{drafts: object[], fromCache: boolean}>}
+ * @returns {Promise<{drafts: object[], fromCache: boolean, error?: Error}>}
  */
 export async function loadParkedOrders() {
   let serverDrafts;
   let fromCache = false;
+  let error;
   try {
     const rows = await api.get('/orders?status=draft');
     serverDrafts = await cacheServerDrafts(Array.isArray(rows) ? rows : []);
-  } catch {
+  } catch (err) {
     serverDrafts = await getCachedServerDrafts();
     fromCache = true;
+    error = err;
   }
 
   let local = [];
@@ -331,5 +333,5 @@ export async function loadParkedOrders() {
     // A local read failure must not be the reason the server's own drafts vanish.
   }
 
-  return { drafts: mergeParkedOrders(serverDrafts, local, deletionRefs), fromCache };
+  return { drafts: mergeParkedOrders(serverDrafts, local, deletionRefs), fromCache, error };
 }

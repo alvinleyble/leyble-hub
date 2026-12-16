@@ -149,6 +149,8 @@ export default function OrdersPage({ website = WEBSITE }) {
   // Slice 3.2 — true when the table below is being served from this device's own
   // synced order history because the server could not be reached.
   const [fromLocalHistory, setFromLocalHistory] = useState(false);
+  // True when the parked-drafts banner below reads from the held copy of the drafts.
+  const [draftsHeld, setDraftsHeld] = useState(false);
   const [statusTab, setStatusTab] = useState('all');
   const { showEverything } = useShowEverything();
   const statusTabs = useMemo(
@@ -254,6 +256,17 @@ export default function OrdersPage({ website = WEBSITE }) {
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) setLoading(true);
 
+    // ADR 0027 #15 — the website keeps no order history, so there is no copy to show:
+    // a failed read says its one line where the list would be, on a first read and on
+    // a re-read alike.
+    const showReadFailure = (err) => {
+      setFromLocalHistory(false);
+      setOrders([]);
+      setTotalOrders(0);
+      setTotalPages(1);
+      setLoadError(err?.message || 'Failed to load orders');
+    };
+
     // Criteria 5.1/5.6 — the Drafts tab is not a slice of the orders list, it is the
     // parked-drafts list, and it has to load blind. `GET /orders/sync` deliberately
     // never mirrors a draft (working state, not history), so the local-history
@@ -264,7 +277,8 @@ export default function OrdersPage({ website = WEBSITE }) {
     // parked itself and still holds.
     if (statusTab === 'draft') {
       return loadParkedOrders()
-        .then(({ drafts: parked, fromCache }) => {
+        .then(({ drafts: parked, fromCache, error }) => {
+          if (website && fromCache && parked.length === 0) { showReadFailure(error); return; }
           setFromLocalHistory(fromCache);
           setLoadError('');
           const matched = filterLocalHistory(parked, {
@@ -305,17 +319,7 @@ export default function OrdersPage({ website = WEBSITE }) {
         }
       })
       .catch(async (err) => {
-        // ADR 0027 #15 — the website keeps no order history, so there is no copy to
-        // show: the error says its one line where the list would be, on a first read
-        // and on a re-read alike.
-        if (website) {
-          setFromLocalHistory(false);
-          setOrders([]);
-          setTotalOrders(0);
-          setTotalPages(1);
-          setLoadError(err?.message || 'Failed to load orders');
-          return;
-        }
+        if (website) { showReadFailure(err); return; }
         // Slice 3.2 — the Orders Amnesia fix. This used to be a bare error toast that
         // left the directory empty, so relaunching the tablet during an outage erased
         // every past sale from view. The device now syncs the FULL order history ahead
@@ -349,7 +353,7 @@ export default function OrdersPage({ website = WEBSITE }) {
   // device's synced order history, which by construction never contains a draft.
   const loadDrafts = useCallback(() => {
     return loadParkedOrders()
-      .then(({ drafts: parked }) => setDrafts(parked))
+      .then(({ drafts: parked, fromCache }) => { setDrafts(parked); setDraftsHeld(fromCache); })
       .catch(() => setDrafts([]));
   }, []);
 
@@ -697,6 +701,10 @@ export default function OrdersPage({ website = WEBSITE }) {
     },
   ].filter(Boolean);
 
+  // While the list's read has failed, nothing beside its one line states a number of
+  // rows or pages: not this banner, the selection bar or the pager.
+  const showParkedDrafts = drafts.length > 0 && statusTab !== 'draft' && !loadError;
+
   return (
     <Page>
       {/* ADR 0027 — the website makes no new orders: they are made on the tablets. */}
@@ -707,7 +715,7 @@ export default function OrdersPage({ website = WEBSITE }) {
 
       {/* Slice 3.2 — calm, factual, and never a blocker: the table below IS the real
           directory, just served from this device (ADR 0015 §9's banner tone). */}
-      {fromLocalHistory && (
+      {(fromLocalHistory || (website && draftsHeld && showParkedDrafts)) && (
         <div className={`${SECTION_GAP} flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3
                         text-base font-medium text-amber-900`}>
           <NavIcon name="clock" className="w-5 h-5 shrink-0" />
@@ -722,7 +730,7 @@ export default function OrdersPage({ website = WEBSITE }) {
       {/* Parked-drafts banner — visible from any tab so an in-progress order is never
           lost. One line (UI audit F14): the count and the way in; the names are on the
           Drafts tab itself, and ride along here only where there is room. */}
-      {drafts.length > 0 && statusTab !== 'draft' && (
+      {showParkedDrafts && (
         <div className={`${SECTION_GAP} flex items-center justify-between gap-3 rounded-xl border border-violet-300
                         bg-violet-50 py-1.5 pl-4 pr-1.5`}>
           <p className="min-w-0 flex items-center gap-2 text-base font-semibold text-violet-900">
@@ -798,7 +806,7 @@ export default function OrdersPage({ website = WEBSITE }) {
       />
 
       {/* Bulk action bar */}
-      {showCheckboxes && selectedIds.size > 0 && (
+      {showCheckboxes && selectedIds.size > 0 && !loadError && (
         <div className={`sticky top-0 z-10 rounded-xl px-5 py-3 mb-4 flex items-center justify-between flex-wrap gap-3 border ${
           staleSelections.size > 0 ? 'bg-amber-50 border-amber-300' : 'bg-blue-50 border-blue-200'
         }`}>
@@ -1162,6 +1170,7 @@ export default function OrdersPage({ website = WEBSITE }) {
       )}
 
       {/* Bottom Pagination Bar */}
+      {!loadError && (
       <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-3 bg-white p-3 md:p-4 rounded-xl border border-slate-200 shadow-sm">
         <div className="text-sm font-medium text-slate-600">
           Showing {totalOrders === 0 ? 0 : (page - 1) * pageSize + 1}–{totalOrders === 0 ? 0 : Math.min(page * pageSize, totalOrders)} of {totalOrders} orders
@@ -1215,6 +1224,7 @@ export default function OrdersPage({ website = WEBSITE }) {
           </div>
         </div>
       </div>
+      )}
 
       {creating && (
         <OrderCreateModal

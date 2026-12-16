@@ -65,13 +65,13 @@ export function mergeSivRows(serverRows = [], waiting = [], truckDayFor = () => 
 /**
  * The server's rows, or the copy held last. The waiting SIVs (queuedPapers().sivs) are
  * merged in by the caller with mergeSivRows.
- * @returns {Promise<{rows:object[], fromCache:boolean, cachedAt:string|null}>}
+ * @returns {Promise<{rows:object[], fromCache:boolean, cachedAt:string|null, error?:Error}>}
  */
 export async function loadSivList() {
   try {
     const out = await loadWithCache(SIV_LIST_CACHE, () => api.get('/incoming/sivs'), { dateField: 'received_at' });
     return { rows: Array.isArray(out.data) ? out.data : [], fromCache: out.fromCache, cachedAt: out.cachedAt };
-  } catch {
-    return { rows: [], fromCache: true, cachedAt: null }; // nothing held and no connection: only what waits here
+  } catch (error) {
+    return { rows: [], fromCache: true, cachedAt: null, error }; // nothing held and no connection: only what waits here
   }
 }

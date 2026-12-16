@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useRefreshListener } from '../../offline/refresh';
 import { api } from '../../api/client';
 import { useToast } from '../../components/ui/Toast';
@@ -121,6 +121,10 @@ export default function InventoryPage({ website = WEBSITE } = {}) {
   const [batchMode, setBatchMode]         = useState(false);
   const [selectedIds, setSelectedIds]     = useState(() => new Set());
   const [batchEditOpen, setBatchEditOpen] = useState(false);
+  // The batch form works on the rows on screen. A quiet re-read that fails on the website
+  // while it is open leaves them, and is read again once the form is closed.
+  const batchEditOpenRef = useRef(false);
+  const [pendingReload, setPendingReload] = useState(false);
 
   const [fromCache, setFromCache]       = useState(false);
   const [queuedProducts, setQueued]     = useState([]);
@@ -139,6 +143,7 @@ export default function InventoryPage({ website = WEBSITE } = {}) {
         const cached = showInactive ? await getCachedEntity('products') : await getCachedProducts();
         if (cached.length === 0) {
           if (website) {
+            if (silent && batchEditOpenRef.current) { setPendingReload(true); return; }
             setProducts([]);
             setFromCache(false);
             setLoadError(err?.message || 'Failed to load products.');
@@ -157,6 +162,12 @@ export default function InventoryPage({ website = WEBSITE } = {}) {
   }, [showInactive, addToast, website]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { batchEditOpenRef.current = batchEditOpen; }, [batchEditOpen]);
+  useEffect(() => {
+    if (!pendingReload || batchEditOpen) return;
+    setPendingReload(false);
+    load(true);
+  }, [pendingReload, batchEditOpen, load]);
 
   // 7.7 — coming back online has to put the live list back on screen. Without this the
   // page kept the held copy, and its amber "Viewing offline data" banner, until someone
@@ -388,7 +399,7 @@ export default function InventoryPage({ website = WEBSITE } = {}) {
       )}
 
       {/* ── Bulk action bar ─────────────────────────────────────── */}
-      {batchMode && selectedIds.size > 0 && (
+      {batchMode && selectedIds.size > 0 && !loadError && (
         <div className="sticky top-0 z-10 bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 mb-4
                         flex items-center justify-between flex-wrap gap-3">
           <p className="text-base font-semibold text-blue-900">

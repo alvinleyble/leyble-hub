@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useRefreshListener } from '../../offline/refresh';
 import { api } from '../../api/client';
@@ -205,6 +205,9 @@ export default function OrderDetailPage({ website = WEBSITE }) {
   // The one dirty gate. Every deferral below — the two event handlers and the two
   // deferred-flush effects — reads this single value, so they cannot drift apart.
   const hasUnsavedEdits = Boolean(editing || adjDirty || returnsDirty || closing || confirmAction);
+  // The same gate, as it stands when a re-read that was already under way comes back.
+  const hasUnsavedEditsRef = useRef(hasUnsavedEdits);
+  useEffect(() => { hasUnsavedEditsRef.current = hasUnsavedEdits; }, [hasUnsavedEdits]);
 
   const {
     handlePrint, printing,
@@ -274,9 +277,11 @@ export default function OrderDetailPage({ website = WEBSITE }) {
         else if (website) {
           // The website holds no copy: a read that failed, first or repeated, leaves its
           // one line in place of the order (the card below), never an order it could
-          // not re-read.
+          // not re-read. One that fails behind unsaved input waits for the screen to be
+          // idle, like a re-read that had not started yet.
+          if (silent && hasUnsavedEditsRef.current) { setPendingSilentReload(true); return; }
           setOrder(null);
-          setLoadError(err?.friendlyMessage || err?.message || 'Failed to load order.');
+          setLoadError(err?.message || 'Failed to load order.');
         } else if (!silent) {
           const msg = err?.friendlyMessage || 'Failed to load order.';
           addToast(msg, 'error', { label: 'Retry', onClick: () => load() });

@@ -18,6 +18,7 @@ import OfflineBanner from '../../components/ui/OfflineBanner';
 import { getCachedEntity } from '../../offline/catalogue.js';
 import { updateCustomerLocalFirst } from '../../offline/queuedCustomers.js';
 import { checkIsOnline } from '../../offline/status.js';
+import { WEBSITE } from '../../config/website';
 
 const PHP = formatPeso;
 
@@ -28,7 +29,7 @@ const DEFAULT_PRICE_FORM = {
   product_id: '', custom_unit_price: '', notes: '',
 };
 
-export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
+export default function CustomerDetailPanel({ customerId, onClose, onSaved, website = WEBSITE }) {
   const navigate = useNavigate();
   const { addToast } = useToast();
 
@@ -46,6 +47,10 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
   const [saving, setSaving]         = useState(false);
   const [mergeOpen, setMergeOpen]   = useState(false);
   const [fromCache, setFromCache]   = useState(false);
+  // The website only: the one line a failed read of the order history, or of the saved
+  // prices, left, shown in its section.
+  const [ordersError, setOrdersError] = useState('');
+  const [pricesError, setPricesError] = useState('');
 
   const [customPrices, setCustomPrices]     = useState([]);
   const [priceTab, setPriceTab]             = useState('delivery');
@@ -62,10 +67,12 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
     try {
       const prices = await api.get(`/customers/${customerId}/prices?order_type=${orderType}`);
       setCustomPrices(Array.isArray(prices) ? prices : []);
-    } catch {
+      setPricesError('');
+    } catch (err) {
       setCustomPrices([]);
+      if (website) setPricesError(err?.message || 'Failed to load prices.');
     }
-  }, [customerId]);
+  }, [customerId, website]);
 
   const load = useCallback((silent = false) => {
     if (!silent) setLoading(true);
@@ -73,6 +80,7 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
       .then(async (data) => {
         setCustomer(data);
         setOrders(data.orders ?? []);
+        setOrdersError('');
         {
           const seeded = {
             name:          data.name,
@@ -90,7 +98,7 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
         // Custom Prices panel. Nothing is hidden behind the descriptive tag.
         await loadCustomPrices(priceTabRef.current);
       })
-      .catch(async () => {
+      .catch(async (err) => {
         // ADR 0015 §7 — the directory this device already holds answers "what's her
         // address" during an outage. Order history and saved prices still need the
         // server; the profile itself does not.
@@ -99,6 +107,7 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
         if (!held) { addToast('Failed to load customer.', 'error'); return; }
         setCustomer(held);
         setOrders([]);
+        if (website) setOrdersError(err?.message || 'Failed to load orders.');
         setFromCache(true);
         {
           const seeded = {
@@ -118,7 +127,7 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
       .finally(() => {
         if (!silent) setLoading(false);
       });
-  }, [customerId, loadCustomPrices, addToast]);
+  }, [customerId, loadCustomPrices, addToast, website]);
 
   // §7 — profile edits queue; merges and deletions never do. A merge re-parents order
   // history, unpaid bottle balances and audit rows irreversibly, and a concurrent one
@@ -506,7 +515,9 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
                 </div>
               )}
 
-              {customPrices.length === 0 ? (
+              {pricesError ? (
+                <p role="alert" data-testid="customer-prices-error" className="text-sm text-slate-700">{pricesError}</p>
+              ) : customPrices.length === 0 ? (
                 <p className="text-sm text-slate-500">No custom prices set yet.</p>
               ) : (
                 <div className="overflow-x-auto rounded-lg border border-slate-200">
@@ -546,9 +557,11 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
             {/* ── Order history ─────────────────────────────────── */}
             <div className="px-6 py-5">
               <p className="text-sm font-bold text-slate-600 uppercase tracking-wide mb-4">
-                Order History ({(orders || []).length})
+                Order History{ordersError ? '' : ` (${(orders || []).length})`}
               </p>
-              {(orders || []).length === 0 ? (
+              {ordersError ? (
+                <p role="alert" data-testid="customer-orders-error" className="text-sm text-slate-700">{ordersError}</p>
+              ) : (orders || []).length === 0 ? (
                 <p className="text-sm text-slate-500">No orders yet.</p>
               ) : (
                 <ol className="space-y-3">

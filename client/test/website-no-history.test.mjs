@@ -28,6 +28,7 @@ import { startOfflineCore, stopOfflineCore } from '../src/offline/index.js';
 import { refreshApp } from '../src/offline/refresh.js';
 import { handleStaleOrderWrite } from '../src/pages/orders/orderConcurrency.js';
 import { websiteNetworkFailure, WEBSITE_NO_CONNECTION_READ_MESSAGE } from '../src/config/website.js';
+import { formatConnectionError } from '../src/utils/errors.js';
 
 const { MemoryRouter, Routes, Route } = await import('react-router-dom');
 const { createRoot } = await import('react-dom/client');
@@ -70,8 +71,16 @@ const order = (id, overrides = {}) => ({
   ...overrides,
 });
 
-// A read that never reached the server, worded as the website's client words it.
-const noConnection = () => websiteNetworkFailure(new TypeError('Failed to fetch'), { write: false });
+// A failed read as api/client.js hands it to a screen on the website: the tablet's
+// wording in `friendlyMessage`, then the website's own (config/website.js).
+const failure = (err) => {
+  err.friendlyMessage = formatConnectionError(err);
+  return websiteNetworkFailure(err, { write: false });
+};
+// A read that never reached the server.
+const noConnection = () => failure(new TypeError('Failed to fetch'));
+// A read the server answered with its own reason.
+const answered = (status, reason) => () => failure(Object.assign(new Error(reason), { status, data: { error: reason } }));
 
 let saved = {};
 let asked;
@@ -83,8 +92,9 @@ const letGo = () => { for (const reject of hung.splice(0)) reject(new Error('Fai
 /**
  * A stand-in server. Records every path asked for; `orders` is what it holds. The
  * history endpoint pages newest-first (back) or oldest-first (forward), as the real one.
+ * `down` fails every read and `failing` the reads under those paths, each with `error()`.
  */
-function stubServer({ orders = [], hang = [], down = false } = {}) {
+function stubServer({ orders = [], hang = [], down = false, failing = [], error = noConnection } = {}) {
   asked = [];
   api.post = async (path) => {
     asked.push(`POST ${path}`);
@@ -97,7 +107,7 @@ function stubServer({ orders = [], hang = [], down = false } = {}) {
     if (path === '/auth/me') return ANA;
     if (path === '/version') return { min_version: null };
     if (hang.some((h) => path.startsWith(h))) return new Promise((_, reject) => { hung.push(reject); });
-    if (down) throw noConnection();
+    if (down || failing.some((f) => path.startsWith(f))) throw error();
     if (path.startsWith('/orders/sync')) {
       const params = new URLSearchParams(path.split('?')[1] || '');
       const forward = params.get('direction') === 'forward';
@@ -297,6 +307,95 @@ test('the website\'s order screen, with no connection, says one line and shows n
   assert.equal(card.querySelectorAll('p').length, 0, 'no explaining sentence');
   assert.doesNotMatch(document.body.textContent, /Left Behind Store/);
   assert.equal(document.body.textContent.split(WEBSITE_NO_CONNECTION_READ_MESSAGE).length - 1, 1, 'said once: no toast beside it');
+  view.unmount();
+});
+
+for (const [status, friendly] of [[500, 'Operation failed.'], [504, 'Server is temporarily restarting or updating. Please try again in a few moments.']]) {
+  test(`the website's order screen says the server's own reason for a ${status}, not the tablet's wording`, async () => {
+    stubServer({ down: true, error: answered(status, 'Database busy') });
+    const view = mountOrder(7, true);
+    await settle(60);
+    const card = view.container.querySelector('[data-testid="order-recovery-card"]');
+    assert.equal(card?.querySelector('h2').textContent, 'Database busy');
+    assert.equal(document.body.textContent.includes(friendly), false);
+    view.unmount();
+  });
+}
+
+test('on the website a re-read that fails behind an open Edit leaves the form, and reads again once it is closed', async () => {
+  const orders = [order(7, { customer_name: 'Open Order Store' })];
+  stubServer({ orders });
+  const view = mountOrder(7, true);
+  await settle(60);
+
+  // The re-read is under way when Edit is opened, and fails only after.
+  stubServer({ orders, hang: ['/orders/7'] });
+  await act(async () => { await refreshApp({ waitCapMs: 10 }); });
+  const click = (el) => act(async () => { el.dispatchEvent(new window.MouseEvent('click', { bubbles: true })); });
+  await click(view.container.querySelector('[data-testid="order-edit-button"]'));
+  await settle(60);
+  const form = () => document.body.querySelector('[aria-labelledby="order-modal-title"]');
+  assert.ok(form(), 'the form is open');
+  letGo();
+  await settle(40);
+  assert.ok(form(), 'the form is still open');
+  assert.equal(view.container.querySelector('[data-testid="order-recovery-card"]'), null);
+
+  stubServer({ down: true });
+  await click(form().querySelector('[aria-label="Close"]'));
+  await settle(60);
+  assert.equal(form(), null);
+  const card = view.container.querySelector('[data-testid="order-recovery-card"]');
+  assert.equal(card?.querySelector('h2').textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE, 'read again once the form closed');
+  view.unmount();
+});
+
+// A number of rows or pages, as the list's own bars state it.
+const STATES_A_COUNT = /Showing \d|Page \d+ of|parked draft|\d+ selected/;
+
+test('on the website nothing beside the list\'s failed-read line states a number of rows or pages', async () => {
+  const orders = [order(1), order(2), order(601, { status: 'draft' })];
+  stubServer({ orders });
+  const view = mountList(true);
+  await settle(60);
+  assert.match(view.container.textContent, /Showing 1–2 of 2 orders/);
+  assert.match(view.container.textContent, /Page 1 of 1/);
+  assert.match(view.container.textContent, /1 parked draft/);
+
+  stubServer({ down: true });
+  await refresh();
+  await settle(20);
+  assert.equal(view.container.querySelector('[data-testid="orders-load-error"]')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.doesNotMatch(view.container.textContent, STATES_A_COUNT);
+  view.unmount();
+});
+
+test('on the website the Drafts tab, with no connection and no draft held, says one line and no count', async () => {
+  stubServer({ down: true });
+  const view = mountList(true);
+  await settle(60);
+  const tab = [...view.container.querySelectorAll('button')].find((b) => /^Drafts?$/.test(b.textContent.trim()));
+  await act(async () => { tab.dispatchEvent(new window.MouseEvent('click', { bubbles: true })); });
+  await settle(60);
+  assert.equal(view.container.querySelector('[data-testid="orders-load-error"]')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.doesNotMatch(view.container.textContent, STATES_A_COUNT);
+  assert.equal(view.container.textContent.includes(WEBSITE_OFFLINE_BANNER), false, 'no "last copy held": none is held');
+  view.unmount();
+});
+
+test('on the website held drafts show under the held-copy line when their read fails', async () => {
+  const orders = [order(1), order(601, { status: 'draft' })];
+  stubServer({ orders });
+  const view = mountList(true);
+  await settle(60);
+  assert.match(view.container.textContent, /1 parked draft/);
+  assert.equal(view.container.textContent.includes(WEBSITE_OFFLINE_BANNER), false, 'read from the server: no line');
+
+  stubServer({ orders, failing: ['/orders?status=draft'] });
+  await refresh();
+  await settle(20);
+  assert.match(view.container.textContent, /1 parked draft/);
+  assert.ok(view.container.textContent.includes(WEBSITE_OFFLINE_BANNER));
   view.unmount();
 });
 

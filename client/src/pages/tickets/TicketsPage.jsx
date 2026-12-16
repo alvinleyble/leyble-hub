@@ -14,9 +14,10 @@ import TicketFormModal from './TicketFormModal';
 import TicketDetailPanel from './TicketDetailPanel';
 import { orderRefFromId, keepRefsWhole } from '../../utils/orderRef';
 import { loadWithCache, TICKETS_CACHE } from '../../offline/backOfficeCache.js';
+import { WEBSITE } from '../../config/website';
 import { checkIsOnline } from '../../offline/status.js';
 
-export default function TicketsPage() {
+export default function TicketsPage({ website = WEBSITE } = {}) {
   const { addToast } = useToast();
 
   const [tickets, setTickets]     = useState([]);
@@ -27,6 +28,9 @@ export default function TicketsPage() {
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt]   = useState(null);
   const [unreachable, setUnreachable] = useState(false);
+  // The website only: the one line a failed read left when no copy is held, shown where
+  // the list would be.
+  const [loadError, setLoadError] = useState('');
 
   // ADR 0015 §9 — tickets are readable offline from a quietly-kept copy.
   //
@@ -44,15 +48,17 @@ export default function TicketsPage() {
         setFromCache(cached);
         setUnreachable(cached);
         setCachedAt(at);
+        setLoadError('');
       })
-      .catch(() => {
+      .catch((err) => {
         // Nothing live and nothing held. Still offline, so the mutation gate below has
         // to hold — a first-run tablet must not offer an action that cannot work.
         setUnreachable(true);
-        addToast('Offline and this device has no tickets saved yet — connect once to set it up.', 'error');
+        if (website) setLoadError(err?.message || 'Failed to load tickets.');
+        else addToast('Offline and this device has no tickets saved yet — connect once to set it up.', 'error');
       })
       .finally(() => { if (!silent) setLoading(false); });
-  }, [addToast]);
+  }, [addToast, website]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -125,6 +131,8 @@ export default function TicketsPage() {
         <div className="flex items-center justify-center h-64">
           <Spinner size="lg" />
         </div>
+      ) : loadError ? (
+        <p role="alert" data-testid="tickets-load-error" className="text-center text-slate-700 text-base py-20">{loadError}</p>
       ) : visibleTickets.length === 0 ? (
         <p className="text-center text-slate-500 text-base py-20">
           {statusFilter === 'pending'

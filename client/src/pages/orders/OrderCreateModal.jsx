@@ -23,6 +23,7 @@ import { formatPeso } from '../../utils/money';
 import { parseCustomerEntry } from '../../utils/customerEntry';
 import { orderCustomerMatches, isExistingOrderCustomer } from '../../utils/customerSearch';
 import { WEBSITE } from '../../config/website';
+import { WEBSITE_OFFLINE_BANNER } from '../../components/ui/OfflineBanner';
 
 // Money on screen: the shared formatter (design standard Q15) — "−₱96.00", not "₱-96.00".
 const PHP = formatPeso;
@@ -162,6 +163,10 @@ export default function OrderCreateModal({
   // The website only (ADR 0027 #15): the one line the lists' read left when it failed
   // and no copy is held, shown where the product list would be.
   const [catalogueError, setCatalogueError]     = useState('');
+  // The website only: the lists, or this customer's prices, are a held copy after a
+  // read that failed.
+  const [catalogueHeld, setCatalogueHeld]       = useState(false);
+  const [pricesHeld, setPricesHeld]             = useState(false);
   const [loading, setLoading]                   = useState(true);
   const [saving, setSaving]                     = useState(false);
 
@@ -315,6 +320,7 @@ export default function OrderCreateModal({
         setCustomers(custs);
         setProducts(prods);
         setActivePersonnel(pers);
+        setCatalogueHeld(fromCache && prods.length > 0);
 
         // The one corner D16 accepts: a device that has never synced and has no line
         // now holds nothing to sell. Say so plainly rather than showing a blank grid.
@@ -345,15 +351,17 @@ export default function OrderCreateModal({
     // fetch them from, since it has no real id yet); default to base wholesale prices.
     if (!customerId || isLocalCustomer(customerId)) {
       setCustomPrices({});
+      setPricesHeld(false);
       return;
     }
     let cancelled = false;
     loadCustomerPrices(customerId, orderType)
-      .then(({ prices }) => {
+      .then(({ prices, fromCache }) => {
         if (cancelled) return;
         const map = {};
         prices.forEach((p) => { map[p.product_id] = p; });
         setCustomPrices(map);
+        setPricesHeld(fromCache);
       })
       .catch(() => {});
     return () => { cancelled = true; };
@@ -1125,6 +1133,12 @@ export default function OrderCreateModal({
           {staleWarning && isRealEdit && (
             <div className="shrink-0 border-b border-amber-300 bg-amber-50 px-6 py-3 text-sm font-semibold text-amber-900" role="status">
               This order changed on another device. Your form is unchanged; saving it may be refused. Review the current order and re-enter any still-valid change.
+            </div>
+          )}
+
+          {website && (catalogueHeld || pricesHeld) && !catalogueError && (
+            <div className="shrink-0 border-b border-amber-300 bg-amber-50 px-6 py-3 text-sm font-semibold text-amber-900" role="status" data-testid="order-held-copy">
+              {WEBSITE_OFFLINE_BANNER}
             </div>
           )}
 

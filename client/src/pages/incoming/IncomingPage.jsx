@@ -77,6 +77,9 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
   const [page, setPage] = useState(1);
 
   const [fromCache, setFromCache] = useState(false);
+  // The website only: the one line a failed read left when no copy is held, shown where
+  // the sheet would be.
+  const [loadError, setLoadError] = useState('');
   const [cachedAt, setCachedAt]   = useState(null);
   const [queued, setQueued]       = useState({ sivs: [], manifests: [] });
   // Report taps not yet on the server: this device's outbox, and the ones just made here
@@ -107,6 +110,7 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
   // the filters work on the sheet's lines here, online or not.
   const load = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
+    let truckloadsError = null;
     const [held, sivs, ar] = await Promise.all([
       loadWithCache(TRUCKLOADS_CACHE, () => api.get('/incoming/truckloads'), { dateField: 'received_at' })
         .then(async (out) => {
@@ -115,19 +119,21 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
           if (!out.fromCache) await forgetDeletedTruckloads(out.data);
           return out;
         })
-        .catch(() => null),
+        .catch((err) => { truckloadsError = err; return null; }),
       loadSivList(),
       // An older server, or nothing held offline: no line, nothing else changes.
       loadPartnerKonnectCheck().catch(() => null),
     ]);
     setArCheck(ar?.data || null);
     if (held) setTruckloads(Array.isArray(held.data) ? held.data : []);
-    else addToast('Offline and this device has no deliveries saved yet — connect once to set it up.', 'error');
+    else if (!website) addToast('Offline and this device has no deliveries saved yet — connect once to set it up.', 'error');
+    const failed = website ? (sivs.error || truckloadsError) : null;
+    setLoadError(failed ? failed.message || 'Failed to load the SIVs.' : '');
     setSivRows(sivs.rows);
     setFromCache(Boolean(held?.fromCache || sivs.fromCache));
     setCachedAt(sivs.cachedAt || held?.cachedAt || null);
     if (!silent) setLoading(false);
-  }, [addToast]);
+  }, [addToast, website]);
 
   useEffect(() => { load(); }, [load]);
   // Hold the remembered article matches while the line is up, so an SIV entered here
@@ -168,8 +174,8 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
     [nowProp],
   );
   const countToEnter = useCallback(
-    () => loadToEnter().then((out) => setToEnter(out.sets.length)).catch(() => {}),
-    [],
+    () => loadToEnter().then((out) => setToEnter(website && out.error ? null : out.sets.length)).catch(() => {}),
+    [website],
   );
   useEffect(() => {
     expirePhotos().then(countToEnter);
@@ -289,7 +295,7 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
       </div>
       <ArNotEnteredLine check={arCheck} />
 
-      {fromCache && <OfflineBanner cachedAt={cachedAt} />}
+      {fromCache && !loadError && <OfflineBanner cachedAt={cachedAt} />}
 
       <SearchFilterBar
         className={SECTION_GAP}
@@ -306,7 +312,7 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
                 <select value={archived ? 'archived' : ''} onChange={(e) => setArchived(e.target.value === 'archived')}
                         className={FILTER_INPUT} data-testid="siv-list-archived-filter">
                   <option value="">Last 60 days</option>
-                  <option value="archived">Archived ({archivedCount})</option>
+                  <option value="archived">Archived{loadError ? '' : ` (${archivedCount})`}</option>
                 </select>
               </FilterField>
             </div>
@@ -331,7 +337,7 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
             <label className="sm:col-span-2 flex items-center gap-3 min-h-[48px] cursor-pointer select-none">
               <input type="checkbox" checked={showVoided} onChange={(e) => setShowVoided(e.target.checked)}
                      className="w-6 h-6 accent-blue-700" data-testid="siv-list-voided-filter" />
-              <span className="text-base text-slate-800 font-medium">Show voided ({voidedCount})</span>
+              <span className="text-base text-slate-800 font-medium">Show voided{loadError ? '' : ` (${voidedCount})`}</span>
             </label>
             <FilterField label="From">
               <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)}
@@ -347,6 +353,8 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
 
       {loading ? (
         <div className="flex items-center justify-center h-64"><Spinner size="lg" /></div>
+      ) : loadError ? (
+        <p role="alert" data-testid="siv-list-load-error" className="text-center text-slate-700 text-base py-20">{loadError}</p>
       ) : shown.length === 0 ? (
         <p className="text-center text-slate-600 text-base py-20" data-testid="siv-list-empty">
           {hasFilters ? 'No SIV matches your search.'
