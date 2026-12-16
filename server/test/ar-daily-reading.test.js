@@ -295,6 +295,43 @@ describe('the server reads what the phone reads', () => {
     assert.equal(st.reason, 'The statement has more than one page');
   });
 
+  it('the way in lands on a page that refuses a request without a Referer, as the real AR\'s does: the reading goes on to the statement, as the phone does', async () => {
+    // The real AR answers meps_ar_acct_payable_blnk.aspx with IIS's "403 - Forbidden:
+    // Access is denied." when no Referer is sent. The phone's loadUrl sends none either and
+    // goes on to the statement from whatever page the link lands on, short of a server
+    // error; the first real reading stopped there instead (page, step portal home, 403).
+    ar.reset();
+    const out = await readTheAr({ site: site(), http: createSession(site()), login: login() });
+    const landing = ar.state.requests.filter((r) => r.path.toLowerCase() === '/arssc_new/meps_ar_acct_payable_blnk.aspx');
+    assert.equal(landing.length, 1, 'the way in landed on the page that answers 403');
+    assert.equal(landing[0].referer, false, 'no Referer was sent to it, as the phone sends none');
+    assert.equal(out.result, 'read', JSON.stringify(out.record));
+    assert.equal(out.statement.ok, true);
+    assert.equal(out.signedOut, true);
+  });
+
+  it('a way in that lands on a server error, or outside the signed-in part, still ends the reading there', async () => {
+    const answers = {
+      'a server error': (url, res) => (/meps_ar_acct_payable_blnk/i.test(url)
+        ? new Response('<html><head><title>Server Error</title></head><body>Runtime Error</body></html>', { status: 500, headers: { 'Content-Type': 'text/html' } })
+        : res),
+      'the session expired': (url, res) => (/meps_ar_acct_payable_blnk/i.test(url)
+        ? new Response('', { status: 302, headers: { Location: `${ar.appOrigin}/arssc_new/SessionExpired.aspx` } })
+        : res),
+    };
+    for (const [what, answer] of Object.entries(answers)) {
+      ar.reset();
+      const out = await readTheAr({
+        site: site(), http: createSession(site(), { fetch: async (url, init) => answer(url, await fetch(url, init)) }), login: login(),
+      });
+      assert.equal(out.result, 'page', what);
+      assert.equal(out.step, 'portal home', what);
+      assert.equal(ar.state.requests.some((r) => r.path.toLowerCase() === '/arssc_new/meps_ar_payment.aspx'), false, `${what}: no statement asked for`);
+      assert.equal(out.signedOut, true, `${what}: signed out after the sign-in`);
+    }
+    ar.reset();
+  });
+
   it('nothing is ever posted to the statement\'s part of the site; the only post is the sign-in', async () => {
     ar.reset();
     await readTheAr({ site: site(), http: createSession(site()), login: login() });
