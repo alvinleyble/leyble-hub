@@ -57,11 +57,14 @@ Antipolo, Philippines. This folder is the single home for project documentation.
     [0021](adr/0021-ar-daily-reading-on-the-server.md) the AR daily reading runs on the server, with the AR login kept there.
   - What's new:
     [0025](adr/0025-whats-new-showcase.md) one showcase packed in the app, shown once per person per device.
+  - The website:
+    [0027](adr/0027-website-as-a-back-office-client.md) a back-office client on Cloudflare, sign-in only, never a station *(amends 0011)*.
 
 ### Operations
 - [operations/local-development.md](operations/local-development.md) — run it locally (3-tier model).
 - [operations/development-database.md](operations/development-database.md) — development database replica, staging environment & isolation rules.
 - [operations/android.md](operations/android.md) — build & sideload the Android APK; cloud setup.
+- [operations/website.md](operations/website.md) — the website on Cloudflare: the owner's one-time steps and the test print.
 - [operations/whats-new-showcase.md](operations/whats-new-showcase.md) — make the next "What's new" showcase.
 
 ### Archive (historical, not maintained)

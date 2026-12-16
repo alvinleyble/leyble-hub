@@ -1,7 +1,10 @@
 # Technical Architecture
 
-Leyble Hub is a single-page React app, wrapped in Capacitor and shipped **only** as an Android
-APK, talking to an **API-only** Express/PostgreSQL backend. The backend serves no web client.
+Leyble Hub is a single-page React app, wrapped in Capacitor and shipped as an Android APK, and
+built a second way as a back-office website served by Cloudflare
+([ADR 0027](../adr/0027-website-as-a-back-office-client.md): sign-in only, no new orders, never a
+station). Both talk to an **API-only** Express/PostgreSQL backend, which serves no pages: the
+website's Cloudflare Worker forwards `/api/*` to it.
 
 ## Stack
 
@@ -9,7 +12,7 @@ APK, talking to an **API-only** Express/PostgreSQL backend. The backend serves n
 |---|---|
 | Frontend | React 18, Vite, Tailwind CSS v3 |
 | Backend | Node.js + Express, raw `pg` (no ORM) |
-| Auth | JWT — `Authorization: Bearer` (native app) **or** HTTP-only `SameSite=Strict` cookie (local browser dev only). Single session per user account enforced via `sid` claim |
+| Auth | JWT — `Authorization: Bearer` (native app) **or** HTTP-only `SameSite=Strict` cookie (the website and local browser dev). Single session per user account enforced via `sid` claim |
 | Database | PostgreSQL 15+ (`NUMERIC(10,2)` money, `TIMESTAMPTZ` timestamps). RLS enabled across all tables |
 | Mobile | Capacitor wrap of the same `client/` build |
 | Hosting | Express on **Northflank** (prod) & **Render** (staging), Postgres on **Supabase** |
@@ -123,7 +126,9 @@ hamburger menu.
    - The client stores the JWT in `@capacitor/preferences` (app-sandboxed native storage) and sends it as `Authorization: Bearer <token>`.
    - Under ADR 0017 #7, the client keeps remembered account tokens locally for fast two-tap offline account switching.
 4. **Local Browser Dev:**
-   - `npm run dev` sets the JWT in an HTTP-only `SameSite=Strict` cookie. Production serves no web client, so this path exists only for local dev.
+   - `npm run dev` sets the JWT in an HTTP-only `SameSite=Strict` cookie.
+4a. **The website ([ADR 0027](../adr/0027-website-as-a-back-office-client.md)):**
+   - Signs in on that same cookie alone; it keeps no token in the page. Its Cloudflare Worker forwards `/api/*` to the server, so the cookie is first-party, and marks each request `X-Leyble-Client: website`, which is how the server applies the website's own minimum-build rule and refuses it a device letter.
 5. **Session Verification ([`requireAuth`](../../server/src/middleware/auth.js)):**
    - `requireAuth` reads the token (Bearer header wins over cookie).
    - Verifies JWT signature against `JWT_SECRET`.

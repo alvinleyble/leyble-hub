@@ -52,3 +52,6 @@ Thumbs.db
 
 # Vite cache
 .vite/
+
+# Wrangler (web/) local state
+.wrangler/

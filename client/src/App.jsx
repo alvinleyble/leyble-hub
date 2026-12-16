@@ -25,6 +25,7 @@ import AppInfoGate from './components/version/AppInfoGate';
 import FirstSetupGateScreen from './components/setup/FirstSetupGateScreen';
 import EverythingRoute from './components/layout/EverythingRoute';
 import { PERSONNEL_SCREEN } from './config/features';
+import { WEBSITE } from './config/website';
 import { WhatsNewProvider } from './whatsNew/WhatsNew';
 
 // Layout route: guards all children behind auth check.
@@ -99,11 +100,13 @@ export function pageRoutes() {
 }
 
 // Exported for the tests that need the real sign-in and first-setup gates around a page.
-export function AppRoutes() {
+// The website (ADR 0027) offers sign-in only: it has no /signup route at all, so that
+// address lands where any unknown one does. New accounts are made in the Android app.
+export function AppRoutes({ website = WEBSITE }) {
   return (
     <Routes>
-      <Route path="/login" element={<LoginPage />} />
-      <Route path="/signup" element={<SignupPage />} />
+      <Route path="/login" element={<LoginPage website={website} />} />
+      {!website && <Route path="/signup" element={<SignupPage />} />}
 
       {/* All authenticated pages live inside ProtectedLayout */}
       <Route element={<ProtectedLayout />}>

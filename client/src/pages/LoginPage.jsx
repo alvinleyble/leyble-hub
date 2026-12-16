@@ -6,12 +6,13 @@ import Button from '../components/ui/Button';
 import { useToast } from '../components/ui/Toast';
 import FormField from '../components/ui/FormField';
 import { V25_OFFLINE_CORE } from '../config/features';
+import { WEBSITE } from '../config/website';
 import { waitingCount } from '../offline/outbox';
 import { listSwitchableAccounts } from '../offline/accounts';
 import { takeSignedOutReason, SESSION_SUPERSEDED } from '../api/client';
 import { isOfflineError } from '../utils/errors';
 
-export default function LoginPage() {
+export default function LoginPage({ website = WEBSITE }) {
   const { login, resumeOfflineSession, switchAccount } = useAuth();
   const navigate    = useNavigate();
   const { addToast } = useToast();
@@ -227,8 +228,10 @@ export default function LoginPage() {
           </Button>
         </form>
 
-        {/* ADR 0024 — always shown. Whether sign-up is switched on is the server's to say
-            (SIGNUP_CODE), and the form shows its answer; the app never knows the code. */}
+        {/* ADR 0024 — shown in the app. Whether sign-up is switched on is the server's to
+            say (SIGNUP_CODE), and the form shows its answer; the app never knows the code.
+            The website (ADR 0027) is sign-in only: new accounts are made in the app. */}
+        {!website && (
         <div className="mt-6 pt-6 border-t border-slate-200">
           <p className="text-sm text-slate-600 mb-3">New to Leyble Hub?</p>
           <Link
@@ -242,6 +245,7 @@ export default function LoginPage() {
             Create an account
           </Link>
         </div>
+        )}
 
         {/* Pre-ADR-0017 devices have a last-known identity but no remembered-accounts
             list yet (it is only written by a sign-in on this build). The original

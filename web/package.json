@@ -1,0 +1,14 @@
+{
+  "name": "leyble-hub-web",
+  "private": true,
+  "type": "module",
+  "description": "The Leyble Hub website on Cloudflare: serves the client's website build and forwards /api/* to the Hub's server (ADR 0027).",
+  "scripts": {
+    "build": "npm --prefix ../client ci && VITE_WEBSITE=on npm --prefix ../client run build",
+    "test": "node --test test/*.test.mjs",
+    "deploy:staging": "wrangler deploy --env staging"
+  },
+  "devDependencies": {
+    "wrangler": "4.175.0"
+  }
+}

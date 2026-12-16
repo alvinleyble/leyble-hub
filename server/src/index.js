@@ -20,6 +20,7 @@ const partnerKonnectRoutes = require('./routes/partnerkonnect');
 const paperPhotoRoutes = require('./routes/paperPhotos');
 const photoSetRoutes = require('./routes/photoSets');
 const paperPhotoStore = require('./lib/paperPhotoStore');
+const { corsOrigin } = require('./lib/allowedOrigins');
 
 // Where paper photos are kept (lib/paperPhotoStore.js, ADR 0026): R2 with all four R2_*
 // settings, the database with none. Some but not all of them stops the start here, with
@@ -28,53 +29,9 @@ const photoStoreMode = paperPhotoStore.configure(process.env);
 
 const app = express();
 
-// Allowed origins. This is an API-only service for the Android APK; there is no
-// served web client. The native Capacitor WebView fetches cross-origin to the
-// Render API and sends Origin: https://localhost (androidScheme: https), so that
-// origin is required. http://localhost:5173 is for local browser dev only.
-// Additional dev-only origins (e.g. LAN/Tailscale IPs or alternate ports like 5174)
-// can be configured via DEV_CORS_EXTRA_ORIGINS (comma-separated).
-const devExtraOrigins = process.env.NODE_ENV !== 'production' && process.env.DEV_CORS_EXTRA_ORIGINS
-  ? process.env.DEV_CORS_EXTRA_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
-  : [];
-
-// Render's staging environment sets NODE_ENV=production (it deploys the same way
-// production does), so DEV_CORS_EXTRA_ORIGINS above never applies there. A debug
-// Android build (androidScheme: "http", used for on-device/Appium testing — see
-// e2e/appium/README.md) sends Origin: http://localhost, which isn't in the
-// production-shaped allow-list either. STAGING_CORS_EXTRA_ORIGINS is a separate,
-// unconditional (not NODE_ENV-gated) extension point for exactly that origin —
-// set ONLY on the staging Render service, never on production, so production's
-// CORS surface is untouched regardless of NODE_ENV.
-const stagingExtraOrigins = process.env.STAGING_CORS_EXTRA_ORIGINS
-  ? process.env.STAGING_CORS_EXTRA_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
-  : [];
-
-const allowedOrigins = [
-  'http://localhost:5173',
-  'http://localhost:5174',
-  'https://localhost',
-  'capacitor://localhost',
-  'http://100.96.45.91:5173',
-  ...devExtraOrigins,
-  ...stagingExtraOrigins,
-];
-app.use(
-  cors({
-    origin(origin, cb) {
-      // No origin = same-origin / non-browser clients (e.g. native fetch); allow.
-      if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
-      // Outside production, also allow any :5173 origin (e.g. a LAN/Tailscale IP)
-      // so `npm run dev` can be reached from another device — a tablet doing a
-      // live review of the app over the network, for instance — during local dev.
-      if (process.env.NODE_ENV !== 'production' && /^https?:\/\/[^/]+:5173$/.test(origin)) {
-        return cb(null, true);
-      }
-      cb(new Error(`Origin not allowed by CORS: ${origin}`));
-    },
-    credentials: true,
-  })
-);
+// Who may call this API from a browser: lib/allowedOrigins.js (the Android WebView, the
+// website of ADR 0027, and local development).
+app.use(cors({ origin: corsOrigin(process.env), credentials: true }));
 
 // 10 MB limit to accommodate Base64-encoded ID images on personnel routes
 app.use(express.json({ limit: '10mb' }));
@@ -101,8 +58,11 @@ app.use('/api/v1/dashboard', dashboardRoutes);
 app.use('/api/v1/version', versionRoutes);
 app.use('/api/v1/partnerkonnect', partnerKonnectRoutes);
 
-// API-only service — the product ships as an Android APK. No web client is served.
-app.use((req, res) => res.status(404).json({ error: 'Not found — Leyble Hub is an Android app.' }));
+// API-only service — the Android app and the website (ADR 0027, served by Cloudflare)
+// are its clients. No page is served from here.
+app.use((req, res) => res.status(404).json({
+  error: 'Not found — this is the Leyble Hub API. Use the Android app or the Leyble Hub website.',
+}));
 
 app.use(errorHandler);
 
