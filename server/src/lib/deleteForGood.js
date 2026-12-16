@@ -2,14 +2,16 @@
 //
 // Voiding is the everyday "delete": it takes the stock back and keeps the record. This
 // is the step after it, for a voided record only, and it cannot be undone: the record
-// goes with everything still in it — its lines and empties (by their own CASCADE), its
-// photos kept on the server and their bytes, and, for a truckload, every SIV in it (all
+// goes with everything still in it — its lines, empties and what went back, its photos
+// kept on the server and their bytes, and, for a truckload, every SIV in it (all
 // voided) and its load manifest.
 //
 // What stays:
 //   - stock: voiding already took it back, so nothing here moves it;
-//   - the Inventory tab's stock history (inventory_audit_logs): every row, its pointer
-//     to the SIV cleared by the database (065's ON DELETE SET NULL);
+//   - the Inventory tab's stock history (inventory_audit_logs, append-only): every row,
+//     untouched, still pointing at its SIV. So the SIV's header stays behind as a
+//     tombstone (migration 073): `deleted_at` set, out of its truckload, nothing left in
+//     it, and shown nowhere;
 //   - the activity log (activity_logs, append-only): the lines already written about the
 //     record stay where they are, and ONE more is appended naming what was deleted and
 //     by whom — on the truckload, so a deleted SIV shows in its truckload's history;
@@ -26,6 +28,23 @@ const refuse = (status, error, code) => ({ refuse: { status, body: { error, ...(
 
 const NOT_VOIDED_SIV = 'Only a voided SIV can be deleted for good. Void it first.';
 const NOT_VOIDED_TRUCKLOAD = 'Only a voided truckload can be deleted for good. Void it first.';
+
+/**
+ * Empty these SIVs and leave their headers as tombstones (migration 073): their lines,
+ * empties and what went back go; each is taken out of its truckload and marked deleted.
+ * The stock history keeps pointing at them, so it is never touched.
+ */
+async function tombstoneSivs(client, ids, userId) {
+  if (!ids.length) return;
+  await client.query('DELETE FROM supplier_delivery_items WHERE delivery_id = ANY($1::int[])', [ids]);
+  await client.query('DELETE FROM supplier_delivery_empties WHERE delivery_id = ANY($1::int[])', [ids]);
+  await client.query('DELETE FROM supplier_delivery_returned_empties WHERE delivery_id = ANY($1::int[])', [ids]);
+  await client.query(
+    `UPDATE supplier_deliveries SET deleted_at = NOW(), deleted_by = $2, truckload_id = NULL
+      WHERE id = ANY($1::int[])`,
+    [ids, userId ?? null]
+  );
+}
 
 const sivName = (d) => (d.delivery_no ? `SIV ${d.delivery_no}` : `the ${d.supplier_name || 'supplier'} entry from before SIVs`);
 
@@ -57,7 +76,8 @@ async function photoIdsWhere(client, where, params) {
 async function deleteVoidedSiv(client, id, userId) {
   if (!/^\d+$/.test(String(id))) return refuse(404, 'SIV not found');
   const { rows: [d] } = await client.query(
-    'SELECT id, delivery_no, load_no, supplier_name, truckload_id, voided_at FROM supplier_deliveries WHERE id = $1 FOR UPDATE',
+    `SELECT id, delivery_no, load_no, supplier_name, truckload_id, voided_at FROM supplier_deliveries
+      WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
     [id]
   );
   if (!d) return refuse(404, 'SIV not found');
@@ -65,7 +85,7 @@ async function deleteVoidedSiv(client, id, userId) {
   if (d.truckload_id) await lockTruckload(client, d.truckload_id);
 
   await removePhotos(client, await photoIdsWhere(client, 'delivery_id = $1', [d.id]));
-  await client.query('DELETE FROM supplier_deliveries WHERE id = $1', [d.id]);
+  await tombstoneSivs(client, [d.id], userId);
   if (d.truckload_id) {
     // So a device holding this truckload opened sees it changed (offline/truckloads.js).
     await client.query('UPDATE supplier_truckloads SET updated_at = NOW() WHERE id = $1', [d.truckload_id]);
@@ -90,7 +110,7 @@ async function deleteVoidedTruckload(client, id, userId) {
 
   const sivIds = sivs.map((s) => s.id);
   await removePhotos(client, await photoIdsWhere(client, 'truckload_id = $1 OR delivery_id = ANY($2::int[])', [t.id, sivIds]));
-  if (sivIds.length) await client.query('DELETE FROM supplier_deliveries WHERE id = ANY($1::int[])', [sivIds]);
+  await tombstoneSivs(client, sivIds, userId);
   const { rows: manifests } = await client.query(
     'DELETE FROM supplier_load_manifests WHERE truckload_id = $1 RETURNING shipment_no', [t.id]);
   await client.query('DELETE FROM supplier_truckload_keys WHERE truckload_id = $1', [t.id]);

@@ -189,13 +189,15 @@ function emptiesRows(empties) {
   empties.forEach((e, i) => {
     if (!e) return;
     const n = i + 1;
+    const deposit = money(e.deposit_per_case, `Empties line ${n}: deposit`);
+    if (deposit !== null && deposit < 0) throw badRequest(`Empties line ${n}: the deposit cannot be negative`);
     const row = {
       code:             blankToNull(e.code),
       description:      blankToNull(e.description),
       delivered:        wholeNumber(e.delivered, `Empties line ${n}: delivered`),
       returned:         wholeNumber(e.returned, `Empties line ${n}: returned`),
       net:              wholeNumber(e.net, `Empties line ${n}: net`, { min: -1e9 }),
-      deposit_per_case: centavosToText(money(e.deposit_per_case, `Empties line ${n}: deposit`)),
+      deposit_per_case: centavosToText(deposit),
       amount:           centavosToText(money(e.amount, `Empties line ${n}: amount`)),
     };
     if (Object.values(row).some((v) => v !== null)) {
@@ -210,6 +212,11 @@ function emptiesRows(empties) {
 // 066): learned the first time a code is saved with a deposit; a deposit read off the
 // paper or corrected by a person updates it; one that was only offered never does. An
 // SIV keeps its own rows' deposits.
+//
+// One statement for every code (the database is a round trip away, CLAUDE.md), and one
+// that can never fail the SIV's own write: a row the table's CHECK would refuse (a
+// negative deposit, a blank code — migration 066) is left out by the same condition,
+// never sent. emptiesRows already refuses a negative deposit with a 400.
 const codeKey = (code) => String(code ?? '').trim().toUpperCase();
 async function rememberEmptiesDeposits(client, rows, userId) {
   const byKey = new Map();
@@ -219,20 +226,24 @@ async function rememberEmptiesDeposits(client, rows, userId) {
     const prev = byKey.get(key);
     if (!prev || (DEPOSIT_SOURCES.has(r.deposit_source) && !DEPOSIT_SOURCES.has(prev.deposit_source))) byKey.set(key, r);
   }
-  for (const [key, r] of byKey) {
-    const update = DEPOSIT_SOURCES.has(r.deposit_source);
-    await client.query(
-      `INSERT INTO supplier_empties_deposits (code_key, code, description, deposit_per_case, created_by, updated_by)
-       VALUES ($1, $2, $3, $4, $5, $5)
-       ON CONFLICT (code_key) DO ${update
-         ? `UPDATE SET deposit_per_case = EXCLUDED.deposit_per_case,
-                       description = COALESCE(EXCLUDED.description, supplier_empties_deposits.description),
-                       updated_by = EXCLUDED.updated_by, updated_at = NOW()
-            WHERE supplier_empties_deposits.deposit_per_case IS DISTINCT FROM EXCLUDED.deposit_per_case`
-         : 'NOTHING'}`,
-      [key, String(r.code).trim(), r.description, r.deposit_per_case, userId]
-    );
-  }
+  if (!byKey.size) return;
+  const list = [...byKey];
+  await client.query(
+    `WITH d AS (
+       SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::numeric[], $5::boolean[])
+                  AS d(code_key, code, description, deposit_per_case, updates)
+        WHERE d.deposit_per_case >= 0 AND BTRIM(d.code_key) <> ''
+     )
+     INSERT INTO supplier_empties_deposits (code_key, code, description, deposit_per_case, created_by, updated_by)
+     SELECT d.code_key, d.code, d.description, d.deposit_per_case, $6, $6 FROM d
+     ON CONFLICT (code_key) DO UPDATE SET deposit_per_case = EXCLUDED.deposit_per_case,
+                   description = COALESCE(EXCLUDED.description, supplier_empties_deposits.description),
+                   updated_by = EXCLUDED.updated_by, updated_at = NOW()
+      WHERE supplier_empties_deposits.deposit_per_case IS DISTINCT FROM EXCLUDED.deposit_per_case
+        AND (SELECT d.updates FROM d WHERE d.code_key = EXCLUDED.code_key)`,
+    [list.map(([k]) => k), list.map(([, r]) => String(r.code).trim()), list.map(([, r]) => r.description),
+      list.map(([, r]) => r.deposit_per_case), list.map(([, r]) => DEPOSIT_SOURCES.has(r.deposit_source)), userId]
+  );
 }
 
 // What went back on the truck (migration 055): empties as rows of a size in the
@@ -279,7 +290,8 @@ async function insertReturnedEmpties(client, deliveryId, rows) {
 }
 
 // Sizes are remembered for every device the first time one is used; only a deliberate
-// change ('changed') re-prices a remembered size. An SIV keeps its own rows' rates.
+// change ('changed') re-prices a remembered size. An SIV keeps its own rows' rates. One
+// statement for every size; a row the table would refuse is never sent (as above).
 async function rememberSizes(client, rows, userId) {
   const byKey = new Map();
   for (const r of rows) {
@@ -288,17 +300,22 @@ async function rememberSizes(client, rows, userId) {
     const prev = byKey.get(key);
     if (!prev || r.size_source === 'changed') byKey.set(key, r);
   }
-  for (const [key, r] of byKey) {
-    await client.query(
-      `INSERT INTO supplier_empty_sizes (name_key, name, deposit_per_case, created_by, updated_by)
-       VALUES ($1, $2, $3, $4, $4)
-       ON CONFLICT (name_key) DO ${r.size_source === 'changed'
-         ? `UPDATE SET deposit_per_case = EXCLUDED.deposit_per_case, name = EXCLUDED.name,
-                       updated_by = EXCLUDED.updated_by, updated_at = NOW()`
-         : 'NOTHING'}`,
-      [key, r.size_name, r.deposit_per_case, userId]
-    );
-  }
+  if (!byKey.size) return;
+  const list = [...byKey];
+  await client.query(
+    `WITH d AS (
+       SELECT * FROM unnest($1::text[], $2::text[], $3::numeric[], $4::boolean[])
+                  AS d(name_key, name, deposit_per_case, updates)
+        WHERE d.deposit_per_case >= 0
+     )
+     INSERT INTO supplier_empty_sizes (name_key, name, deposit_per_case, created_by, updated_by)
+     SELECT d.name_key, d.name, d.deposit_per_case, $5, $5 FROM d
+     ON CONFLICT (name_key) DO UPDATE SET deposit_per_case = EXCLUDED.deposit_per_case, name = EXCLUDED.name,
+                   updated_by = EXCLUDED.updated_by, updated_at = NOW()
+      WHERE (SELECT d.updates FROM d WHERE d.name_key = EXCLUDED.name_key)`,
+    [list.map(([k]) => k), list.map(([, r]) => r.size_name), list.map(([, r]) => r.deposit_per_case),
+      list.map(([, r]) => r.size_source === 'changed'), userId]
+  );
 }
 
 // The header fields an SIV adds. `partial` (PATCH) leaves an absent field unchanged.
@@ -959,7 +976,8 @@ router.get('/:id', async (req, res, next) => {
   try {
     if (!/^\d+$/.test(String(req.params.id))) return res.status(404).json({ error: 'Delivery not found' });
     const delivery = await getFullDelivery(req.params.id);
-    if (!delivery) return res.status(404).json({ error: 'Delivery not found' });
+    // One deleted for good is only a tombstone the stock history points at (migration 073).
+    if (!delivery || delivery.deleted_at) return res.status(404).json({ error: 'Delivery not found' });
     res.json(delivery);
   } catch (err) {
     next(err);
@@ -1010,7 +1028,7 @@ router.patch('/:id', async (req, res, next) => {
     await client.query('BEGIN');
 
     const { rows: [delivery] } = await client.query(
-      'SELECT *, invoice_date::text AS invoice_date FROM supplier_deliveries WHERE id = $1 FOR UPDATE',
+      'SELECT *, invoice_date::text AS invoice_date FROM supplier_deliveries WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
       [req.params.id]
     );
     if (!delivery) {
@@ -1100,7 +1118,7 @@ router.patch('/:id', async (req, res, next) => {
         for (const r of newRows) {
           if (r.bo_cases + r.cancelled_cases === 0) continue;
           const at = pool.findIndex((o) => Number(o.product_id) === Number(r.product_id)
-            && paperNumberKey(o.article_no) === paperNumberKey(r.article_no));
+            && articleKey(o.article_no) === articleKey(r.article_no));
           if (at >= 0) r.return_deposit_per_case = pool.splice(at, 1)[0].return_deposit_per_case;
         }
       }
@@ -1128,9 +1146,10 @@ router.patch('/:id', async (req, res, next) => {
         await client.query('DELETE FROM supplier_delivery_empties WHERE delivery_id = $1', [delivery.id]);
         await insertEmpties(client, delivery.id, newEmpties);
         changes.push('Empties corrected');
+        // Only rows that changed can teach a deposit: a form resends its EMPTIES on every
+        // save, and a correction of something else must not re-teach this SIV's old ones.
+        await rememberEmptiesDeposits(client, newEmpties, req.user.id);
       }
-      // A deposit read or corrected here is remembered even when this SIV's rows are as they were.
-      await rememberEmptiesDeposits(client, newEmpties, req.user.id);
     }
 
     if (newReturned) {
@@ -1145,9 +1164,9 @@ router.patch('/:id', async (req, res, next) => {
         await client.query('DELETE FROM supplier_delivery_returned_empties WHERE delivery_id = $1', [delivery.id]);
         await insertReturnedEmpties(client, delivery.id, newReturned);
         changes.push(`Empties back were: ${before}. Now: ${after}`);
+        // As the EMPTIES above: remembered only when what went back changed.
+        await rememberSizes(client, newReturned, req.user.id);
       }
-      // A size used or re-priced here is remembered even when this SIV's rows are as they were.
-      await rememberSizes(client, newReturned, req.user.id);
     }
 
     if (changes.length) {
@@ -1181,7 +1200,7 @@ router.delete('/:id', async (req, res, next) => {
     await client.query('BEGIN');
 
     const { rows: [delivery] } = await client.query(
-      'SELECT * FROM supplier_deliveries WHERE id = $1 FOR UPDATE',
+      'SELECT * FROM supplier_deliveries WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
       [req.params.id]
     );
     if (!delivery) {
@@ -1328,7 +1347,7 @@ router.post('/:id/move', async (req, res, next) => {
   try {
     await client.query('BEGIN');
     const { rows: [delivery] } = await client.query(
-      'SELECT * FROM supplier_deliveries WHERE id = $1 FOR UPDATE',
+      'SELECT * FROM supplier_deliveries WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
       [req.params.id]
     );
     if (!delivery) {

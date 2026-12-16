@@ -93,8 +93,10 @@ const COLUMNS = {
     // device letter are allocated per server, so staging's 1A is not production's 1A, and
     // a copied reference could take one a production tablet will issue. The screens never
     // show it for an SIV. The three generated columns follow from what is copied.
+    // An SIV deleted for good (migration 073) is a tombstone in no truckload, so it is
+    // never copied: SIVs are copied truckload by truckload.
     leave: ['id', 'receipt_station', 'receipt_device', 'receipt_sequence', 'delivery_ref',
-      'delivery_no_key', 'load_no_key'],
+      'delivery_no_key', 'load_no_key', 'deleted_at', 'deleted_by'],
   },
   supplier_delivery_items: {
     copy: ['quantity_received', 'unit_cost', 'notes', 'created_at', 'article_no', 'description', 'cases',
