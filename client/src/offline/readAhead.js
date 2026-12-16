@@ -154,23 +154,33 @@ export function readAll(session, { records, serverOff }) {
   });
 }
 
+/** A paper by its photos, as the record of a set read ahead remembers one the server kept. */
+const paperKey = (photoIds) => [...photoIds].sort((a, b) => a - b).join(',');
+
 /**
  * Take out of a set read ahead the papers that are SIVs already entered, nothing in doubt.
+ * A paper the server looked at and kept (a figure differs from the SIV entered, say) is
+ * remembered with the record (`enteredKept`, by its photos) and not asked about again:
+ * this runs on every pass, on every device, and the server would only keep it again.
  * Answers the record (null when the set closed for it).
  */
 async function dropEntered(cur, seconds, ctx) {
   const state = reviewState(cur, { truckloads: ctx.truckloads, findDuplicate: ctx.findDuplicate, arCheck: ctx.arCheck });
-  const found = cleanDuplicates(cur, state, { findDuplicate: ctx.findDuplicate, records: seconds.records });
+  const kept = new Set(cur.enteredKept || []);
+  const found = cleanDuplicates(cur, state, { findDuplicate: ctx.findDuplicate, records: seconds.records })
+    .filter((f) => !kept.has(paperKey(f.photoIds)));
   if (!found.length) return cur;
   const out = await dropEnteredPapers(cur.set, found, await deviceKey());
-  if (!out?.removed?.length) return cur;
+  if (!out) return cur;
+  const held = out.kept.length ? { ...cur, enteredKept: [...kept, ...out.kept.map(paperKey)] } : cur;
+  if (!out.removed.length) return held;
   if (out.closed) { await dropPrepared(cur); return null; }
   const gone = new Set(out.removed);
   const pages = cur.pages.filter((pg) => gone.has(pg.photo_id));
   for (const pg of pages) await io.removeFile(pg.photo?.path);
   await forgetSecondReadings(pages.map((pg) => pg.id));
   const next = rebuild({
-    ...cur, pages: cur.pages.filter((pg) => !gone.has(pg.photo_id)),
+    ...held, pages: cur.pages.filter((pg) => !gone.has(pg.photo_id)),
     enteredRemoved: (cur.enteredRemoved || 0) + out.count,
   }, seconds);
   if (!(await savePrepared(next))) throw new Taken();
@@ -185,14 +195,17 @@ async function dropPrepared(rec) {
   await removePrepared(rec.set.key);
 }
 
-/** One set's turn: photos, the tablet's reading, the second readings, the papers already entered. */
-async function readOne(s) {
+/**
+ * One set's turn: photos, the tablet's reading, the second readings, the papers already entered.
+ * `context`: the truckloads and the AR, asked for once in a pass and the same for every set.
+ */
+async function readOne(s, context) {
   let cur = await withPhotos(s, await loadPrepared(s.client_key));
   if (!cur) return;
   let seconds = await loadSeconds();
   let ctx = null;
   if (cur.pages.some((p) => p.state === 'waiting')) {
-    ctx = await io.context();
+    ctx = await context();
     cur = await readPages(cur, { ...seconds, known: ctx.known });
   }
   // The second readings of what was just read (and of anything still waiting from before).
@@ -200,9 +213,11 @@ async function readOne(s) {
   seconds = await loadSeconds();
   const stored = await loadPrepared(s.client_key);
   if (!stored || isTaken(s.client_key) || !io.online()) return;
-  ctx = ctx || await io.context();
+  ctx = ctx || await context();
   cur = rebuild(stored, { ...seconds, known: ctx.known });
-  cur = await dropEntered(cur, seconds, ctx);
+  // A set whose photo count was never said (an older app) is read ahead, but nothing is
+  // asked to be taken out of it: the server cannot know its photos are all in, and refuses.
+  if (s.photo_count != null) cur = await dropEntered(cur, seconds, ctx);
   if (!cur) return;
   const next = { ...cur, ready: readAll(cur, seconds) };
   // Kept only when something changed: every save tells "To enter", which looks again.
@@ -221,11 +236,14 @@ async function onePass() {
   for (const rec of await listPrepared()) if (!open.has(rec.set.key)) await dropPrepared(rec);
   const records = new Map((await listRecords()).map((r) => [r.key, r]));
   const oldestFirst = [...sets].sort((a, b) => String(a.taken_at || '').localeCompare(String(b.taken_at || '')));
+  // The truckloads and the AR: asked for once in a pass, by the first set that needs them.
+  let asked = null;
+  const context = () => { asked = asked || io.context(); return asked; };
   for (const s of oldestFirst) {
     if (!io.online()) return;
     if (!readableAhead(s, { record: records.get(s.client_key), session: await findSession(s.client_key) })) continue;
     try {
-      await readOne(s);
+      await readOne(s, context);
     } catch (err) {
       if (err instanceof Taken) continue; // opened here meanwhile: the session reads on from here
       // Anything else: tried again on the next pass.
@@ -250,14 +268,4 @@ export function runReadAhead() {
     }
   })();
   return running;
-}
-
-/**
- * For "To enter": the sets read ahead here and finished — every page read, every second
- * reading in — that still hold exactly the set's photos. Set key → its record.
- */
-export async function readyAhead() {
-  const out = new Map();
-  for (const rec of await listPrepared()) if (rec.ready) out.set(rec.set.key, rec);
-  return out;
 }

@@ -281,6 +281,9 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     found.forEach((f) => dropAsked.current.add(f.paper.id));
     (async () => {
       const out = await dropEnteredPapers(session.set, found);
+      // Not asked: a photo of this set is still on its way up from this device. Asked
+      // again once the screen changes with every photo in.
+      if (out?.sending) found.forEach((f) => dropAsked.current.delete(f.paper.id));
       if (!out?.removed.length || !ref.current || ref.current._done) return;
       const gone = new Set(out.removed);
       const pageIds = ref.current.pages.filter((pg) => gone.has(pg.photo_id)).map((pg) => pg.id);
@@ -288,7 +291,9 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
       for (const id of pageIds) next = await removePage(next, id, secondsRef.current);
       await forgetSecondReadings(pageIds).catch(() => {});
       next = { ...next, enteredRemoved: (next.enteredRemoved || 0) + out.count };
-      if (out.closed || !next.pages.length) {
+      // Only with no page left here: a page the server never had (added just now) is
+      // never deleted because the set closed without it.
+      if (!next.pages.length) {
         // Nothing left to enter: the set is closed, and leaves "To enter".
         clearTimeout(saveTimer.current);
         ref.current = { ...next, _done: true };
