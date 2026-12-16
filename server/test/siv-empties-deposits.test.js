@@ -1,5 +1,7 @@
 // The deposit of each code in an SIV's printed EMPTIES block, remembered for every
-// device (migration 066, routes/incoming.js rememberEmptiesDeposits).
+// device (migration 066, routes/incoming.js rememberEmptiesDeposits), and the sizes of
+// what went back (rememberSizes): a negative deposit is refused with a 400 and never
+// reaches the remember step, and each is one statement, never one per row.
 //
 // Every number and code here is invented. Nothing comes from a real paper.
 const { describe, it, before, after } = require('node:test');
@@ -78,6 +80,7 @@ describe('remembered EMPTIES deposits — routes', () => {
   after(async () => {
     if (server) await new Promise((resolve) => server.close(resolve));
     await db.query('DELETE FROM supplier_empties_deposits WHERE code_key = ANY($1::text[])', [[...codes]]);
+    await db.query('DELETE FROM supplier_empty_sizes WHERE name_key = ANY($1::text[])', [[...codes].map((c) => c.toLowerCase())]);
     await db.query('DELETE FROM inventory_audit_logs WHERE product_id = $1', [productId]);
     if (deliveryIds.length) {
       const { rows } = await db.query('SELECT DISTINCT truckload_id FROM supplier_deliveries WHERE id = ANY($1::int[])', [deliveryIds]);
@@ -178,5 +181,81 @@ describe('remembered EMPTIES deposits — routes', () => {
     await send('POST', '/incoming', siv({ code: c, deposit_per_case: '124.00' }));
     await send('POST', '/incoming', siv({ code: c, deposit_per_case: '150.00', deposit_source: 'anything' }));
     assert.equal(Number((await remembered(c)).deposit_per_case), 124);
+  });
+  it('a negative EMPTIES deposit is refused with a 400 on entry and on a correction; nothing is entered', async () => {
+    const c = code('N');
+    const bad = siv({ code: c, deposit_per_case: '-124.00' });
+    const posted = await send('POST', '/incoming', bad);
+    assert.equal(posted.status, 400, JSON.stringify(posted.body));
+    assert.match(posted.body.error, /Empties line 1: the deposit cannot be negative/);
+    const { rows } = await db.query('SELECT id FROM supplier_deliveries WHERE delivery_no = $1', [bad.delivery_no]);
+    assert.equal(rows.length, 0, 'the SIV never entered');
+    assert.equal(await remembered(c), null);
+
+    const { body: d } = await send('POST', '/incoming', siv({ code: c, deposit_per_case: '124.00' }));
+    const patched = await send('PATCH', `/incoming/${d.id}`,
+      siv({ code: c, deposit_per_case: '-124.00', deposit_source: 'changed' }, { delivery_no: d.delivery_no }));
+    assert.equal(patched.status, 400, JSON.stringify(patched.body));
+    assert.equal(Number((await remembered(c)).deposit_per_case), 124, 'the remembered one is untouched');
+  });
+
+  describe('round trips', () => {
+    // Every statement the routes send through a pooled client, as orders-edit-batching
+    // counts them.
+    const realConnect = db.connect;
+    let recorded = null;
+    before(() => {
+      db.connect = async (...args) => {
+        const client = await realConnect.apply(db, args);
+        if (!client.__counted) {
+          const realQuery = client.query;
+          client.query = (...q) => {
+            if (recorded) recorded.push(typeof q[0] === 'string' ? q[0] : q[0]?.text || '');
+            return realQuery.apply(client, q);
+          };
+          client.__counted = true;
+        }
+        return client;
+      };
+    });
+    after(() => { db.connect = realConnect; });
+    const touching = (seen, table) => seen.filter((t) => new RegExp(`INSERT INTO ${table}\\b`).test(t)).length;
+
+    const many = () => {
+      const cs = ['P', 'Q', 'R'].map(code);
+      return siv({ code: cs[0], deposit_per_case: '124.00' }, {
+        containers_amount: '0.00', printed_total: '3000.00',
+        empties: cs.map((c, i) => ({ code: c, description: `TEST ${i}`, delivered: 1, returned: 1, net: 0, deposit_per_case: `${120 + i}.00`, amount: '0.00' })),
+        returned_empties: cs.map((c, i) => ({ size_name: c, cases: 1 + i, deposit_per_case: `${80 + i}.00` })),
+      });
+    };
+
+    it('an SIV with three codes and three sizes remembers them in one statement per table', async () => {
+      const body = many();
+      recorded = [];
+      const { status, body: d } = await send('POST', '/incoming', body);
+      const seen = recorded;
+      recorded = null;
+      assert.equal(status, 201, JSON.stringify(d));
+      assert.equal(touching(seen, 'supplier_empties_deposits'), 1, seen.join('\n---\n'));
+      assert.equal(touching(seen, 'supplier_empty_sizes'), 1);
+      for (const e of body.empties) assert.ok(await remembered(e.code), `${e.code} remembered`);
+      const sizes = await (await call('/incoming/empty-sizes')).json();
+      for (const r of body.returned_empties) {
+        assert.ok(sizes.some((x) => x.name_key === r.size_name.toLowerCase()), `${r.size_name} remembered`);
+      }
+    });
+
+    it('a correction that leaves the EMPTIES and what went back as they were sends neither', async () => {
+      const body = many();
+      const { body: d } = await send('POST', '/incoming', body);
+      recorded = [];
+      const { status } = await send('PATCH', `/incoming/${d.id}`, { ...body, notes: 'a header fix' });
+      const seen = recorded;
+      recorded = null;
+      assert.equal(status, 200);
+      assert.equal(touching(seen, 'supplier_empties_deposits'), 0, seen.join('\n---\n'));
+      assert.equal(touching(seen, 'supplier_empty_sizes'), 0);
+    });
   });
 });

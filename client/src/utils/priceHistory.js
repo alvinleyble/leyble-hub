@@ -24,7 +24,7 @@
 // "latest" a list shows. Compared like with like: MSRP with MSRP, Discounted MSRP with
 // Discounted MSRP.
 
-import { paperNumberKey, toCentavos } from './sivTotals.js';
+import { articleKey as keyOfArticle, toCentavos } from './sivTotals.js';
 import { formatPeso } from './money.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -89,7 +89,7 @@ const byTime = (a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : (a.order ?? 0
 export function sivPoints(items, by = 'article') {
   const groups = new Map();
   for (const it of items || []) {
-    const articleKey = it.article_key ?? paperNumberKey(it.article_no);
+    const articleKey = it.article_key ?? keyOfArticle(it.article_no);
     const key = by === 'article' ? `${it.delivery_id}|${articleKey}` : String(it.delivery_id);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push({ ...it, article_key: articleKey });
@@ -191,11 +191,11 @@ export function articleRows({ items = [], matches = [] } = {}) {
     return byKey.get(key);
   };
   for (const it of items) {
-    const key = it.article_key ?? paperNumberKey(it.article_no);
+    const key = it.article_key ?? keyOfArticle(it.article_no);
     if (key) row(key).items.push(it);
   }
   for (const m of matches) {
-    const key = m.article_key || paperNumberKey(m.article_no);
+    const key = m.article_key || keyOfArticle(m.article_no);
     if (key) row(key).match = m;
   }
   const rows = [];
@@ -233,7 +233,7 @@ export function articleRows({ items = [], matches = [] } = {}) {
 export function searchArticles(rows, query) {
   const q = String(query ?? '').trim();
   if (!q) return rows;
-  const key = paperNumberKey(q);
+  const key = keyOfArticle(q);
   const n = norm(q);
   return rows.filter((r) => {
     if (key && String(r.key).includes(key)) return true;
@@ -257,13 +257,13 @@ export function searchArticles(rows, query) {
  */
 export function lineMark(history, line, day, unknownKeys = null) {
   if (!history || !Array.isArray(history.items) || !day) return null;
-  const key = paperNumberKey(line.article_no);
+  const key = keyOfArticle(line.article_no);
   if (!key || unknownKeys?.has(key)) return null;
   const msrp = (() => { try { return toCentavos(line.unit_price); } catch { return null; } })();
   if (msrp === null || msrp <= 0) return null; // free goods or nothing typed: no mark
   let discount = 0;
   try { discount = Math.abs(toCentavos(line.discount_per_case) ?? 0); } catch { return null; }
-  const { points } = sivPoints(history.items.filter((it) => (it.article_key ?? paperNumberKey(it.article_no)) === key));
+  const { points } = sivPoints(history.items.filter((it) => (it.article_key ?? keyOfArticle(it.article_no)) === key));
   return compareWithLast(lastTimeBefore(points, day), { msrp, discounted: msrp - discount });
 }
 

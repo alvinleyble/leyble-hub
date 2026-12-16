@@ -35,6 +35,7 @@ const REPO = path.join(__dirname, '..', '..');
 const SECRET = 'throwaway-test-secret-for-the-daily-reading-0001';
 const OTHER_SECRET = 'a-different-throwaway-secret-for-the-daily-0002';
 const MIGRATION = fs.readFileSync(path.join(__dirname, '../db/migrations/061_ar_daily_reading.sql'), 'utf8');
+const MIGRATION_074 = fs.readFileSync(path.join(__dirname, '../db/migrations/074_ar_daily_not_saved.sql'), 'utf8');
 
 // The job's made-up clock is compared with times the database stamps with its real
 // NOW() (a login's saved_at, an attempt's started_at), so its days are always ahead of
@@ -464,6 +465,8 @@ describe('when it runs: Manila weekdays, between 16:00 and 18:00', () => {
 describe('the daily reading job', () => {
   before(async () => {
     await db.query(MIGRATION); // a second run changes nothing
+    await db.query(MIGRATION_074); // 061 re-run above takes 074's result back out; this restores it
+    await db.query(MIGRATION_074);
   });
   beforeEach(async () => {
     ar.reset();
@@ -621,6 +624,62 @@ describe('the daily reading job', () => {
     assert.equal(status.stopped, 'no_answer');
     assert.deepEqual(status.failure, { day: MONDAY, kind: 'no_connection' });
     assert.equal(ar.state.signIns.length, 0, 'never signed in again by itself');
+  });
+
+  // The database the job saves into, except that what `fails` names fails as a database
+  // error does: no status, a SQLSTATE code.
+  const dbFailing = (fails) => {
+    const dbError = () => Object.assign(new Error('deadlock detected'), { code: '40P01' });
+    const wrap = (runner) => async (text, params) => {
+      if (fails(typeof text === 'string' ? text : text?.text || '')) throw dbError();
+      return runner(text, params);
+    };
+    return {
+      query: wrap((t, p) => db.query(t, p)),
+      connect: async () => {
+        const client = await db.connect();
+        const real = client.query.bind(client);
+        return { query: wrap(real), release: (...a) => client.release(...a) };
+      },
+    };
+  };
+
+  it('a database error saving the statement after a clear sign-in finishes the attempt as not saved; the job goes on', async () => {
+    const pool = dbFailing((sql) => /INSERT INTO partnerkonnect_readings/.test(sql));
+    const { done } = await job.saveLogin(pool, {
+      user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '10:00'),
+    });
+    const out = await done;
+    assert.equal(out.result, 'not_saved');
+    assert.equal(ar.state.signIns.length, 1);
+    const [a] = await attempts();
+    assert.equal(a.result, 'not_saved', 'finished, never left running');
+    assert.equal(a.reading_id, null);
+    assert.equal((await loginRow()).stop_reason, null, 'the AR answered: the login is not in doubt');
+    const status = await job.dailyStatus(db, { env: ENV });
+    assert.equal(status.stopped, null);
+    assert.deepEqual(status.failure, { day: MONDAY, kind: 'not_saved' });
+    // The next weekday reads as usual.
+    const next = await job.tick(db, { env: ENV, now: at(TUESDAY, '17:59') });
+    assert.equal(next.result, 'read');
+    assert.equal((await loginRow()).stop_reason, null);
+  });
+
+  it('an attempt cut off after a clear sign-in (even recording it failed) is not saved, never no answer', async () => {
+    // The save fails and so does writing the attempt's end: the attempt stays unfinished.
+    const pool = dbFailing((sql) => /INSERT INTO partnerkonnect_readings|SET finished_at = NOW\(\), result = \$2/.test(sql));
+    const { done } = await job.saveLogin(pool, {
+      user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '10:00'),
+    });
+    await done;
+    const [stuck] = await attempts();
+    assert.equal(stuck.result, null);
+    assert.equal(stuck.step, 'reading', 'moved past the sign-in once the AR answered');
+
+    const next = await job.tick(db, { env: ENV, now: at(TUESDAY, '17:59') });
+    assert.equal(next.result, 'read', 'the next weekday reads');
+    assert.deepEqual((await attempts()).map((x) => [x.day, x.result]), [[MONDAY, 'not_saved'], [TUESDAY, 'read']]);
+    assert.equal((await loginRow()).stop_reason, null);
   });
 
   it('a restart before the sign-in was posted: the cut-off attempt did not run, and the next weekday reads', async () => {

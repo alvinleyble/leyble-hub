@@ -4,7 +4,7 @@ import {
   ARTICLE_PRICES_CACHE, ARTICLE_MATCHES_CACHE, PRODUCT_PRICE_HISTORY_CACHE,
 } from './backOfficeCache.js';
 import { listRecords } from './outbox.js';
-import { paperNumberKey } from '../utils/sivTotals.js';
+import { articleKey } from '../utils/sivTotals.js';
 
 // Reading Coca-Cola's price history (see utils/priceHistory.js for what it means).
 //
@@ -60,7 +60,7 @@ export async function unsyncedArticleKeys() {
   for (const r of await listRecords().catch(() => [])) {
     if (r.entity_type !== 'delivery') continue;
     for (const it of r.payload?.items || []) {
-      const key = paperNumberKey(it.article_no);
+      const key = articleKey(it.article_no);
       if (key) keys.add(key);
     }
   }
