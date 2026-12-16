@@ -34,6 +34,10 @@ import { photoSrc, removePhoto, savePhoto } from '../pages/incoming/photo/textRe
 //                and the device that enters it downloads it
 //   closing      { how: 'entered'|'thrown', discard: [photo ids] } — a close not sent yet
 //   told_count   the photo count the server was last told (photoCount below)
+//   closed_elsewhere  the server refused a photo of this held set because another device
+//                entered it or threw it away: nothing more of it is sent. The session here
+//                is settled as before, by stillHeld → dropLostSession at its Confirm, or
+//                by closing it
 //
 // The server is told how many photos the set has before any of them goes up, and again
 // whenever that changes (migration 072): its photos not gone, and one more while the
@@ -296,6 +300,9 @@ async function sendRecord(rec) {
       return true; // an older server, or refused: tried again on the next pass
     }
   }
+  // Closed on the server by another device: nothing to tell it and nothing to send. A
+  // close this device queued since is still sent (answered 409, and the record goes).
+  if (r.closed_elsewhere && !r.closing) return true;
   // The count goes before the photos, so a set is never complete with one still to come.
   if (!r.closing) {
     const told = await tellCount(r);
@@ -305,7 +312,7 @@ async function sendRecord(rec) {
   }
   for (const p of r.photos) {
     if (p.state !== 'waiting') continue;
-    if (r.closing?.how === 'thrown') {
+    if (r.closing?.how === 'thrown' || r.closed_elsewhere) {
       if (!p.keep_file) await io.removeFile(p.photo?.path);
       r = { ...r, photos: r.photos.map((x) => (x.id === p.id ? { ...x, state: 'gone' } : x)) };
       continue;
@@ -329,6 +336,9 @@ async function sendRecord(rec) {
     } catch (err) {
       if (offlineError(err)) return false;
       if (err.status === 409 && !r.held) { await dropRecord(r); return true; } // entered or thrown away elsewhere
+      // Held here, but entered or thrown away on another device: its photos are never
+      // taken again, so none is sent again. The record stays for the session's own end.
+      if (err.status === 409) { await update(r, (cur) => ({ ...cur, closed_elsewhere: true })); return true; }
       if (err.status === 410 || err.status === 413) {
         r = await update(r, photoState(p.id, { state: 'gone', why: err.status === 413 ? 'too_large' : 'removed' }));
         if (!r) return true;
@@ -398,6 +408,7 @@ async function onePass() {
 // ── The list ────────────────────────────────────────────────────────────────
 
 const uploading = (rec) => {
+  if (rec.closed_elsewhere) return null;
   const total = rec.photos.filter((p) => p.state !== 'gone').length;
   const sent = rec.photos.filter((p) => p.state === 'sent').length;
   return sent < total ? { sent, total } : null;
