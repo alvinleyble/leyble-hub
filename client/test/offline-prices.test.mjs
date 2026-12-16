@@ -54,14 +54,31 @@ test('loadCustomerPrices falls back to the cached copy when the live fetch fails
   api.get = async () => { throw new Error('Failed to fetch'); };
   const result = await loadCustomerPrices(1, 'delivery');
   assert.equal(result.fromCache, true);
+  assert.equal(result.held, true);
   assert.deepEqual(result.prices, rows);
 });
 
 test('loadCustomerPrices on a brand-new device with no cache and no connectivity returns [], never throws', async () => {
-  api.get = async () => { throw new Error('Failed to fetch'); };
+  const down = new Error('Failed to fetch');
+  api.get = async () => { throw down; };
   const result = await loadCustomerPrices(1, 'delivery');
   assert.equal(result.fromCache, true);
   assert.deepEqual(result.prices, []);
+  assert.equal(result.held, false, 'a pair never read is not held');
+  assert.equal(result.error, down);
+});
+
+test('loadCustomerPrices tells a customer read with no saved prices from one never read', async () => {
+  api.get = async () => [];
+  await loadCustomerPrices(1, 'delivery'); // read once: she has no saved prices
+
+  api.get = async () => { throw new Error('Failed to fetch'); };
+  const read = await loadCustomerPrices(1, 'delivery');
+  assert.deepEqual(read.prices, []);
+  assert.equal(read.held, true, 'her empty list is a held copy');
+  const never = await loadCustomerPrices(1, 'pickup');
+  assert.deepEqual(never.prices, []);
+  assert.equal(never.held, false, 'the other channel was never read');
 });
 
 // ── Integration: OrderCreateModal ────────────────────────────────────────────────

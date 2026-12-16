@@ -282,7 +282,7 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
       <div className={`${SECTION_GAP} flex flex-col gap-3 sm:flex-row sm:flex-wrap`}>
         <Button variant={toEnter ? 'primary' : 'secondary'} className="w-full sm:w-auto" onClick={() => navigate('/incoming/to-enter')}
                 data-testid="incoming-to-enter">
-          To enter{toEnter == null ? '' : ` (${toEnter})`}
+          To enter{toEnter == null || loadError ? '' : ` (${toEnter})`}
         </Button>
         {!website && (
           <Button variant="secondary" className="w-full sm:w-auto" onClick={() => setPartnerKonnect(true)} data-testid="partnerkonnect-open">
@@ -293,7 +293,7 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
           Coca-Cola articles and prices
         </Button>
       </div>
-      <ArNotEnteredLine check={arCheck} />
+      {!loadError && <ArNotEnteredLine check={arCheck} />}
 
       {fromCache && !loadError && <OfflineBanner cachedAt={cachedAt} />}
 

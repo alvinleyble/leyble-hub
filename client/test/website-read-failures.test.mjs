@@ -12,9 +12,11 @@ import { render, React, act } from './render.mjs';
 import { api } from '../src/api/client.js';
 import { ToastProvider } from '../src/components/ui/Toast.jsx';
 import { nativeStore, __resetMemoryBackend } from '../src/offline/nativeStore.js';
-import { PRODUCTS_KEY, CUSTOMERS_KEY } from '../src/offline/keys.js';
+import { PRODUCTS_KEY, CUSTOMERS_KEY, customerPricesKey } from '../src/offline/keys.js';
 import { __clearOutbox } from '../src/offline/outbox.js';
-import { __clearBackOfficeCache } from '../src/offline/backOfficeCache.js';
+import {
+  __clearBackOfficeCache, writeBackOfficeCache, AUDIT_INVENTORY_CACHE, PK_CHECK_CACHE, PHOTO_SETS_CACHE,
+} from '../src/offline/backOfficeCache.js';
 import { formatConnectionError } from '../src/utils/errors.js';
 import { refreshApp } from '../src/offline/refresh.js';
 import {
@@ -41,6 +43,38 @@ const CUSTOMER = { id: 5, name: 'Corner Store', customer_type: 'regular', is_act
 const DRAFT = { id: 501, status: 'draft', customer_id: 5, customer_name: 'Corner Store', order_type: 'delivery',
   notes: '', receipt_number: null, adjustment: 0, items: [], personnel: [] };
 const PENDING = { ...DRAFT, id: 502, status: 'pending', receipt_number: '1A-00010', revision: '4' };
+const OTHER = { id: 6, name: 'Other Store', customer_type: 'regular', is_active: true };
+// Corner Store's agreed price for the product: ₱280.00, against the standard ₱300.00.
+const AGREED = { id: 9, product_id: 1, custom_unit_price: '280.00', product_name: 'Cola 200ml', sku: 'C-8' };
+// A line saved on an order at that agreed price.
+const LINE = { id: 71, product_id: 1, product_name: 'Cola 200ml', sku: 'C-8', unit: 'cs', quantity: 2,
+  unit_price: 280, unit_deposit_fee: 0, units_per_case: 24, requires_bottle_return: false, bottles_returned: 0 };
+
+// A server whose lists answer; `prices(customerId)` answers one customer's prices.
+const serving = (prices = async () => []) => async (path) => {
+  const asked = path.match(/^\/customers\/(\d+)\/prices/);
+  if (asked) return prices(Number(asked[1]));
+  if (path.startsWith('/products')) return [PRODUCT];
+  if (/^\/customers(\?|$)/.test(path)) return [CUSTOMER, OTHER];
+  return [];
+};
+// Types into the form's customer box and picks the row that comes up.
+async function pickCustomer(view, name) {
+  const input = view.byLabel('Customer');
+  await act(async () => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, name);
+    const props = Object.keys(input).find((k) => k.startsWith('__reactProps'));
+    input[props].onChange({ target: { value: name, type: 'text' } });
+  });
+  await settle();
+  const row = view.all('[role="option"] button').find((b) => b.textContent.includes(name));
+  await act(async () => { row.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true })); });
+}
+// The product card: the one way a line is added to the form.
+const addCard = () => [...document.body.querySelectorAll('button')]
+  .find((b) => (b.getAttribute('aria-label') || '').startsWith('Add half a case of'));
+const linePrice = () => document.body.querySelector('input[id^="price-"]')?.value;
 
 // A failed read as api/client.js hands it to a screen on the website: the tablet's
 // wording in `friendlyMessage`, then the website's own (config/website.js).
@@ -179,6 +213,7 @@ test('the customer panel on the website: the order history and the prices it cou
   assert.equal($('customer-prices-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
   assert.doesNotMatch(document.body.textContent, SAYS_EMPTY);
   assert.doesNotMatch(document.body.textContent, /Order History \(/);
+  assert.doesNotMatch(document.body.textContent, /\d+ order/, 'no count of orders it could not read');
   view.unmount();
 });
 
@@ -191,6 +226,7 @@ test('the customer panel outside the website keeps its offline sections (Android
   await view.click(view.container.querySelector('[data-testid="customers-row"]'));
   await settle();
   assert.match(document.body.textContent, /Order History \(0\)/);
+  assert.match(document.body.textContent, /0 orders/);
   assert.match(document.body.textContent, /No orders yet\./);
   assert.equal($('customer-orders-error'), null);
   assert.equal($('customer-prices-error'), null);
@@ -257,29 +293,133 @@ for (const [what, editOrder] of [['a draft', DRAFT], ['an order\'s Edit', PENDIN
   test(`${what} on the website with a copy held shows the held products under the held-copy line`, async () => {
     await nativeStore.setJson(PRODUCTS_KEY, [PRODUCT]);
     await nativeStore.setJson(CUSTOMERS_KEY, [CUSTOMER]);
+    await nativeStore.setJson(customerPricesKey(5, 'delivery'), [AGREED]);
     failingWith(FAILURES[0][1]);
     const view = orderForm(editOrder, true);
     await settle(80);
-    assert.match(view.text(), /Cola 200ml/);
     assert.equal($('order-held-copy')?.textContent, WEBSITE_OFFLINE_BANNER);
+    assert.match(addCard()?.getAttribute('aria-label') || '', /₱280\.00 per case/, 'the held price, not the standard one');
     assert.equal($('order-catalogue-error'), null);
+    assert.equal($('order-prices-error'), null);
+    view.unmount();
+  });
+
+  for (const [how, make, line] of FAILURES) {
+    test(`${what} on the website, the customer's prices not read and none held, ${how}: one line, and no line can be added`, async () => {
+      api.get = serving(async () => { throw make(); });
+      const view = orderForm(editOrder, true);
+      await settle(80);
+      assert.equal($('order-prices-error')?.textContent, line);
+      assert.equal(addCard(), undefined, 'no product to add');
+      assert.doesNotMatch(document.body.textContent, /₱300\.00/, 'the standard price does not stand in');
+      assert.equal(document.body.textContent.includes(WEBSITE_OFFLINE_BANNER), false, 'no "last copy held": none is held');
+      assert.doesNotMatch(document.body.textContent, TABLET_WORDING);
+      view.unmount();
+    });
+  }
+
+  test(`${what} on the website with the lists held but not the customer's prices claims no held copy`, async () => {
+    await nativeStore.setJson(PRODUCTS_KEY, [PRODUCT]);
+    await nativeStore.setJson(CUSTOMERS_KEY, [CUSTOMER]);
+    failingWith(FAILURES[0][1]);
+    const view = orderForm(editOrder, true);
+    await settle(80);
+    assert.equal($('order-prices-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+    assert.equal(addCard(), undefined);
+    assert.equal(document.body.textContent.includes(WEBSITE_OFFLINE_BANNER), false);
     view.unmount();
   });
 }
 
-test('the order form on the website: prices it could not read say so, and lists that were read say nothing', async () => {
-  const lists = async (path) => (path.startsWith('/products') ? [PRODUCT] : path.startsWith('/customers') ? [CUSTOMER] : []);
-  api.get = lists;
-  const read = orderForm(DRAFT, true);
-  await settle(80);
-  assert.match(read.text(), /Cola 200ml/);
-  assert.equal($('order-held-copy'), null, 'every read worked: no line');
-  read.unmount();
-
-  api.get = async (path) => { if (path.includes('/prices')) throw FAILURES[0][1](); return lists(path); };
+test('the order form on the website adds a line only once the customer\'s prices are read', async () => {
+  const waiting = [];
+  api.get = serving(() => new Promise((resolve) => { waiting.push(resolve); }));
   const view = orderForm(DRAFT, true);
   await settle(80);
-  assert.equal($('order-held-copy')?.textContent, WEBSITE_OFFLINE_BANNER);
+  assert.equal(addCard(), undefined, 'still being read: nothing to add yet');
+  assert.equal($('order-prices-error'), null);
+
+  await act(async () => { waiting.forEach((answer) => answer([AGREED])); });
+  await settle();
+  assert.match(addCard()?.getAttribute('aria-label') || '', /₱280\.00 per case/);
+  assert.equal($('order-held-copy'), null, 'every read worked: no line');
+  view.unmount();
+});
+
+test('the order form on the website reads the prices again when it is opened again', async () => {
+  api.get = serving(async () => { throw FAILURES[0][1](); });
+  const failed = orderForm(DRAFT, true);
+  await settle(80);
+  assert.equal($('order-prices-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  failed.unmount();
+
+  api.get = serving(async () => [AGREED]);
+  const view = orderForm(DRAFT, true);
+  await settle(80);
+  assert.equal($('order-prices-error'), null);
+  assert.match(addCard()?.getAttribute('aria-label') || '', /₱280\.00 per case/);
+  view.unmount();
+});
+
+test('an order\'s Edit on the website with its prices unread: the lines on the order keep their prices and can be removed', async () => {
+  api.get = serving(async () => { throw FAILURES[2][1](); });
+  const view = orderForm({ ...PENDING, items: [LINE] }, true);
+  await settle(80);
+  assert.equal($('order-prices-error')?.textContent, 'Database busy');
+  assert.equal(linePrice(), '280');
+  await view.click(view.byLabel('Remove Cola 200ml'));
+  assert.equal(linePrice(), undefined);
+  view.unmount();
+});
+
+test('an order\'s Edit on the website offers no customer price to save while her prices are unread', async () => {
+  const saves = [];
+  api.patch = async (path, body) => { saves.push(body); return { ...PENDING, revision: '5' }; };
+  const saveWith = async (prices) => {
+    let done = 0;
+    api.get = serving(prices);
+    const view = mount(React.createElement(OrderCreateModal, {
+      editOrder: { ...PENDING, items: [LINE] }, website: true, onClose: () => {}, onSaved: () => { done += 1; },
+    }));
+    await settle(80);
+    await view.click($('order-edit-save'));
+    await settle(250);
+    const asks = /Save as Customer Defaults\?/.test(document.body.textContent);
+    view.unmount();
+    return { asks, done };
+  };
+
+  // Not read, and none held: whether ₱280.00 is already her price is not known.
+  assert.deepEqual(await saveWith(async () => { throw FAILURES[2][1](); }), { asks: false, done: 1 });
+  // Read, and she has none saved: ₱280.00 is not her standing price, so it is offered.
+  assert.deepEqual(await saveWith(async () => []), { asks: true, done: 0 });
+  assert.deepEqual(saves.map((body) => body.items[0].unit_price), [280, 280], 'the order itself saved both times');
+});
+
+test('a draft on the website is not saved under a customer whose prices are unread while it holds a line priced from the list', async () => {
+  const saves = [];
+  api.patch = async (path, body) => { saves.push(body); return {}; };
+  api.get = serving(async (customerId) => { if (customerId === OTHER.id) throw FAILURES[0][1](); return [AGREED]; });
+  const view = orderForm(DRAFT, true);
+  await settle(80);
+  await view.click(addCard());
+  assert.equal(linePrice(), '280');
+  await settle(900);
+  assert.equal(saves.at(-1)?.items[0].unit_price, 280, 'saved at the price that was read');
+
+  await pickCustomer(view, 'Other Store');
+  await settle(80);
+  assert.equal($('order-prices-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.equal($('order-edit-save').disabled, true);
+  assert.match($('order-draft-status').textContent, /No connection\./);
+
+  await settle(1000);
+  assert.deepEqual(saves.filter((body) => body.customer_id === OTHER.id), [], 'nothing saved under her');
+
+  await view.click(view.byLabel('Remove Cola 200ml'));
+  await settle(1000);
+  assert.deepEqual(saves.at(-1), { ...saves.at(-1), customer_id: OTHER.id, items: [] }, 'without that line it saves');
+  assert.equal($('order-edit-save').disabled, false);
   view.unmount();
 });
 
@@ -298,6 +438,14 @@ test('the order form outside the website keeps the tablet\'s wording (Android un
   assert.match(held.text(), /Cola 200ml/);
   assert.equal($('order-held-copy'), null, 'a tablet sells from its held copy with no line');
   held.unmount();
+
+  await __resetMemoryBackend();
+  api.get = serving(async () => { throw new TypeError('Failed to fetch'); });
+  const unread = orderForm(DRAFT, false);
+  await settle(80);
+  assert.match(addCard()?.getAttribute('aria-label') || '', /₱300\.00 per case/, 'a tablet still sells at the standard price');
+  assert.equal($('order-prices-error'), null);
+  unread.unmount();
 });
 
 // ── The SIV form ─────────────────────────────────────────────────────────────
@@ -389,6 +537,50 @@ test('the Audit Log\'s activity list on the website, no copy held: one line wher
   assert.equal($('audit-activity-load-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
   assert.doesNotMatch(document.body.textContent, SAYS_EMPTY);
   view.unmount();
+});
+
+test('the Audit Log on the website: a list with no copy held shows no held-copy line left by the other list', async () => {
+  await writeBackOfficeCache(AUDIT_INVENTORY_CACHE, []);
+  failingWith(FAILURES[0][1]);
+  const view = page(AuditPage, true);
+  await settle(80);
+  const heldCopyLine = () => view.container.querySelector('[role="status"]')?.textContent || '';
+  assert.match(heldCopyLine(), /Last updated/, 'the stock list is a held copy, and says when it was read');
+
+  await view.click($('audit-tab-activity'));
+  await settle(80);
+  assert.equal($('audit-activity-load-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.equal(heldCopyLine(), '', 'no held-copy line: none is held of this list');
+
+  await view.click($('audit-tab-inventory'));
+  await settle(80);
+  assert.match(heldCopyLine(), /Last updated/, 'back on the held list, its line is back');
+  view.unmount();
+});
+
+test('Incoming Supplies shows no count from a held copy beside the failed-read line, on the website only', async () => {
+  const hold = async () => {
+    await writeBackOfficeCache(PK_CHECK_CACHE, { counts: { not_entered: 2 }, statement: { read_at: '2026-12-10T02:00:00.000Z' } });
+    await writeBackOfficeCache(PHOTO_SETS_CACHE, {
+      sets: [{ id: 1, client_key: 'set-1', taken_at: '2026-12-10T02:00:00.000Z', photos: [{ id: 11 }] }],
+    });
+  };
+  await hold();
+  failingWith(FAILURES[0][1]);
+  const view = page(IncomingPage, true);
+  await settle(80);
+  assert.equal($('siv-list-load-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.equal($('incoming-ar-not-entered'), null);
+  assert.equal($('incoming-to-enter').textContent.trim(), 'To enter');
+  view.unmount();
+
+  await hold();
+  api.get = async () => { throw new TypeError('Failed to fetch'); };
+  const tablet = page(IncomingPage, false);
+  await settle(80);
+  assert.match($('incoming-ar-not-entered')?.textContent || '', /^2 bills on the AR not in Hub/);
+  assert.equal($('incoming-to-enter').textContent.trim(), 'To enter (1)');
+  tablet.unmount();
 });
 
 test('a back-office list on the website shows its rows again once a read works', async () => {

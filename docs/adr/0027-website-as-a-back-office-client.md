@@ -385,7 +385,16 @@ the rest is recorded so later pieces start from it.
   and the customer's prices), in the SIV form, on the parked drafts and on the back-office
   screens. With no copy held, the read says its one line where the list would be, as the
   order screens do: on those screens, on a customer's order history and prices, and on
-  Tickets, the Audit Log, the Coca-Cola articles, Incoming Supplies and To enter.
+  Tickets, the Audit Log, the Coca-Cola articles, Incoming Supplies and To enter. No
+  held-copy line stands beside it.
+- **On the website a line is priced only from prices that were read** (decision 15). In a
+  draft and an order's Edit, until the customer's prices have been read, or a held copy of
+  them applied, no product can be added. When their read fails and no copy is held (a
+  customer never read is not a customer with no saved prices), the form says the one line
+  where the products would be, never the standard price in their place and never a held
+  copy. The lines already on the order keep their prices and can be changed or removed. A
+  form holding a line priced from the list for another customer is not saved, and no
+  price is offered to save as hers. Opening the form again reads again.
 - **An SIV entered on the website has no device reference** (piece 3): typed ("+ New SIV" >
   Type) or from To enter, it is saved with none. A tablet's SIV keeps its own.
 - **On the website a page with no reading is its own form.** A two-page SIV whose pages

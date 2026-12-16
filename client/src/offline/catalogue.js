@@ -145,15 +145,18 @@ export async function getCachedCustomerPrices(customerId, orderType) {
  * Loads saved prices for one customer/order_type: tries the live server first (and
  * quietly refreshes the held copy on success), and falls back to whatever this device
  * already holds for that pair when the server cannot be reached. Never throws — same
- * contract as loadCatalogue above.
+ * contract as loadCatalogue above. On that fallback `held` says whether a copy is held
+ * at all (a pair never read is not a customer with no saved prices), and `error` is the
+ * read's failure.
  */
 export async function loadCustomerPrices(customerId, orderType) {
+  const key = customerPricesKey(customerId, orderType);
   try {
     const prices = await api.get(`/customers/${customerId}/prices?order_type=${orderType}`);
-    await nativeStore.setJson(customerPricesKey(customerId, orderType), prices);
+    await nativeStore.setJson(key, prices);
     return { prices, fromCache: false };
-  } catch {
-    const prices = await getCachedCustomerPrices(customerId, orderType);
-    return { prices, fromCache: true };
+  } catch (error) {
+    const held = (await nativeStore.getJson(key)) !== null;
+    return { prices: await getCachedCustomerPrices(customerId, orderType), fromCache: true, held, error };
   }
 }

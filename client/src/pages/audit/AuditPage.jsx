@@ -319,7 +319,7 @@ export default function AuditPage({ website = WEBSITE } = {}) {
         </Chip>
       </ChipRow>
 
-      {fromCache && <OfflineBanner cachedAt={cachedAt} />}
+      {fromCache && !loadError && <OfflineBanner cachedAt={cachedAt} />}
 
       {tab === 'inventory' ? (
         <>

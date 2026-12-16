@@ -309,9 +309,11 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
                 {customerTypeLabel(customer?.customer_type)}
               </span>
               {customer?.is_active === false && <TagBadge kind="inactive" />}
-              <span className="text-sm text-slate-600 ml-auto">
-                {(orders || []).length} order{(orders || []).length !== 1 ? 's' : ''}
-              </span>
+              {!ordersError && (
+                <span className="text-sm text-slate-600 ml-auto">
+                  {(orders || []).length} order{(orders || []).length !== 1 ? 's' : ''}
+                </span>
+              )}
             </div>
 
             {/* ── Details: read first, Edit to change (design standard Q13) ── */}
