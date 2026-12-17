@@ -65,7 +65,14 @@ export function setArDailyStatus(status) {
  * values from its own state; nothing here keeps them.
  */
 export async function saveArLogin(user, password) {
-  const status = await api.put('/partnerkonnect/daily/login', { user, password });
+  let status;
+  try {
+    status = await api.put('/partnerkonnect/daily/login', { user, password });
+  } catch (err) {
+    // Refused because a reading is running (one at a time): show that reading.
+    if (err?.data?.code === 'reading_running') refreshArDaily();
+    throw err;
+  }
   setArDailyStatus(status);
   return status;
 }

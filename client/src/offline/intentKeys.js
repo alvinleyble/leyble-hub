@@ -175,7 +175,64 @@ export function forgetMutationKey(signature, order) {
   }
 }
 
+// ── The website's saves (ADR 0027 #9) ───────────────────────────────────────
+//
+// The website keeps no outbox: each save goes straight to the server under a key minted
+// for it (offline/outbox.js sendNow). That key is a record's key with no record to keep
+// it, so a timed-out save tried again would go under a NEW key and the server would make
+// a second customer, person or price row. These hold the key by the same rule as above:
+// remembered while the save's outcome is unknown, forgotten at any answer, in memory.
+//
+// The signature leaves out what can change between two tries of one save without making
+// it a different save: `revision` and `request_key` as above, and where an SIV goes
+// (`truckload_id`, `truckload_key`, `truckload_number`): a truckload this save started is
+// given a fresh key each time Save is pressed, and once the first try landed the list may
+// show that truckload as the server's. The paper itself is what makes the save.
+
+const WEBSITE_PLACEMENT_FIELDS = ['truckload_id', 'truckload_key', 'truckload_number'];
+
+const websiteKeys = new Map(); // signature → { key, at }
+
+function pruneWebsite() {
+  const cutoff = Date.now() - TTL_MS;
+  for (const [signature, held] of websiteKeys) {
+    if (held.at < cutoff) websiteKeys.delete(signature);
+  }
+  while (websiteKeys.size > MAX_TRACKED) {
+    websiteKeys.delete(websiteKeys.keys().next().value);
+  }
+}
+
+/** What makes two website saves the same save: method, path and body, as above. */
+export function websiteSaveSignature(method, path, body) {
+  const rest = body && typeof body === 'object' && !Array.isArray(body) ? { ...body } : body;
+  if (rest && typeof rest === 'object' && !Array.isArray(rest)) {
+    for (const field of ['revision', 'request_key', ...WEBSITE_PLACEMENT_FIELDS]) delete rest[field];
+  }
+  return `${method} ${path} ${JSON.stringify(rest ?? null)}`;
+}
+
+/** The key an unanswered try of this save went under, or null. */
+export function heldWebsiteSaveKey(signature) {
+  pruneWebsite();
+  return websiteKeys.get(signature)?.key ?? null;
+}
+
+/** The save got no answer: its next try goes under the same key. */
+export function holdWebsiteSaveKey(signature, key) {
+  if (!signature || !key) return;
+  websiteKeys.delete(signature);
+  websiteKeys.set(signature, { key, at: Date.now() });
+  pruneWebsite();
+}
+
+/** The server answered the save, whatever it said: the next one is a new save. */
+export function forgetWebsiteSaveKey(signature) {
+  if (signature) websiteKeys.delete(signature);
+}
+
 /** Test seam. Nothing in the app clears the whole map. */
 export function __resetMutationKeys() {
   pendingKeys.clear();
+  websiteKeys.clear();
 }

@@ -27,8 +27,9 @@
 // stops everything exactly as above. What is its own:
 //   - It never claims its day, so the day's own reading still runs once, by its own rule.
 //   - One reading at a time: it starts nothing while any attempt is unfinished, and the
-//     day's own reading waits for one to end before it claims its day (the two claims
-//     are made under one database lock, so neither can slip past the other).
+//     day's own reading waits for one to end before it claims its day. Saving a login is
+//     refused while any attempt is unfinished (its own reading would sign in beside it).
+//     All three claims are made under one database lock, so none can slip past another.
 //   - Its record says 'read_now' started it, and who asked.
 //
 // Nothing here logs a value: the login exists only inside one attempt, between opening
@@ -194,6 +195,12 @@ async function requestRunning(runner) {
   return rows.length > 0;
 }
 
+/** Is any reading unfinished: the day's own, a save's or one started on request? */
+async function anyRunning(runner) {
+  const { rows } = await runner.query('SELECT 1 FROM ar_daily_attempts WHERE result IS NULL LIMIT 1');
+  return rows.length > 0;
+}
+
 /**
  * Claim a reading started on request. → the attempt's id, or null (a reading is
  * running: any unfinished attempt, the day's own included). Never claims the day.
@@ -326,6 +333,8 @@ function checkTyped(user, password) {
  * Save (or replace) the login and read the AR once straight away. The day is claimed
  * before this returns, so the answer already shows the reading as running; the reading
  * itself finishes in the background (it can take longer than a phone waits for a reply).
+ * Refused (409 reading_running), with the login kept as it was, while any reading is
+ * unfinished.
  * → { attemptId, done } where `done` settles when the reading has been recorded.
  */
 async function saveLogin(pool, { user, password, userId, env = process.env, fetch, now = new Date() }) {
@@ -333,20 +342,26 @@ async function saveLogin(pool, { user, password, userId, env = process.env, fetc
   if (!cfg.available) throw refuse(409, 'The daily reading is off on this server.', 'not_available');
   const u = checkTyped(user, password);
   const sealed = vault.seal({ user: u, password }, cfg.secret);
-  // A login saved after a removal starts above every generation an attempt already
-  // carries, so a reading still running under the removed one never touches it.
-  const { rows: [row] } = await pool.query(
-    `INSERT INTO ar_daily_login (id, generation, sealed, saved_at, saved_by, stopped_at, stop_reason)
-     VALUES (1, (SELECT 1 + COALESCE(MAX(login_generation), 0) FROM ar_daily_attempts), $1, NOW(), $2, NULL, NULL)
-     ON CONFLICT (id) DO UPDATE SET
-       generation = ar_daily_login.generation + 1, sealed = EXCLUDED.sealed, saved_at = EXCLUDED.saved_at,
-       saved_by = EXCLUDED.saved_by, stopped_at = NULL, stop_reason = NULL
-     RETURNING generation`,
-    [sealed, userId ?? null]
-  );
   const day = schedule.manilaParts(now).day;
-  const attemptId = await claim(pool, { day, startedBy: 'save', generation: row.generation });
-  const done = runClaimed(pool, { id: attemptId, generation: row.generation, env, fetch });
+  // One reading at a time, the save's own included: under the lock Read now and the
+  // day's own reading claim under, a save while any reading is unfinished is refused
+  // and changes nothing, so it never signs in beside another sign-in.
+  const { generation, attemptId } = await underClaimLock(pool, async (c) => {
+    if (await anyRunning(c)) throw refuse(409, 'A reading is running.', 'reading_running');
+    // A login saved after a removal starts above every generation an attempt already
+    // carries, so a reading still running under the removed one never touches it.
+    const { rows: [row] } = await c.query(
+      `INSERT INTO ar_daily_login (id, generation, sealed, saved_at, saved_by, stopped_at, stop_reason)
+       VALUES (1, (SELECT 1 + COALESCE(MAX(login_generation), 0) FROM ar_daily_attempts), $1, NOW(), $2, NULL, NULL)
+       ON CONFLICT (id) DO UPDATE SET
+         generation = ar_daily_login.generation + 1, sealed = EXCLUDED.sealed, saved_at = EXCLUDED.saved_at,
+         saved_by = EXCLUDED.saved_by, stopped_at = NULL, stop_reason = NULL
+       RETURNING generation`,
+      [sealed, userId ?? null]
+    );
+    return { generation: row.generation, attemptId: await claim(c, { day, startedBy: 'save', generation: row.generation }) };
+  });
+  const done = runClaimed(pool, { id: attemptId, generation, env, fetch });
   return { attemptId, done };
 }
 

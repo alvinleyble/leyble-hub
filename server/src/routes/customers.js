@@ -2,6 +2,7 @@ const express = require('express');
 const db = require('../db');
 const { requireAuth } = require('../middleware/auth');
 const { logActivity, diffFields } = require('../lib/activityLog');
+const { normalizeRequestKey, createOnce, REQUEST_KEY_REUSED } = require('../lib/idempotency');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -43,27 +44,37 @@ router.get('/', async (req, res, next) => {
 });
 
 // POST /api/v1/customers
+// `request_key` (optional): the retry key. A key already spent on a customer is answered
+// with that customer (200) and no second one is made (lib/idempotency.js createOnce).
 router.post('/', async (req, res, next) => {
   try {
-    const { name, customer_type = 'regular', address, phone, notes } = req.body;
+    const { name, customer_type = 'regular', address, phone, notes, request_key } = req.body;
     if (!name) return res.status(400).json({ error: 'name is required' });
+    const key = normalizeRequestKey(request_key);
 
-    const { rows: [customer] } = await db.query(
-      `INSERT INTO customers (name, customer_type, address, phone, notes)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING *`,
-      [name, customer_type, address || null, phone || null, notes || null]
-    );
-
-    await logActivity(db, {
+    const out = await createOnce(db, {
+      key,
       entityType: 'customer',
-      entityId:   customer.id,
-      action:     'created',
-      summary:    `Customer '${customer.name}' created (${customer.customer_type})`,
-      performedBy: req.user.id,
+      create: async (runner) => {
+        const { rows: [customer] } = await runner.query(
+          `INSERT INTO customers (name, customer_type, address, phone, notes)
+           VALUES ($1, $2, $3, $4, $5)
+           RETURNING *`,
+          [name, customer_type, address || null, phone || null, notes || null]
+        );
+        await logActivity(runner, {
+          entityType: 'customer',
+          entityId:   customer.id,
+          action:     'created',
+          summary:    `Customer '${customer.name}' created (${customer.customer_type})`,
+          performedBy: req.user.id,
+        });
+        return customer;
+      },
+      stored: async (runner, id) => (await runner.query('SELECT * FROM customers WHERE id = $1', [id])).rows[0],
     });
-
-    res.status(201).json(customer);
+    if (out.reused) return res.status(409).json(REQUEST_KEY_REUSED);
+    res.status(out.replayed ? 200 : 201).json(out.row);
   } catch (err) {
     next(err);
   }
@@ -360,6 +371,8 @@ router.get('/:id/prices', async (req, res, next) => {
 });
 
 // POST /api/v1/customers/:id/prices — append a new custom price entry
+// `request_key` (optional): the retry key. A key already spent on a price entry is
+// answered with that entry (200) and no second row is appended (createOnce).
 router.post('/:id/prices', async (req, res, next) => {
   try {
     const { rows: [customer] } = await db.query(
@@ -368,38 +381,51 @@ router.post('/:id/prices', async (req, res, next) => {
     );
     if (!customer) return res.status(404).json({ error: 'Customer not found' });
 
-    const { product_id, custom_unit_price, notes, order_type = 'delivery' } = req.body;
+    const { product_id, custom_unit_price, notes, order_type = 'delivery', request_key } = req.body;
     if (!product_id || custom_unit_price === undefined) {
       return res.status(400).json({ error: 'product_id and custom_unit_price are required' });
     }
+    const key = normalizeRequestKey(request_key);
 
-    const { rows: [entry] } = await db.query(
-      `INSERT INTO customer_product_prices
-         (customer_id, product_id, custom_unit_price, notes, set_by_user_id, order_type)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING *`,
-      [req.params.id, product_id, custom_unit_price,
-       notes || null, req.user.id, order_type]
-    );
-
-    const { rows: [enriched] } = await db.query(
+    const enrichedEntry = async (runner, id) => (await runner.query(
       `SELECT cpp.*, p.name AS product_name, p.sku, p.unit, u.full_name AS set_by_name
        FROM customer_product_prices cpp
        JOIN products p ON p.id = cpp.product_id
        LEFT JOIN users u ON u.id = cpp.set_by_user_id
        WHERE cpp.id = $1`,
-      [entry.id]
-    );
+      [id]
+    )).rows[0];
 
-    await logActivity(db, {
-      entityType: 'customer',
-      entityId:   Number(req.params.id),
-      action:     'price_set',
-      summary:    `Custom ${order_type} price set for ${enriched.product_name}: ₱${Number(custom_unit_price).toFixed(2)}`,
-      performedBy: req.user.id,
+    const out = await createOnce(db, {
+      key,
+      entityType: 'customer_price',
+      create: async (runner) => {
+        const { rows: [entry] } = await runner.query(
+          `INSERT INTO customer_product_prices
+             (customer_id, product_id, custom_unit_price, notes, set_by_user_id, order_type)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           RETURNING *`,
+          [req.params.id, product_id, custom_unit_price,
+           notes || null, req.user.id, order_type]
+        );
+        const enriched = await enrichedEntry(runner, entry.id);
+        await logActivity(runner, {
+          entityType: 'customer',
+          entityId:   Number(req.params.id),
+          action:     'price_set',
+          summary:    `Custom ${order_type} price set for ${enriched.product_name}: ₱${Number(custom_unit_price).toFixed(2)}`,
+          performedBy: req.user.id,
+        });
+        return enriched;
+      },
+      // A spent key answers only for this customer's own entry, never another's.
+      stored: async (runner, id) => {
+        const entry = await enrichedEntry(runner, id);
+        return entry && Number(entry.customer_id) === Number(req.params.id) ? entry : null;
+      },
     });
-
-    res.status(201).json(enriched);
+    if (out.reused) return res.status(409).json(REQUEST_KEY_REUSED);
+    res.status(out.replayed ? 200 : 201).json(out.row);
   } catch (err) {
     next(err);
   }

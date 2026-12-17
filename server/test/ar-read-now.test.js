@@ -227,6 +227,41 @@ describe('Read now: one reading at a time', () => {
     await done;
   });
 
+  it('while a Read now is signing in, saving the login starts no second sign-in: refused, the login kept as it was', async () => {
+    await saveLogin();
+    const kept = await loginRow();
+    const held = heldAtSignIn();
+    const asked = await job.readNow(db, { userId: asker.id, env: ENV, now: at(MONDAY, '11:00'), fetch: held.fetch });
+    await held.atPost;
+    const err = await refusal(() => job.saveLogin(db, {
+      user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '11:00'),
+    }));
+    assert.equal(err.status, 409);
+    assert.equal(err.code, 'reading_running');
+    assert.equal(err.message, 'A reading is running.');
+    assert.deepEqual(await loginRow(), kept, 'the same login, the same generation');
+    assert.deepEqual((await attempts()).map((a) => a.started_by), ['save', 'read_now'], 'no attempt for the save');
+    held.release();
+    assert.equal((await asked.done).result, 'read');
+    assert.equal(ar.state.signIns.length, 1, 'one sign-in');
+    assert.equal((await loginRow()).stop_reason, null);
+    // Once the reading has ended, the save goes through and reads.
+    const { done } = await job.saveLogin(db, { user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '11:05') });
+    assert.equal((await done).result, 'read');
+    assert.equal(ar.state.signIns.length, 2);
+  });
+
+  it('a save and a Read now at the same moment: exactly one starts a reading', async () => {
+    await saveLogin();
+    const save = () => job.saveLogin(db, { user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '11:00') })
+      .then((s) => s.done.then(() => 'started'), (err) => err.code);
+    const read = () => job.readNow(db, { userId: asker.id, env: ENV, now: at(MONDAY, '11:00') })
+      .then((s) => s.done.then(() => 'started'), (err) => err.code);
+    const answers = await Promise.all([save(), read(), save()]);
+    assert.deepEqual(answers.sort(), ['reading_running', 'reading_running', 'started']);
+    assert.equal(ar.state.signIns.length, 1);
+  });
+
   it('the day\'s own reading waits for a Read now to end, then runs that same day', async () => {
     await keepLogin();
     const held = heldAtSignIn();
