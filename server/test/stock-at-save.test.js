@@ -249,10 +249,10 @@ describe('Stock is taken out when an order is saved (ADR 0028)', () => {
       const p = await createProduct(50);
       const a = await db.connect();
       const b = await db.connect();
-      const outcome = (promise) => promise.then(() => 'ok', (err) => err.code || err.message);
       try {
         const saveLines = async (c, qty) => {
           await c.query('BEGIN');
+          await c.query("SET LOCAL lock_timeout = '10s'");
           const { rows: [o] } = await c.query(
             `INSERT INTO orders (customer_id, status, order_type, total_amount, created_at, created_by)
              VALUES ($1, 'pending', 'delivery', 0, NOW(), $2) RETURNING id`,
@@ -267,12 +267,11 @@ describe('Stock is taken out when an order is saved (ADR 0028)', () => {
         const orderA = await saveLines(a, 3);
         const orderB = await saveLines(b, 4);
         const opts = (orderId) => ({ actionType: 'order_fulfillment', reason: 'TEST concurrent save', userId: testUserId, orderId });
-        const first = outcome(applyDeltaMap(a, { [p.id]: -3 }, opts(orderA)));
-        const second = outcome(applyDeltaMap(b, { [p.id]: -4 }, opts(orderB)));
-        assert.equal(await first, 'ok');
-        await a.query('COMMIT');
-        assert.equal(await second, 'ok');
-        await b.query('COMMIT');
+        const takeOut = (c, delta, orderId) => applyDeltaMap(c, { [p.id]: delta }, opts(orderId))
+          .then(() => c.query('COMMIT'))
+          .then(() => 'ok', (err) => err.code || err.message);
+        const results = await Promise.all([takeOut(a, -3, orderA), takeOut(b, -4, orderB)]);
+        assert.deepEqual(results, ['ok', 'ok']);
         assert.equal(await stockOf(p.id), 43);
       } finally {
         await a.query('ROLLBACK').catch(() => {});
