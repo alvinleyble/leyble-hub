@@ -26,7 +26,7 @@ const ACTION_TYPE_LABELS = {
   manual_adjustment: 'Manual Adjustment',
   restock:           'Restock',
   price_change:      'Price Change',
-  order_fulfillment: 'Order Dispatched',
+  order_fulfillment: 'Order Sold',
   order_edit:        'Order Edited',
   order_cancel:      'Order Cancelled',
   delivery_edit:     'Delivery Edited',

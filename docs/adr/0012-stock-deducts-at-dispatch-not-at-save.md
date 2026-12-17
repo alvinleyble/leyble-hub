@@ -1,8 +1,14 @@
 # Stock Deducts at Dispatch, Not at Save
 
-**Status:** Settled [Provisional] (2026-08-25)  
+**Status:** Superseded (2026-12-17) by [ADR 0028: Stock Is Taken Out When an Order Is Saved](0028-stock-taken-out-when-an-order-is-saved.md)  
 **Origin:** Captain decision G4 (2026-08-25)  
+**Superseded by:** [ADR 0028: Stock Is Taken Out When an Order Is Saved, Counted From 12am Dec 7, 2026](0028-stock-taken-out-when-an-order-is-saved.md)  
 **See also:** [ADR 0005: Offline Scope by Operation](0005-offline-scope-by-operation.md), [V3.0 Proposal](../product/proposals/v3-0-pos-order-creation-in-v1.md), [Order Lifecycle](../architecture/order-lifecycle.md)
+
+## Superseded
+
+[ADR 0028](0028-stock-taken-out-when-an-order-is-saved.md) takes stock out when the server saves an order, gives it back on cancel, and moves nothing on any status change, counted from 12am Dec 7, 2026 (Manila). The store leaves its orders at Pending, so the dispatch rule below never fired and stock only ever went up.
+Everything below is kept unchanged as the record of why stock once moved at dispatch; none of it is deleted or rewritten.
 
 ## Context
 

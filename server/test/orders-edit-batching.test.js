@@ -263,8 +263,9 @@ describe('Order edit stays inside the write budget (batched PATCH transaction)',
     return res.json();
   }
 
-  // A dispatched delivery: stock is OUT, so editing it takes the reconciliation path —
-  // the most expensive shape the edit screen can produce.
+  // A saved (and dispatched) delivery: stock is OUT since it was saved (ADR 0028), so
+  // editing it takes the reconciliation path — the most expensive shape the edit screen
+  // can produce. Dispatching it moves nothing; it keeps the fixture's original shape.
   async function dispatchedOrderWith(lineCount) {
     const products = [];
     for (let i = 0; i < lineCount; i += 1) products.push(await createProduct(500, 100 + i));
@@ -422,7 +423,7 @@ describe('Order edit stays inside the write budget (batched PATCH transaction)',
             { product_id: dropped.id, quantity: 3, unit_price: 100 },
           ],
         });
-        await setStatus(order.id, 'in_transit');
+        await setStatus(order.id, 'in_transit'); // moves nothing (ADR 0028)
 
         assert.equal(await stockOf(keep.id), 496);
         assert.equal(await stockOf(shrink.id), 494);
@@ -473,7 +474,7 @@ describe('Order edit stays inside the write budget (batched PATCH transaction)',
         assert.equal(Number(body.total_amount), 10 * 100 + 1 * 100 + 2 * 100);
       });
 
-    it('leaves stock alone when the order is not dispatched, and when it is cancelled',
+    it('moves the difference on a pending order, and leaves a cancelled one alone',
       async () => {
         const product = await createProduct(500, 100);
         const pending = await createOrder({
@@ -481,17 +482,17 @@ describe('Order edit stays inside the write budget (batched PATCH transaction)',
           order_type: 'delivery',
           items: [{ product_id: product.id, quantity: 5, unit_price: 100 }],
         });
+        assert.equal(await stockOf(product.id), 495, 'saving it took its stock out (ADR 0028)');
 
         const res = await api(`/${pending.id}`, {
           method: 'PATCH',
           body: JSON.stringify({ items: [{ product_id: product.id, quantity: 50, unit_price: 100 }] }),
         });
         assert.equal(res.status, 200);
-        assert.equal(await stockOf(product.id), 500, 'a pending edit moves no stock');
-        assert.equal((await auditRows(pending.id)).length, 0);
+        assert.equal(await stockOf(product.id), 450, 'a pending edit moves the difference');
 
         await setStatus(pending.id, 'cancelled');
-        assert.equal(await stockOf(product.id), 500);
+        assert.equal(await stockOf(product.id), 500, 'the cancel gives back what it held');
 
         const res2 = await api(`/${pending.id}`, {
           method: 'PATCH',

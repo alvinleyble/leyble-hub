@@ -200,7 +200,7 @@ const AUDIT_LOG_PAGE = 50;
  * waits on a human.
  *
  * A check that is clean but whose server value moved for ORDINARY BUSINESS REASONS —
- * an order dispatched, cancelled or edited, a delivery logged — is neither left alone
+ * an order saved, cancelled or edited, a delivery logged — is neither left alone
  * nor turned into a question: the queued count is re-derived as a delta against those
  * movements (stockDriftSinceQueued) so it stops being an absolute overwrite. That is
  * the fix for the silent clobber where a stocktake queued at 09:00 erased a sale that

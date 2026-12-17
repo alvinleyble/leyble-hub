@@ -10,13 +10,14 @@ deposits / bottle returns affect the total. Source of truth:
 `draft → pending → in_transit → completed → done` (delivery), plus `cancelled` from any open
 state. Pickup orders skip `in_transit`.
 
-- **draft** — parked, possibly incomplete. Deducts no stock; excluded from all lists/totals/
+- **draft** — parked, possibly incomplete. Moves no stock; excluded from all lists/totals/
   history except the Drafts tab. Finalizing (`POST /:id/finalize`) turns it into `pending`.
-- **pending** — confirmed order, not yet dispatched.
+- **pending** — confirmed order, not yet dispatched. Its stock is already out (taken at save).
 - **in_transit** — out for delivery (delivery orders only).
 - **completed** — delivered / picked up, bottle returns not yet counted.
 - **done** — closed; bottle returns counted and credited off the total.
-- **cancelled** — voided; stock is restored only if it had actually been dispatched.
+- **cancelled** — voided; the order gives back exactly the stock it took (nothing for an order
+  saved before 12am Dec 7, 2026).
 
 ## Allowed transitions
 
@@ -45,25 +46,36 @@ timestamps; `done`/`cancelled` set `closed_at`.
 Stock changes only through `applyDeltaMap` (`lib/inventory.js`), inside a transaction, and always
 write an `inventory_audit_logs` row.
 
-**Stock moves at dispatch, not at save** ([ADR 0012](../adr/0012-stock-deducts-at-dispatch-not-at-save.md)).
-V2 briefly deducted at creation; that made stock an offline-affected quantity (an order saved
-blind at 2pm moved inventory when the outbox drained at 5pm) and it bypassed the batch-review
-queues. Creating, finalizing and parking an order now move nothing.
+**Stock moves when the order is saved** ([ADR 0028](../adr/0028-stock-taken-out-when-an-order-is-saved.md),
+which supersedes [ADR 0012](../adr/0012-stock-deducts-at-dispatch-not-at-save.md)'s deduction at
+dispatch: the store leaves its orders at Pending, so that rule never fired).
 
-- **Deduct** on the dispatch transition: `pending → in_transit` for a delivery,
-  `pending → completed` for a pickup.
-- **Restore** on `→ cancelled`, and on stepping back behind that boundary
-  (`in_transit`/`completed` → `pending`).
-- **Reconcile** on item edits (`PATCH /:id`) while the goods are out: the diff between old and new
-  quantities (`oldQty − newQty`) is applied as deltas.
+- **Take out** when the server saves a real order: `POST /orders` (Pending, including one
+  arriving hours later from a tablet's outbox, whose stock-history row is dated when it
+  arrives) and `POST /:id/finalize`. Exactly once: a resend with the same request key is
+  answered with the stored order before anything moves.
+- **Give back** on `→ cancelled`.
+- **Reconcile** on item edits (`PATCH /:id`): the order's own movements are brought to the new
+  quantities, which is the difference between old and new for an order whose stock is out.
+- **No stage moves stock.** In Transit, Completed, Done and every step back (Pending included)
+  leave the count alone.
 - **Drafts never touch stock.**
 
-All three are gated on `isStockOut(orderId)` — the running sum of the order's own audit-log
-deltas, i.e. *are the goods out right now* — rather than on the status name alone. That is what
-keeps the two populations of pre-existing rows correct: orders from before the V2 window were
-never deducted (cancelling one must restore nothing), and orders from inside it were deducted at
-save (dispatching one must not deduct a second time). It also makes re-dispatching after a step
-back deduct again, which "was it ever deducted" would have silently skipped.
+All three are worked out by `settleOrderStock` (`lib/inventory.js`) from the order's own
+audit-log deltas per product: its history is brought to exactly its current lines taken out,
+or to nothing once cancelled. So a cancel gives back exactly what the order took, whatever it
+went through before (an order dispatched under ADR 0012, one the recount topped up, one emptied
+and filled again).
+
+**The start of stock counting is 12am Dec 7, 2026, Manila** (`lib/stockStart.js`). Every count
+was set to 500 at that moment by the one-time recount (`server/scripts/recount-stock.js`), plus
+every SIV delivered since, minus every order saved since. An order saved (`created_at`) before
+it never moves stock again — not on save, edit, any status change or cancel — and an SIV
+delivered (`received_at`) before it neither adds on entry nor moves on correction or void,
+whatever stock history either already has. A live SIV whose day moves across the start (its
+truckload's day, the AR's Doc. Date, a move to another truckload) adds its stocked cases as it
+moves on or after it and takes them back as it moves before it (`stockForDayMoves` in
+`lib/truckloads.js`).
 
 ## Totals, deposits & bottle returns
 

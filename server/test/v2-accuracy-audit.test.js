@@ -93,8 +93,9 @@ describe('V2 accuracy audit', () => {
 
   // ── Amber Edit Mode (V2 sends PATCH /orders/:id with items only) ──────────────
   //
-  // Under ADR 0012 an order holds no stock until it is dispatched, so every reconciliation
-  // case here dispatches first — that is the state in which an edit has stock to move.
+  // Under ADR 0028 an order takes its stock out when it is saved, and no later stage moves
+  // it. These cases still dispatch first (their original shape under ADR 0012) and check
+  // that dispatching moves nothing: the edit's reconciliation is against what the save took.
   describe('Amber Edit Mode stock reconciliation', () => {
     it('a price-only edit moves no stock and writes no order_edit audit row', async () => {
       const p = await mkProduct('AUD_PRICE_ONLY', 40);
@@ -102,9 +103,9 @@ describe('V2 accuracy audit', () => {
         method: 'POST',
         body: JSON.stringify({ customer_id: customerId, items: [{ product_id: p.id, quantity: 3, unit_price: 100 }] }),
       }));
-      assert.equal(await stockOf(p.id), 40, 'saving an order moves no stock (ADR 0012)');
+      assert.equal(await stockOf(p.id), 37, 'saving an order takes its stock out (ADR 0028)');
       await json(await api(`/orders/${order.id}/status`, { method: 'POST', body: JSON.stringify({ status: 'in_transit' }) }));
-      assert.equal(await stockOf(p.id), 37);
+      assert.equal(await stockOf(p.id), 37, 'dispatching moves nothing');
 
       await json(await api(`/orders/${order.id}`, {
         method: 'PATCH',
@@ -125,7 +126,7 @@ describe('V2 accuracy audit', () => {
           { product_id: b.id, quantity: 6, unit_price: 100 },
         ] }),
       }));
-      assert.deepEqual([await stockOf(a.id), await stockOf(b.id)], [20, 20]);
+      assert.deepEqual([await stockOf(a.id), await stockOf(b.id)], [16, 14]);
       await json(await api(`/orders/${order.id}/status`, { method: 'POST', body: JSON.stringify({ status: 'in_transit' }) }));
       assert.deepEqual([await stockOf(a.id), await stockOf(b.id)], [16, 14]);
 
@@ -142,7 +143,7 @@ describe('V2 accuracy audit', () => {
         method: 'POST',
         body: JSON.stringify({ customer_id: customerId, items: [{ product_id: p.id, quantity: 2.5, unit_price: 100 }] }),
       }));
-      assert.equal(await stockOf(p.id), 10);
+      assert.equal(await stockOf(p.id), 7.5);
       await json(await api(`/orders/${order.id}/status`, { method: 'POST', body: JSON.stringify({ status: 'in_transit' }) }));
       assert.equal(await stockOf(p.id), 7.5);
       await json(await api(`/orders/${order.id}`, {
@@ -159,7 +160,7 @@ describe('V2 accuracy audit', () => {
       }));
       assert.equal(status, 201);
       assert.equal(order.status, 'pending');
-      assert.equal(await stockOf(p.id), 2, 'nothing has left the warehouse yet');
+      assert.equal(await stockOf(p.id), -48, 'saving it took the stock out, below zero');
 
       await json(await api(`/orders/${order.id}/status`, { method: 'POST', body: JSON.stringify({ status: 'in_transit' }) }));
       assert.equal(await stockOf(p.id), -48);
@@ -250,7 +251,7 @@ describe('V2 accuracy audit', () => {
       assert.equal(acts.length, 0, 'an abandoned draft is not a business event');
     });
 
-    it('confirming the reviewed draft creates the order — the stock waits for dispatch', async () => {
+    it('confirming the reviewed draft creates the order and takes its stock out', async () => {
       const p = await mkProduct('AUD_REVIEW_CONFIRM', 30);
       const { body: draft } = await json(await api('/orders', {
         method: 'POST',
@@ -267,10 +268,10 @@ describe('V2 accuracy audit', () => {
       assert.equal(status, 200);
       assert.equal(created.id, draft.id, 'the number reviewed is the number printed');
       assert.equal(created.status, 'pending');
-      assert.equal(await stockOf(p.id), 30, 'ADR 0012 — confirm creates the order, dispatch moves the stock');
+      assert.equal(await stockOf(p.id), 26, 'ADR 0028 — confirm creates the order and takes its stock out');
 
       await json(await api(`/orders/${draft.id}/status`, { method: 'POST', body: JSON.stringify({ status: 'in_transit' }) }));
-      assert.equal(await stockOf(p.id), 26);
+      assert.equal(await stockOf(p.id), 26, 'dispatch moves nothing');
       // The adjustment parked on the draft survives the finalize (F11).
       assert.equal(Number(created.adjustment), -40);
       assert.equal(created.adjustment_reason, 'suki discount');

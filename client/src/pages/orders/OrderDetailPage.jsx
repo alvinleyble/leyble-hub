@@ -20,6 +20,7 @@ import PrinterPicker from './PrinterPicker';
 import { orderRef } from '../../utils/orderRef';
 import { WEBSITE } from '../../config/website';
 import useLatestRead from '../../utils/useLatestRead';
+import { cancelStockMessage } from '../../utils/stockStart';
 import {
   getReceipt, putOrderSnapshot, updateLocalOrder, transitionLocalOrder,
   canTransitionOffline, isOrderUnsynced,
@@ -994,8 +995,8 @@ export default function OrderDetailPage({ website = WEBSITE }) {
                   newStatus: 'in_transit',
                   label: 'Start Dispatch',
                   message: unsynced
-                    ? 'Saved on this device now; stock is deducted when this order reaches the server.'
-                    : 'Stock will be deducted from inventory. This cannot be undone without cancelling.',
+                    ? 'Saved on this device now; the server gets this change when connected.'
+                    : 'Confirm that this order is leaving the store.',
                 })}
               >
                 Start Dispatch →
@@ -1011,8 +1012,8 @@ export default function OrderDetailPage({ website = WEBSITE }) {
                   newStatus: 'completed',
                   label: 'Mark as Picked Up',
                   message: unsynced
-                    ? 'Saved on this device now; stock is deducted when this order reaches the server.'
-                    : 'Stock will be deducted from inventory once the customer picks up.',
+                    ? 'Saved on this device now; the server gets this change when connected.'
+                    : 'Confirm that the customer picked up this order.',
                 })}
               >
                 Mark as Picked Up ✓
@@ -1027,7 +1028,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
                 onClick={() => setConfirmAction({
                   newStatus: 'pending',
                   label: 'Back to Pending',
-                  message: 'Stock will be restored to inventory.',
+                  message: 'Move this order back to Pending. Stock not changed.',
                 })}
               >
                 ← Back to Pending
@@ -1072,7 +1073,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
                 onClick={() => setConfirmAction({
                   newStatus: 'pending',
                   label: 'Back to Pending',
-                  message: 'Stock will be restored to inventory.',
+                  message: 'Move this order back to Pending. Stock not changed.',
                 })}
               >
                 ← Back to Pending
@@ -1102,9 +1103,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
                 onClick={() => setConfirmAction({
                   newStatus: 'cancelled',
                   label: 'Cancel Order',
-                  message: order.status === 'pending'
-                    ? 'The order will be cancelled. No stock was deducted so none will be restored.'
-                    : 'The order will be cancelled and all stock will be restored to inventory.',
+                  message: cancelStockMessage(order),
                   danger: true,
                 })}
               >

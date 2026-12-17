@@ -8,6 +8,8 @@ const db = require('../db');
 const { logActivity } = require('./activityLog');
 const { paperNumberKey } = require('./sivTotals');
 const { computeTruckloadCheck } = require('./truckloadCheck');
+const { applyStockMoves } = require('./inventory');
+const { countsStock } = require('./stockStart');
 
 // Several reads at once on the pool; one after another on a transaction client, which
 // can only run one query at a time.
@@ -257,15 +259,54 @@ async function afterPapersChanged(client, truckloadId, reason, userId) {
   return true;
 }
 
+/**
+ * ADR 0028: an SIV counts by the day its truck came. A live SIV whose day moved from
+ * before the start to on or after it adds the cases its entry would have added; one
+ * moved the other way takes them back. A day that stays on one side moves nothing.
+ *
+ * @param {object[]} moved  { id, delivery_no, voided_at, was, received_at } per SIV
+ * @returns {Promise<object[]>} the SIVs whose stock moved
+ */
+async function stockForDayMoves(client, moved, userId) {
+  const crossing = moved.filter((r) => !r.voided_at && countsStock(r.was) !== countsStock(r.received_at));
+  if (!crossing.length) return crossing;
+  const { rows: lines } = await client.query(
+    `SELECT delivery_id, product_id, SUM(quantity_received) AS cases FROM supplier_delivery_items
+      WHERE delivery_id = ANY($1::int[])
+      GROUP BY delivery_id, product_id
+      ORDER BY delivery_id, product_id`,
+    [crossing.map((r) => r.id)]
+  );
+  const sivById = new Map(crossing.map((r) => [Number(r.id), r]));
+  await applyStockMoves(client, lines.map((l) => {
+    const r = sivById.get(Number(l.delivery_id));
+    const adds = countsStock(r.received_at);
+    const name = r.delivery_no ? `SIV ${r.delivery_no}` : `Delivery #${r.id}`;
+    return {
+      productId: Number(l.product_id),
+      delta: (adds ? 1 : -1) * Number(l.cases),
+      actionType: adds ? 'restock' : 'delivery_edit',
+      reason: adds
+        ? `${name}: its truck's day moved to Dec 7, 2026 or later`
+        : `${name}: its truck's day moved before Dec 7, 2026`,
+      deliveryId: r.id,
+    };
+  }), userId);
+  return crossing;
+}
+
 // Each SIV keeps its own copy of the day the truck came (piece 1's received_at); the
 // truckload's is the one that counts, and this keeps the copies equal to it.
-async function syncTruckloadDay(client, truckloadId) {
-  await client.query(
+async function syncTruckloadDay(client, truckloadIds, userId) {
+  const { rows: moved } = await client.query(
     `UPDATE supplier_deliveries d SET received_at = t.received_at
-       FROM supplier_truckloads t
-      WHERE t.id = $1 AND d.truckload_id = t.id AND d.received_at IS DISTINCT FROM t.received_at`,
-    [truckloadId]
+       FROM supplier_truckloads t, supplier_deliveries old
+      WHERE t.id = ANY($1::int[]) AND d.truckload_id = t.id AND old.id = d.id
+        AND d.received_at IS DISTINCT FROM t.received_at
+      RETURNING d.id, d.delivery_no, d.voided_at, old.received_at AS was, d.received_at`,
+    [[].concat(truckloadIds)]
   );
+  return stockForDayMoves(client, moved, userId);
 }
 
 const dayText = (v) => {
@@ -312,6 +353,7 @@ module.exports = {
   truckloadCheck,
   signatureOf,
   afterPapersChanged,
+  stockForDayMoves,
   syncTruckloadDay,
   truckloadLabels,
   dayText,

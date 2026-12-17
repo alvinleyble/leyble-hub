@@ -74,7 +74,14 @@ describe('ADR 0019 order revision compare-and-swap', () => {
   }
 
   it('rejects a stale cancel atomically and returns the current order without restoring stock', async () => {
-    const order = await createOrder();
+    // Saved through the route, so it holds its stock out (ADR 0028).
+    const saved = await fetch(`${baseUrl}/`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customer_id: customerId, items: [{ product_id: productId, quantity: 2, unit_price: 100 }] }),
+    });
+    assert.equal(saved.status, 201);
+    const order = await saved.json();
     const beforeStock = Number((await db.query('SELECT current_stock FROM products WHERE id = $1', [productId])).rows[0].current_stock);
 
     const dispatch = await call(order.id, '/status', {
@@ -92,7 +99,7 @@ describe('ADR 0019 order revision compare-and-swap', () => {
     assert.equal(stale.body.current_revision, dispatch.body.revision);
 
     const afterStock = Number((await db.query('SELECT current_stock FROM products WHERE id = $1', [productId])).rows[0].current_stock);
-    assert.equal(afterStock, beforeStock - 2, 'the stale cancel must not restore dispatched stock');
+    assert.equal(afterStock, beforeStock, 'the stale cancel must not give back the stock the order holds');
   });
 
   it('allows exactly one of two simultaneous edits formed from the same revision', async () => {

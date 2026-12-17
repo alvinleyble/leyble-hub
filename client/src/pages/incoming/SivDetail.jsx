@@ -17,6 +17,7 @@ import {
 import { WEBSITE } from '../../config/website';
 import { recordSivReported } from '../../offline/sivReports.js';
 import WhatsAppMark from './WhatsAppMark.jsx';
+import { countsStock } from '../../utils/stockStart.js';
 
 // One SIV's detail: the paper, its items, the Total check, what went back and its
 // history, with Correct / Void, and Report when the AR check says it differs
@@ -152,7 +153,9 @@ export function SivDetail({
     setVoiding(true);
     try {
       await api.del(`/incoming/${delivery.id}`);
-      addToast(`${name} voided; its stock was taken back.`, 'success');
+      addToast(countsStock(delivery.received_at)
+        ? `${name} voided; its stock was taken back.`
+        : `${name} voided. Stock not changed.`, 'success');
       onVoided?.();
     } catch (err) {
       addToast(err.message || 'Failed to void the SIV.', 'error');
@@ -435,8 +438,10 @@ export function SivDetail({
             <div className="mt-3 p-4 bg-red-50 rounded-lg border border-red-200">
               <p className="text-base font-semibold text-red-900 mb-1">Void {name}?</p>
               <p className="text-sm text-red-800 mb-4">
-                The stock it added will be taken back out of inventory. It stays in the
-                history and audit log, and its Delivery No can be entered again.
+                {countsStock(delivery.received_at)
+                  ? 'The stock it added will be taken back out of inventory.'
+                  : 'Stock not changed.'}
+                {' '}It stays in the history and audit log, and its Delivery No can be entered again.
                 This can't be undone.
               </p>
               <div className="flex gap-2">

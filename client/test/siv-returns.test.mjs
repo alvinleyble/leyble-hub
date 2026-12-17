@@ -302,6 +302,86 @@ test('Correct SIV: an entry stored with BO and Cancelled cases shows them as the
   r.unmount();
 });
 
+test('Correct SIV: the toast says stock was updated only for an SIV delivered from Dec 7, 2026 on (ADR 0028)', async () => {
+  api.patch = async () => ({});
+  const correct = async (receivedAt) => {
+    const delivery = {
+      id: 33, supplier_name: 'Coca-Cola', ...PAPER, received_at: receivedAt,
+      items: PAPER.lines.map((l, i) => ({ ...l, unit_cost: l.unit_price, product_id: i + 1, bo_cases: 0, cancelled_cases: 0 })),
+      returned_empties: [],
+    };
+    const r = mountForm({ delivery });
+    await settle();
+    r.click($(r.container, 'siv-confirm'));
+    await settle(60);
+    const text = r.container.textContent;
+    r.unmount();
+    return text;
+  };
+  const before = await correct('2026-11-27');
+  assert.match(before, /SIV 0042001 corrected\. Stock not changed\./);
+  assert.doesNotMatch(before, /stock updated/);
+  const first = await correct('2026-12-07');
+  assert.match(first, /SIV 0042001 corrected; stock updated\./);
+});
+
+test('Correct SIV with the truck\'s day changed: stock updated when either day is Dec 7, 2026 or later (ADR 0028)', async () => {
+  const patched = [];
+  api.patch = async (url, body) => { patched.push([url, body.received_at]); return {}; };
+  const correct = async (receivedAt, newDay) => {
+    const delivery = {
+      id: 35, truckload_id: 8, supplier_name: 'Coca-Cola', ...PAPER, received_at: receivedAt,
+      items: PAPER.lines.map((l, i) => ({ ...l, unit_cost: l.unit_price, product_id: i + 1, bo_cases: 0, cancelled_cases: 0 })),
+      returned_empties: [],
+    };
+    const r = mountForm({ delivery });
+    await settle();
+    r.click($(r.container, 'siv-change-day'));
+    await settle();
+    input(document.querySelector('[data-testid="truckload-day"] input[type="date"]'), newDay);
+    await settle();
+    r.click(document.querySelector('[data-testid="truckload-day-save"]'));
+    await settle();
+    r.click($(r.container, 'siv-confirm'));
+    await settle(60);
+    const text = r.container.textContent;
+    r.unmount();
+    return text;
+  };
+  const added = await correct('2026-12-06', '2026-12-07');
+  assert.match(added, /SIV 0042001 corrected; stock updated\./);
+  const takenBack = await correct('2026-12-08', '2026-12-06');
+  assert.match(takenBack, /SIV 0042001 corrected; stock updated\./);
+  const neither = await correct('2026-12-05', '2026-12-06');
+  assert.match(neither, /SIV 0042001 corrected\. Stock not changed\./);
+  assert.deepEqual(patched.filter(([url]) => url === '/incoming/truckloads/8'), [
+    ['/incoming/truckloads/8', '2026-12-07'], ['/incoming/truckloads/8', '2026-12-06'], ['/incoming/truckloads/8', '2026-12-06'],
+  ]);
+});
+
+test('Void SIV: the toast says "Stock not changed." for an SIV delivered before Dec 7, 2026 (ADR 0028)', async () => {
+  const voidIt = async (receivedAt) => {
+    api.del = async () => ({});
+    const d = {
+      id: 34, supplier_name: 'Coca-Cola', ...PAPER, received_at: receivedAt,
+      items: PAPER.lines.map((l, i) => ({ ...l, unit_cost: l.unit_price, product_id: i + 1, bo_cases: 0, cancelled_cases: 0, quantity_received: l.cases })),
+      returned_empties: [],
+    };
+    const r = render(React.createElement(ToastProvider, null, React.createElement(SivDetail, { delivery: d })));
+    r.click($(r.container, 'siv-void'));
+    await settle();
+    r.click([...r.container.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Yes, void it'));
+    await settle(60);
+    const text = r.container.textContent;
+    r.unmount();
+    return text;
+  };
+  const before = await voidIt('2026-11-27T00:00:00.000Z');
+  assert.match(before, /SIV 0042001 voided\. Stock not changed\./);
+  assert.doesNotMatch(before, /delivered before/);
+  assert.match(await voidIt('2026-12-07T00:00:00.000Z'), /SIV 0042001 voided; its stock was taken back\./);
+});
+
 // ── The SIV in its truckload ──────────────────────────────────────────────────
 
 test('an opened SIV shows what went back, the amount with its parts, and the due date', async () => {

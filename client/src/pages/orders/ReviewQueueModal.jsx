@@ -15,6 +15,7 @@ import {
   handleStaleOrderWrite, isNewerRevision, isOneRevisionAhead, useParkedOrderOwnership,
 } from './orderConcurrency.js';
 import { formatPeso } from '../../utils/money';
+import { cancelStockMessage } from '../../utils/stockStart';
 
 const IS_NATIVE = Capacitor.isNativePlatform();
 
@@ -655,9 +656,7 @@ export default function ReviewQueueModal({ orderIds, onClose, mode = 'delivered'
           confirmVariant="danger"
           loading={cancelling}
         >
-          {order.status === 'pending'
-            ? 'The order will be cancelled. No stock was deducted so none will be restored.'
-            : 'The order will be cancelled and all stock will be restored to inventory.'}
+          {cancelStockMessage(order)}
         </Modal>
       )}
     </div>
