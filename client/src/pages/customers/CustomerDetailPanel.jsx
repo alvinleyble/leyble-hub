@@ -89,6 +89,7 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
         setCustomer(data);
         setOrders(data.orders ?? []);
         setOrdersError('');
+        if (website) setFromCache(false);
         {
           const seeded = {
             name:          data.name,

@@ -276,6 +276,53 @@ test('the customer panel on the website: a re-read that fails after a save, no c
   view.unmount();
 });
 
+// The panel opened on a held copy after a read that failed; then the address is changed
+// and saved, and both the save and the re-read after it work.
+async function panelSavedOnceTheServerAnswers(website) {
+  await nativeStore.setJson(CUSTOMERS_KEY, [{ ...CUSTOMER, address: 'Old Road' }]);
+  failingWith(FAILURES[0][1]);
+  api.request = async (path, options) => {
+    if (options?.method === 'PATCH' && path === '/customers/5') {
+      api.get = async (asked) => (asked === '/customers/5' ? { ...CUSTOMER, address: 'New Road', orders: [] } : []);
+    }
+    return {};
+  };
+  const view = mount(React.createElement(CustomerDetailPanel, {
+    customerId: 5, website, onClose: () => {}, onSaved: () => {},
+  }));
+  await settle();
+  const setPrice = () => view.all('button').find((b) => b.textContent.trim() === '+ Set Price');
+  assert.match(view.text(), SAYS_HELD_COPY, 'the held profile shows under its line');
+  assert.equal(setPrice().disabled, true);
+
+  await view.click($('customer-edit-details'));
+  const address = view.container.querySelector('input[value="Old Road"]');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(address, 'New Road');
+    const props = Object.keys(address).find((k) => k.startsWith('__reactProps'));
+    address[props].onChange({ target: { value: 'New Road', type: 'text' } });
+  });
+  await view.click(view.all('button').find((b) => b.textContent.includes('Save Changes')));
+  await settle(80);
+  assert.match(view.text(), /New Road/, 'the re-read after the save worked');
+  return { view, setPrice };
+}
+
+test('the customer panel on the website: the held-copy line goes once a read works', async () => {
+  const { view, setPrice } = await panelSavedOnceTheServerAnswers(true);
+  assert.doesNotMatch(view.text(), SAYS_HELD_COPY);
+  assert.equal($('customer-orders-error'), null);
+  assert.equal(setPrice().disabled, false, 'what needs a connection is offered again');
+  view.unmount();
+});
+
+test('the customer panel outside the website keeps its offline line after a read works (Android unchanged)', async () => {
+  const { view, setPrice } = await panelSavedOnceTheServerAnswers(false);
+  assert.match(view.text(), SAYS_HELD_COPY);
+  assert.equal(setPrice().disabled, true);
+  view.unmount();
+});
+
 test('the customer panel outside the website, no copy held, keeps what the tablet says (Android unchanged)', async () => {
   api.get = async () => [CUSTOMER];
   const view = page(CustomersPage, false);
