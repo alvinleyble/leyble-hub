@@ -140,21 +140,25 @@ async function photosOfDelivery(q, deliveryId) {
 /**
  * Throw away a photo that belongs to no SIV and no truckload. True when it went.
  *
- * Every open set it is in counts one photo fewer, in the same transaction, so the set's
- * count and its photos never come apart: a set never reads as still arriving for want
- * of a photo thrown away. A photo already gone changes nothing, so a retry is safe.
- * The sets are locked before the photo, the order closing a set and dropEntered take.
+ * With `lowerSetCount` (the website's review removing a page), every open set it is in
+ * counts one photo fewer, in the same transaction, so the set's count and its photos
+ * never come apart: a set never reads as still arriving for want of a photo thrown away.
+ * A photo already gone changes nothing, so a retry is safe. The sets are locked before
+ * the photo, the order closing a set and dropEntered take. Without it the count is left
+ * alone: the tablet taking the set says its count itself (offline/photoSets.js tellCount).
  */
-async function discardUnlinked(pool, photoId) {
+async function discardUnlinked(pool, photoId, { lowerSetCount = false } = {}) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query(
-      `UPDATE paper_photo_sets SET photo_count = GREATEST(photo_count - 1, 0)
-        WHERE closed_at IS NULL AND photo_count IS NOT NULL
-          AND id IN (SELECT set_id FROM paper_photo_set_pages WHERE photo_id = $1)
-          AND EXISTS (SELECT 1 FROM paper_photos WHERE id = $1 AND delivery_id IS NULL AND truckload_id IS NULL)`,
-      [photoId]);
+    if (lowerSetCount) {
+      await client.query(
+        `UPDATE paper_photo_sets SET photo_count = GREATEST(photo_count - 1, 0)
+          WHERE closed_at IS NULL AND photo_count IS NOT NULL
+            AND id IN (SELECT set_id FROM paper_photo_set_pages WHERE photo_id = $1)
+            AND EXISTS (SELECT 1 FROM paper_photos WHERE id = $1 AND delivery_id IS NULL AND truckload_id IS NULL)`,
+        [photoId]);
+    }
     const { rows } = await client.query(
       `SELECT id FROM paper_photos WHERE id = $1 AND delivery_id IS NULL AND truckload_id IS NULL FOR UPDATE`,
       [photoId]);

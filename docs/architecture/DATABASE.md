@@ -280,7 +280,8 @@ it); `closed_at`/`closed_how` (`entered`/`thrown`)/`closed_by` — an open set h
 in it the set is still arriving and opens on no other device. `NULL` (an older app) opens as before.
 It comes down by each photo taken out as already entered (below); nothing is taken out while the set
 is still arriving, or of a set where it is `NULL`. It also comes down by one, in the same transaction,
-when a photo of the open set is thrown away (`DELETE /incoming/photos/:id`).
+when the website throws a photo of the open set away (`DELETE /incoming/photos/:id?set_count=lower`);
+a tablet's own removal leaves it to the count that tablet says.
 `entered_removed` (075, `INT NOT NULL DEFAULT 0`, `>= 0`) — how many papers already entered, nothing in
 doubt, were taken out of the set without asking (ADR 0026 #9); their photos left the set with them.
 `paper_photo_set_pages (set_id, photo_id, page_order, added_at)`, primary key `(set_id, photo_id)`,

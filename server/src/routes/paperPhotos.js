@@ -279,7 +279,9 @@ router.delete('/:id', async (req, res) => {
   const id = idParam(req.params.id);
   if (!id) return res.status(404).json({ error: 'Photo not found' });
   try {
-    return res.json({ discarded: await photos.discardUnlinked(db, id) });
+    return res.json({
+      discarded: await photos.discardUnlinked(db, id, { lowerSetCount: req.query.set_count === 'lower' }),
+    });
   } catch {
     return fail(res);
   }

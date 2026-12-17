@@ -341,7 +341,7 @@ describe('ADR 0027 piece 3 — the website enters SIVs from "To enter"', () => {
     const { set, key, ids } = await takenSet(2);
     const browser = `dev-${crypto.randomUUID()}`;
     await call(`/incoming/photo-sets/${set.id}/hold`, { method: 'POST', body: { device_key: browser } });
-    const gone = await call(`/incoming/photos/${ids[1]}`, { method: 'DELETE' });
+    const gone = await call(`/incoming/photos/${ids[1]}?set_count=lower`, { method: 'DELETE' });
     assert.equal(gone.body.discarded, true);
     let listed = (await call('/incoming/photo-sets', { as: 'tablet' })).body.sets.find((s) => s.id === set.id);
     assert.equal(listed.photo_count, 1, 'one photo fewer, with nothing else sent');
