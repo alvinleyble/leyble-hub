@@ -339,9 +339,10 @@ test('Settings > Profile on the website: no Switch account and no receipt line; 
 
 // ── Words ───────────────────────────────────────────────────────────────────
 
-test('the printer card on the website is the button alone, with no explaining sentence', () => {
+test('the printer card on the website is short labels, with no explaining sentence', async () => {
   const view = render(React.createElement(WebSerialTestPanel, { serial: null }));
-  assert.equal(view.text(), 'Test print');
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  assert.equal(view.text(), 'No printer chosen.Choose printerTest print');
   view.unmount();
 });
 

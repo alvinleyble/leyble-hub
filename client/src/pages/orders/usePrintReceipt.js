@@ -7,6 +7,10 @@ import { generateEscPos } from './escposReceipt';
 import { V25_OFFLINE_CORE } from '../../config/features.js';
 import { queueReceiptPrinted } from '../../offline/index.js';
 import { formatConnectionError } from '../../utils/errors.js';
+import { WEBSITE } from '../../config/website.js';
+import {
+  sendToSerialPrinter, serialResultText, logSerialFailure, SERIAL_SENT,
+} from '../../utils/webSerialPrinter.js';
 
 const Printer = registerPlugin('Printer');
 
@@ -15,7 +19,9 @@ const isOrderObject = (val) => Boolean(val && typeof val === 'object' && (val.id
 
 // Shared print flow for OrderDetailPage, ReviewQueueModal and the V2 POS.
 // On native Android: direct Bluetooth ESC/POS (no dialog, no PrintHand).
-// On web: window.print() via a popup.
+// On the website (ADR 0027 #5): the same ESC/POS bytes, sent to the store's printer over
+// the browser's serial port (webSerialPrinter.js). No popup, no print window.
+// In the plain developer preview: window.print() via a popup.
 // `onTagged(updatedOrder)` fires after the order is tagged as printed.
 // `liveAdjustment` is the receipt override bag (adjustment / adjustment_reason)
 // handed to the receipt renderers.
@@ -26,8 +32,14 @@ const isOrderObject = (val) => Boolean(val && typeof val === 'object' && (val.id
 //             owners forgot to answer "Tag receipt as printed?" and had no way to tag
 //             an order later. A print that errors never reaches the tag, and the Not
 //             Printed badge on Outgoing is what surfaces a print that never happened.
+//   native, website, printer, serial — stand-ins for tests (the platform, the build
+//             switch, the Android printer plugin, navigator.serial); left out, they read
+//             as the build does.
 export function usePrintReceipt(order, returnCounts, onTagged, liveAdjustment, options = {}) {
-  const { copies: forcedCopies = null, autoTag = false } = options;
+  const {
+    copies: forcedCopies = null, autoTag = false,
+    native = Capacitor.isNativePlatform(), website = WEBSITE, printer = Printer, serial,
+  } = options;
   const { addToast } = useToast();
 
   const [printing,      setPrinting]      = useState(false);
@@ -90,7 +102,7 @@ export function usePrintReceipt(order, returnCounts, onTagged, liveAdjustment, o
   const sendToPrinter = useCallback(async (data, phase, copies = 1, targetOrder = order) => {
     setPrinting(true);
     try {
-      for (let i = 0; i < copies; i++) await Printer.printBytes({ data });
+      for (let i = 0; i < copies; i++) await printer.printBytes({ data });
       addToast(copies > 1 ? 'Printed successfully (2 copies).' : 'Printed successfully.', 'success');
       finishPrint(phase, targetOrder);
     } catch (e) {
@@ -100,7 +112,7 @@ export function usePrintReceipt(order, returnCounts, onTagged, liveAdjustment, o
       setPrinting(false);
       setPendingPrint(null);
     }
-  }, [order, addToast, finishPrint]);
+  }, [order, addToast, finishPrint, printer]);
 
   // ── Open paired-device picker ───────────────────────────────────────────────
 
@@ -109,17 +121,17 @@ export function usePrintReceipt(order, returnCounts, onTagged, liveAdjustment, o
     setPickerLoading(true);
     setPickerVisible(true);
     // Pre-fill from the currently-saved printer (for the Wi-Fi manual fields / initial tab).
-    try { setPickerCurrent(await Printer.getSelectedPrinter()); } catch (_) { setPickerCurrent(null); }
+    try { setPickerCurrent(await printer.getSelectedPrinter()); } catch (_) { setPickerCurrent(null); }
     // Bluetooth list — don't abort the picker if it fails (Wi-Fi tab must still work with BT off).
     try {
-      const result = await Printer.listPairedDevices();
+      const result = await printer.listPairedDevices();
       setPickerDevices(result.devices || []);
     } catch (e) {
       setPickerDevices([]);
     } finally {
       setPickerLoading(false);
     }
-  }, []);
+  }, [printer]);
 
   // ── executePrint (the actual print job, 1 or 2 copies) ──────────────────────
 
@@ -157,13 +169,33 @@ export function usePrintReceipt(order, returnCounts, onTagged, liveAdjustment, o
     printOne();
   }, [order, returnCounts, liveAdjustment, finishPrint, addToast]);
 
+  // Website: the bytes the tablet sends, every copy in one opening of the port. The order
+  // is marked printed only once they went; a failure or an empty pick marks nothing.
+  const printSerial = useCallback(async (copies, phase, activeOrder) => {
+    setPrinting(true);
+    try {
+      const bytes = generateEscPos(activeOrder, returnCounts, liveAdjustment || {});
+      const result = await sendToSerialPrinter(bytes, { serial, copies });
+      if (result.status === SERIAL_SENT) {
+        addToast(copies > 1 ? 'Printed successfully (2 copies).' : 'Printed successfully.', 'success');
+        finishPrint(phase, activeOrder);
+      } else {
+        logSerialFailure(result);
+        addToast(serialResultText(result), 'error');
+      }
+    } finally {
+      setPrinting(false);
+    }
+  }, [returnCounts, liveAdjustment, serial, addToast, finishPrint]);
+
   const executePrint = useCallback(async (copies, explicitOrder = null) => {
     const activeOrder = isOrderObject(explicitOrder) ? explicitOrder : order;
     if (!activeOrder || printing) return;
     const phase = printPhaseForStatus(activeOrder.status);
 
-    if (!Capacitor.isNativePlatform()) {
-      printWeb(copies, phase, activeOrder);
+    if (!native) {
+      if (website) await printSerial(copies, phase, activeOrder);
+      else printWeb(copies, phase, activeOrder);
       return;
     }
 
@@ -175,14 +207,14 @@ export function usePrintReceipt(order, returnCounts, onTagged, liveAdjustment, o
 
     // Check if a printer is already saved
     let savedPrinter = null;
-    try { savedPrinter = await Printer.getSelectedPrinter(); } catch (_) {}
+    try { savedPrinter = await printer.getSelectedPrinter(); } catch (_) {}
 
     if (savedPrinter?.address) {
       await sendToPrinter(data, phase, copies, activeOrder);
     } else {
       await openPicker({ data, phase, copies, order: activeOrder });
     }
-  }, [order, returnCounts, liveAdjustment, printing, sendToPrinter, openPicker, printWeb]);
+  }, [order, returnCounts, liveAdjustment, printing, sendToPrinter, openPicker, printWeb, printSerial, native, website, printer]);
 
   // ── handlePrint (called by Print Receipt button) ────────────────────────────
   // Pending orders get a "Print twice for your copy?" gate first; every other
@@ -212,25 +244,25 @@ export function usePrintReceipt(order, returnCounts, onTagged, liveAdjustment, o
   const savePrinter = useCallback(async ({ type, address, port = 9100, name }) => {
     setPickerVisible(false);
     try {
-      await Printer.saveSelectedPrinter({ type, address, port, name });
+      await printer.saveSelectedPrinter({ type, address, port, name });
     } catch (_) {}
     if (pendingPrint) {
       await sendToPrinter(pendingPrint.data, pendingPrint.phase, pendingPrint.copies, pendingPrint.order);
     } else {
       addToast(`Printer set to ${name}.`, 'success');
     }
-  }, [pendingPrint, sendToPrinter, addToast]);
+  }, [pendingPrint, sendToPrinter, addToast, printer]);
 
   // Wi-Fi: parallel TCP sweep of the local subnet on port 9100.
   const scanWifi = useCallback(async () => {
     try {
-      const result = await Printer.discoverWifiPrinters();
+      const result = await printer.discoverWifiPrinters();
       return result.devices || [];
     } catch (e) {
       addToast(e.message || 'Wi-Fi scan failed.', 'error');
       return [];
     }
-  }, [addToast]);
+  }, [addToast, printer]);
 
   // Fire a tiny slip to an explicit target so the user can verify before committing.
   const testPrint = useCallback(async ({ type, address, port = 9100 }) => {
@@ -240,13 +272,13 @@ export function usePrintReceipt(order, returnCounts, onTagged, liveAdjustment, o
     let bin = '';
     for (let i = 0; i < slip.length; i++) bin += String.fromCharCode(slip[i]);
     try {
-      await Printer.printBytesTo({ type, address, port, data: btoa(bin) });
+      await printer.printBytesTo({ type, address, port, data: btoa(bin) });
       addToast('Test slip sent.', 'success');
     } catch (e) {
       e.isPrinterError = true;
       addToast(formatConnectionError(e, `Test print failed: ${e.message || 'unknown error'}`), 'error');
     }
-  }, [addToast]);
+  }, [addToast, printer]);
 
   const closePickerAndCancel = useCallback(() => {
     setPickerVisible(false);
