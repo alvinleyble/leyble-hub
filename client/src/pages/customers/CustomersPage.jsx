@@ -131,7 +131,7 @@ export default function CustomersPage({ website = WEBSITE } = {}) {
         setFromCache(true);
       })
       .finally(() => {
-        if (!silent) setLoading(false);
+        if (website ? isLatest() : !silent) setLoading(false);
       });
   }, [showInactive, debouncedSearch, addToast, website, startRead]);
 

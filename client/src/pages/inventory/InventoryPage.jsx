@@ -161,7 +161,7 @@ export default function InventoryPage({ website = WEBSITE } = {}) {
         setLoadError('');
       })
       .finally(() => {
-        if (!silent) setLoading(false);
+        if (website ? isLatest() : !silent) setLoading(false);
       });
   }, [showInactive, addToast, website, startRead]);
 

@@ -62,7 +62,7 @@ export default function TicketsPage({ website = WEBSITE } = {}) {
         if (website) setLoadError(err?.message || 'Failed to load tickets.');
         else addToast('Offline and this device has no tickets saved yet — connect once to set it up.', 'error');
       })
-      .finally(() => { if (!silent) setLoading(false); });
+      .finally(() => { if (website ? isLatest() : !silent) setLoading(false); });
   }, [addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);

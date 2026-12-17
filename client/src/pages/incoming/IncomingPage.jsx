@@ -129,10 +129,7 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
       loadPartnerKonnectCheck().catch(() => null),
     ]);
     const fromHeld = Boolean(held?.fromCache || sivs.fromCache);
-    if (website && (fromHeld || truckloadsError) && !isLatest()) {
-      if (!silent) setLoading(false);
-      return;
-    }
+    if (website && (fromHeld || truckloadsError) && !isLatest()) return;
     setArCheck(ar?.data || null);
     if (held) setTruckloads(Array.isArray(held.data) ? held.data : []);
     else if (!website) addToast('Offline and this device has no deliveries saved yet — connect once to set it up.', 'error');
@@ -141,7 +138,7 @@ export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
     setSivRows(sivs.rows);
     setFromCache(fromHeld);
     setCachedAt(sivs.cachedAt || held?.cachedAt || null);
-    if (!silent) setLoading(false);
+    if (website ? isLatest() : !silent) setLoading(false);
   }, [addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);

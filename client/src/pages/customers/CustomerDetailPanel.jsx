@@ -142,7 +142,7 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
         await loadCustomPrices(priceTabRef.current);
       })
       .finally(() => {
-        if (!silent) setLoading(false);
+        if (website ? isLatest() : !silent) setLoading(false);
       });
   }, [customerId, loadCustomPrices, addToast, website, startRead]);
 

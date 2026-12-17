@@ -291,7 +291,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
           addToast(msg, 'error', { label: 'Retry', onClick: () => load() });
         }
       })
-      .finally(() => { if (!silent) setLoading(false); });
+      .finally(() => { if (website ? isLatest() : !silent) setLoading(false); });
   }, [id, addToast, adoptAuthoritativeOrder, website, startRead]);
 
   useEffect(() => { load(); }, [load]);

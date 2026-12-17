@@ -534,6 +534,65 @@ test('on the website an order\'s read failing late leaves the order a newer read
   view.unmount();
 });
 
+// The oldest read still waiting fails; the ones started after it go on waiting.
+const failOldest = () => act(async () => { hung.shift()(noConnection()); });
+const refreshWithoutWaiting = () => act(async () => { await refreshApp({ waitCapMs: 20 }); });
+
+test('on the website the All tab\'s read failing while the Pending tab\'s still waits says nothing until that one is back', async () => {
+  stubServer({ orders: [order(1)], hang: ['/orders?page=', '/orders?status=pending'] });
+  const view = mountList(true);
+  await settle(60);
+  await tapTab(view, 'pending');
+  await settle(60);
+
+  await failOldest();
+  await settle(60);
+  assert.equal(view.container.querySelector('[data-testid="orders-load-error"]'), null, 'the newer read has not come back');
+  assert.doesNotMatch(view.container.textContent, /No pending orders|No orders yet/);
+
+  await failOldest();
+  await settle(60);
+  assert.equal(view.container.querySelector('[data-testid="orders-load-error"]')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.doesNotMatch(view.container.textContent, /No pending orders|No orders yet/);
+  view.unmount();
+});
+
+test('on the website the list\'s read failing while a refresh still waits says nothing until that one is back', async () => {
+  stubServer({ orders: [order(1)], hang: ['/orders?page='] });
+  const view = mountList(true);
+  await settle(60);
+  await refreshWithoutWaiting();
+  await settle(20);
+
+  await failOldest();
+  await settle(60);
+  assert.equal(view.container.querySelector('[data-testid="orders-load-error"]'), null, 'the newer read has not come back');
+  assert.doesNotMatch(view.container.textContent, /No orders yet/);
+
+  await failOldest();
+  await settle(60);
+  assert.equal(view.container.querySelector('[data-testid="orders-load-error"]')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  view.unmount();
+});
+
+test('on the website an order\'s read failing while a refresh still waits says nothing until that one is back', async () => {
+  stubServer({ orders: [order(7)], hang: ['/orders/7'] });
+  const view = mountOrder(7, true);
+  await settle(60);
+  await refreshWithoutWaiting();
+  await settle(20);
+
+  await failOldest();
+  await settle(60);
+  assert.equal(view.container.querySelector('[data-testid="order-recovery-card"]'), null, 'the newer read has not come back');
+
+  await failOldest();
+  await settle(60);
+  const card = view.container.querySelector('[data-testid="order-recovery-card"]');
+  assert.equal(card?.querySelector('h2').textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  view.unmount();
+});
+
 // ── 3. No stored order history ───────────────────────────────────────────────
 
 test('on the website the order store writes nothing and reads nothing', async () => {

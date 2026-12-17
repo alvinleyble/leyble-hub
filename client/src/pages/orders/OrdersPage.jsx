@@ -294,7 +294,7 @@ export default function OrdersPage({ website = WEBSITE }) {
           setTotalOrders(matched.length);
           setTotalPages(Math.max(1, Math.ceil(matched.length / pageSize)));
         })
-        .finally(() => { if (!silent) setLoading(false); });
+        .finally(() => { if (website ? isLatest() : !silent) setLoading(false); });
     }
 
     const params = new URLSearchParams();
@@ -346,7 +346,7 @@ export default function OrdersPage({ website = WEBSITE }) {
           addToast('Failed to load orders', 'error');
         }
       })
-      .finally(() => { if (!silent) setLoading(false); });
+      .finally(() => { if (website ? isLatest() : !silent) setLoading(false); });
   }, [statusTab, fromDate, toDate, debouncedSearch, page, pageSize, addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);

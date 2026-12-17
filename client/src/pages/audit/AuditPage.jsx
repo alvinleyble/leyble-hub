@@ -222,7 +222,7 @@ export default function AuditPage({ website = WEBSITE } = {}) {
         if (!website) addToast('Offline and this device has no audit log saved yet — connect once to set it up.', 'error');
         else if (isLatest()) setInventoryRead({ ...NOT_READ, error: err?.message || 'Failed to load the audit log.' });
       })
-      .finally(() => { if (!silent) setLoading(false); });
+      .finally(() => { if (website ? isLatest() : !silent) setLoading(false); });
   }, [productId, actionType, fromDate, toDate, hasFilters, addToast, website, startInventoryRead]);
 
   useEffect(() => { if (tab === 'inventory') load(); }, [tab, load]);
@@ -260,7 +260,7 @@ export default function AuditPage({ website = WEBSITE } = {}) {
         if (!website) addToast('Offline and this device has no activity log saved yet — connect once to set it up.', 'error');
         else if (isLatest()) setActivityRead({ ...NOT_READ, error: err?.message || 'Failed to load the activity log.' });
       })
-      .finally(() => { if (!silent) setActivityLoading(false); });
+      .finally(() => { if (website ? isLatest() : !silent) setActivityLoading(false); });
   }, [entityType, activityFromDate, activityToDate, hasActivityFilters, addToast, website, startActivityRead]);
 
   useEffect(() => { if (tab === 'activity') loadActivity(); }, [tab, loadActivity]);

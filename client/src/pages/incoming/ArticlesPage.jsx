@@ -270,7 +270,7 @@ export default function ArticlesPage({ website = WEBSITE } = {}) {
         if (website) { if (isLatest()) setLoadError(err?.message || 'Failed to load the articles.'); }
         else if (!silent) addToast('Offline, and this device has not read the Coca-Cola articles yet. Connect once to see them.', 'error');
       })
-      .finally(() => { if (!silent) setLoading(false); });
+      .finally(() => { if (website ? isLatest() : !silent) setLoading(false); });
   }, [addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);

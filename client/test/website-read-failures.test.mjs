@@ -772,6 +772,43 @@ for (const [name, Page, path, lineId, shows] of LISTS) {
   });
 }
 
+// A server whose every read under `path` gets no answer. The returned function ends the
+// oldest one still waiting, as a read that got no answer in time.
+function everyReadWaits(path) {
+  const waiting = [];
+  api.get = async (asked) => {
+    if (asked.startsWith(path)) return new Promise((_, reject) => { waiting.push(() => reject(FAILURES[1][1]())); });
+    return served(asked);
+  };
+  return () => act(async () => { waiting.shift()(); });
+}
+
+// A number of the list's own rows or pages. A filter's "(0)" is not one: Incoming
+// Supplies shows its filters, counts and all, while its list is being read.
+const STATES_ROWS = /Showing \d|Page \d+ of|\d+ (products?|entr(y|ies)) /;
+
+for (const [name, Page, path, lineId] of LISTS) {
+  test(`${name} on the website: a read that fails while a newer one still waits says nothing until that one is back`, async () => {
+    const failOldest = everyReadWaits(path);
+    const view = page(Page, true);
+    await settle(80);
+    await act(async () => { await refreshApp({ waitCapMs: 20 }); });
+    await settle(80);
+
+    await failOldest();
+    await settle(80);
+    assert.equal($(lineId), null, 'the newer read has not come back');
+    assert.doesNotMatch(view.text(), SAYS_EMPTY);
+    assert.doesNotMatch(view.text(), STATES_ROWS);
+
+    await failOldest();
+    await settle(80);
+    assert.equal($(lineId)?.textContent, WEBSITE_NO_ANSWER_MESSAGE);
+    assert.doesNotMatch(view.text(), SAYS_EMPTY);
+    view.unmount();
+  });
+}
+
 test('Customers on the website with a copy held: a read that fails late puts no held copy over the newer rows', async () => {
   await nativeStore.setJson(CUSTOMERS_KEY, [OTHER]);
   const failLate = firstReadWaits('/customers');
