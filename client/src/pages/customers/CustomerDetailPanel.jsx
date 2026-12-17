@@ -48,10 +48,9 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
   const [saving, setSaving]         = useState(false);
   const [mergeOpen, setMergeOpen]   = useState(false);
   const [fromCache, setFromCache]   = useState(false);
-  // The website only: the one line a failed read left. Of the customer with no copy held,
-  // in place of the customer; of the order history, or of the saved prices, in its section.
+  // The website only: the one line a failed read left. Of the customer (its order history
+  // comes with it), in place of the customer; of the saved prices, in their section.
   const [loadError, setLoadError]     = useState('');
-  const [ordersError, setOrdersError] = useState('');
   const [pricesError, setPricesError] = useState('');
 
   const [customPrices, setCustomPrices]     = useState([]);
@@ -88,8 +87,6 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
       .then(async (data) => {
         setCustomer(data);
         setOrders(data.orders ?? []);
-        setOrdersError('');
-        if (website) setFromCache(false);
         {
           const seeded = {
             name:          data.name,
@@ -110,8 +107,9 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
       .catch(async (err) => {
         // ADR 0015 §7 — the directory this device already holds answers "what's her
         // address" during an outage. Order history and saved prices still need the
-        // server; the profile itself does not.
-        const held = (await getCachedEntity('customers'))
+        // server; the profile itself does not. The website keeps no copy (ADR 0027): its
+        // failed read says its line in place of the customer.
+        const held = website ? null : (await getCachedEntity('customers'))
           .find((c) => String(c.id) === String(customerId));
         if (website && !isLatest()) return;
         if (!held) {
@@ -125,7 +123,6 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
         }
         setCustomer(held);
         setOrders([]);
-        if (website) setOrdersError(err?.message || 'Failed to load orders.');
         setFromCache(true);
         {
           const seeded = {
@@ -230,8 +227,9 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
       try {
         const prods = await api.get('/products');
         setProducts(prods);
-      } catch {
-        addToast('Failed to load products.', 'error');
+      } catch (err) {
+        // The website says the read's own line (ADR 0027).
+        addToast(website ? (err?.message || 'Failed to load products.') : 'Failed to load products.', 'error');
         return;
       }
     }
@@ -331,11 +329,9 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
                 {customerTypeLabel(customer?.customer_type)}
               </span>
               {customer?.is_active === false && <TagBadge kind="inactive" />}
-              {!ordersError && (
-                <span className="text-sm text-slate-600 ml-auto">
-                  {(orders || []).length} order{(orders || []).length !== 1 ? 's' : ''}
-                </span>
-              )}
+              <span className="text-sm text-slate-600 ml-auto">
+                {(orders || []).length} order{(orders || []).length !== 1 ? 's' : ''}
+              </span>
             </div>
 
             {/* ── Details: read first, Edit to change (design standard Q13) ── */}
@@ -581,11 +577,9 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
             {/* ── Order history ─────────────────────────────────── */}
             <div className="px-6 py-5">
               <p className="text-sm font-bold text-slate-600 uppercase tracking-wide mb-4">
-                Order History{ordersError ? '' : ` (${(orders || []).length})`}
+                Order History ({(orders || []).length})
               </p>
-              {ordersError ? (
-                <p role="alert" data-testid="customer-orders-error" className="text-sm text-slate-700">{ordersError}</p>
-              ) : (orders || []).length === 0 ? (
+              {(orders || []).length === 0 ? (
                 <p className="text-sm text-slate-500">No orders yet.</p>
               ) : (
                 <ol className="space-y-3">

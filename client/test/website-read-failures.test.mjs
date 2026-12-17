@@ -3,9 +3,9 @@
 // always says so, and never says or implies that there is nothing: with no copy held it
 // says one short line where the list would be, worded as the website words a read
 // (config/website.js), never the tablet's "connect once to set it up", and no count
-// beside it; with a copy held, the copy shows under "No connection · Showing the last
-// copy held". Each screen is driven through its explicit `website` argument, and its
-// tablet side is pinned unchanged.
+// beside it. The website keeps no copies ("just no connection", the owner, 2026-12-17):
+// a copy left in the browser from before is never shown either. Each screen is driven
+// through its explicit `website` argument, and its tablet side is pinned unchanged.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { render, React, act } from './render.mjs';
@@ -33,7 +33,8 @@ const AuditPage = (await import('../src/pages/audit/AuditPage.jsx')).default;
 const ArticlesPage = (await import('../src/pages/incoming/ArticlesPage.jsx')).default;
 const IncomingPage = (await import('../src/pages/incoming/IncomingPage.jsx')).default;
 const ToEnterPage = (await import('../src/pages/incoming/ToEnterPage.jsx')).default;
-const { WEBSITE_OFFLINE_BANNER } = await import('../src/components/ui/OfflineBanner.jsx');
+// The held-copy line, as the website once worded it and as the shared banner does.
+const SAYS_HELD_COPY = /last copy held|Viewing offline data|Last updated/;
 
 const settle = (ms = 40) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 const $ = (id) => document.body.querySelector(`[data-testid="${id}"]`);
@@ -114,13 +115,23 @@ beforeEach(async () => {
   api.del = async () => ({});
 });
 
+// Every page a test mounted is taken down after it, so a test that fails half-way
+// leaves nothing on the page for the next one to read.
+const mounted = [];
+
 afterEach(() => {
+  for (const view of mounted.splice(0)) { try { view.unmount(); } catch { /* already down */ } }
+  document.body.innerHTML = '';
   Object.assign(api, saved);
   localStorage.clear();
 });
 
 const failingWith = (make) => { api.get = async () => { throw make(); }; };
-const mount = (element) => render(React.createElement(ToastProvider, null, element));
+const mount = (element) => {
+  const view = render(React.createElement(ToastProvider, null, element));
+  mounted.push(view);
+  return view;
+};
 const page = (Page, website) => mount(React.createElement(Page, { website }));
 const orderForm = (editOrder, website) => mount(React.createElement(OrderCreateModal, {
   editOrder, website, onClose: () => {}, onSaved: () => {},
@@ -175,46 +186,45 @@ test('Inventory on the website: the line goes once a read works, and a refresh t
   view.unmount();
 });
 
-test('Inventory on the website with a copy held: the copy and its banner stay', async () => {
+test('Inventory on the website with an old copy left in the browser: the line, never the copy', async () => {
   await nativeStore.setJson(PRODUCTS_KEY, [PRODUCT]);
   failingWith(FAILURES[0][1]);
   const view = page(InventoryPage, true);
   await settle();
-  assert.match(view.text(), /Cola 200ml/);
-  assert.ok(view.text().includes(WEBSITE_OFFLINE_BANNER));
-  assert.equal($('inventory-load-error'), null);
+  assert.equal($('inventory-load-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.doesNotMatch(view.text(), /Cola 200ml/);
+  assert.doesNotMatch(document.body.textContent, SAYS_HELD_COPY);
   view.unmount();
 });
 
-test('Customers on the website with a copy held: the copy shows under the held-copy line', async () => {
+test('Customers on the website with an old copy left in the browser: the line, then the rows once a read works', async () => {
   await nativeStore.setJson(CUSTOMERS_KEY, [CUSTOMER]);
   failingWith(FAILURES[0][1]);
   const view = page(CustomersPage, true);
   await settle();
-  assert.match(view.text(), /Corner Store/);
-  assert.ok(view.text().includes(WEBSITE_OFFLINE_BANNER));
-  assert.equal($('customers-load-error'), null);
+  assert.equal($('customers-load-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.doesNotMatch(view.text(), /Corner Store/);
+  assert.doesNotMatch(document.body.textContent, SAYS_HELD_COPY);
 
   api.get = async () => [CUSTOMER];
   await act(async () => { await refreshApp(); });
   await settle();
   assert.match(view.text(), /Corner Store/);
-  assert.equal(view.text().includes(WEBSITE_OFFLINE_BANNER), false, 'a read that works takes the line away');
+  assert.equal($('customers-load-error'), null);
   view.unmount();
 });
 
-test('the customer panel on the website: the order history and the prices it could not read say so', async () => {
-  await nativeStore.setJson(CUSTOMERS_KEY, [CUSTOMER]);
+test('the customer panel on the website with an old copy left in the browser: one line in place of the customer', async () => {
+  await nativeStore.setJson(CUSTOMERS_KEY, [{ ...CUSTOMER, address: 'Old Road' }]);
   failingWith(FAILURES[0][1]);
-  const view = page(CustomersPage, true);
+  const view = mount(React.createElement(CustomerDetailPanel, {
+    customerId: 5, website: true, onClose: () => {}, onSaved: () => {},
+  }));
   await settle();
-  await view.click(view.container.querySelector('[data-testid="customers-row"]'));
-  await settle();
-  assert.equal($('customer-orders-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
-  assert.equal($('customer-prices-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.equal($('customer-load-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.doesNotMatch(document.body.textContent, /Old Road|Order History/);
   assert.doesNotMatch(document.body.textContent, SAYS_EMPTY);
-  assert.doesNotMatch(document.body.textContent, /Order History \(/);
-  assert.doesNotMatch(document.body.textContent, /\d+ order/, 'no count of orders it could not read');
+  assert.doesNotMatch(document.body.textContent, SAYS_HELD_COPY);
   view.unmount();
 });
 
@@ -223,7 +233,6 @@ test('the customer panel outside the website keeps its offline sections (Android
   api.get = async () => { throw new TypeError('Failed to fetch'); };
   const view = page(CustomersPage, false);
   await settle();
-  assert.equal(view.text().includes(WEBSITE_OFFLINE_BANNER), false);
   await view.click(view.container.querySelector('[data-testid="customers-row"]'));
   await settle();
   assert.match(document.body.textContent, /Order History \(0\)/);
@@ -308,14 +317,6 @@ async function panelSavedOnceTheServerAnswers(website) {
   return { view, setPrice };
 }
 
-test('the customer panel on the website: the held-copy line goes once a read works', async () => {
-  const { view, setPrice } = await panelSavedOnceTheServerAnswers(true);
-  assert.doesNotMatch(view.text(), SAYS_HELD_COPY);
-  assert.equal($('customer-orders-error'), null);
-  assert.equal(setPrice().disabled, false, 'what needs a connection is offered again');
-  view.unmount();
-});
-
 test('the customer panel outside the website keeps its offline line after a read works (Android unchanged)', async () => {
   const { view, setPrice } = await panelSavedOnceTheServerAnswers(false);
   assert.match(view.text(), SAYS_HELD_COPY);
@@ -393,17 +394,17 @@ for (const [what, editOrder] of [['a draft', DRAFT], ['an order\'s Edit', PENDIN
 }
 
 for (const [what, editOrder] of [['a draft', DRAFT], ['an order\'s Edit', PENDING]]) {
-  test(`${what} on the website with a copy held shows the held products under the held-copy line`, async () => {
+  test(`${what} on the website with old copies left in the browser: the line, and nothing from them`, async () => {
     await nativeStore.setJson(PRODUCTS_KEY, [PRODUCT]);
     await nativeStore.setJson(CUSTOMERS_KEY, [CUSTOMER]);
     await nativeStore.setJson(customerPricesKey(5, 'delivery'), [AGREED]);
     failingWith(FAILURES[0][1]);
     const view = orderForm(editOrder, true);
     await settle(80);
-    assert.equal($('order-held-copy')?.textContent, WEBSITE_OFFLINE_BANNER);
-    assert.match(addCard()?.getAttribute('aria-label') || '', /₱280\.00 per case/, 'the held price, not the standard one');
-    assert.equal($('order-catalogue-error'), null);
-    assert.equal($('order-prices-error'), null);
+    assert.equal($('order-catalogue-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+    assert.equal(addCard(), undefined, 'no product from the old copy to add');
+    assert.doesNotMatch(document.body.textContent, /₱280\.00|₱300\.00/);
+    assert.doesNotMatch(document.body.textContent, SAYS_HELD_COPY);
     view.unmount();
   });
 
@@ -415,21 +416,19 @@ for (const [what, editOrder] of [['a draft', DRAFT], ['an order\'s Edit', PENDIN
       assert.equal($('order-prices-error')?.textContent, line);
       assert.equal(addCard(), undefined, 'no product to add');
       assert.doesNotMatch(document.body.textContent, /₱300\.00/, 'the standard price does not stand in');
-      assert.equal(document.body.textContent.includes(WEBSITE_OFFLINE_BANNER), false, 'no "last copy held": none is held');
+      assert.doesNotMatch(document.body.textContent, SAYS_HELD_COPY);
       assert.doesNotMatch(document.body.textContent, TABLET_WORDING);
       view.unmount();
     });
   }
 
-  test(`${what} on the website with the lists held but not the customer's prices claims no held copy`, async () => {
-    await nativeStore.setJson(PRODUCTS_KEY, [PRODUCT]);
-    await nativeStore.setJson(CUSTOMERS_KEY, [CUSTOMER]);
-    failingWith(FAILURES[0][1]);
+  test(`${what} on the website with an old copy of the customer's prices left in the browser: still no line can be added`, async () => {
+    await nativeStore.setJson(customerPricesKey(5, 'delivery'), [AGREED]);
+    api.get = serving(async () => { throw FAILURES[0][1](); });
     const view = orderForm(editOrder, true);
     await settle(80);
     assert.equal($('order-prices-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
-    assert.equal(addCard(), undefined);
-    assert.equal(document.body.textContent.includes(WEBSITE_OFFLINE_BANNER), false);
+    assert.equal(addCard(), undefined, 'the old price is not used, and nor is the standard one');
     view.unmount();
   });
 }
@@ -445,7 +444,7 @@ test('the order form on the website adds a line only once the customer\'s prices
   await act(async () => { waiting.forEach((answer) => answer([AGREED])); });
   await settle();
   assert.match(addCard()?.getAttribute('aria-label') || '', /₱280\.00 per case/);
-  assert.equal($('order-held-copy'), null, 'every read worked: no line');
+  assert.equal($('order-prices-error'), null, 'every read worked: no line');
   view.unmount();
 });
 
@@ -564,19 +563,19 @@ for (const [how, make, line] of FAILURES) {
   });
 }
 
-test('the SIV form on the website with a copy held says the held-copy line, and nothing when the read works', async () => {
+test('the SIV form on the website with an old copy left in the browser says the line, and nothing when the read works', async () => {
   await nativeStore.setJson(PRODUCTS_KEY, [PRODUCT]);
   failingWith(FAILURES[0][1]);
   const view = sivForm(true);
   await settle(80);
-  assert.equal($('siv-held-copy')?.textContent, WEBSITE_OFFLINE_BANNER);
-  assert.equal($('siv-products-error'), null);
+  assert.equal($('siv-products-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.doesNotMatch(document.body.textContent, SAYS_HELD_COPY);
   view.unmount();
 
   api.get = async (path) => (path.startsWith('/products') ? [PRODUCT] : []);
   const read = sivForm(true);
   await settle(80);
-  assert.equal($('siv-held-copy'), null);
+  assert.equal($('siv-products-error'), null);
   read.unmount();
 });
 
@@ -612,11 +611,14 @@ for (const [name, Page, lineId, tabletSays] of BACK_OFFICE) {
       const view = page(Page, true);
       await settle(80);
       assert.equal($(lineId)?.textContent, line);
-      assert.equal(document.body.textContent.split(line).length - 1, 1, 'said once: no toast beside it');
+      // The Audit Log's product filter reads the products on its own, and says its own line.
+      const filterSays = $('audit-products-error')?.textContent === line ? 1 : 0;
+      assert.equal(document.body.textContent.split(line).length - 1 - filterSays, 1, 'said once: no toast beside it');
       assert.doesNotMatch(document.body.textContent, SAYS_EMPTY);
       assert.doesNotMatch(document.body.textContent, STATES_A_COUNT);
       assert.doesNotMatch(document.body.textContent, TABLET_WORDING);
-      assert.equal(document.body.textContent.includes(WEBSITE_OFFLINE_BANNER), false, 'no "last copy held": none is held');
+      assert.doesNotMatch(document.body.textContent, /offline/i, 'nothing beside it names an offline mode');
+      assert.doesNotMatch(document.body.textContent, SAYS_HELD_COPY, 'no "last copy held": none is held');
       view.unmount();
     });
   }
@@ -631,6 +633,38 @@ for (const [name, Page, lineId, tabletSays] of BACK_OFFICE) {
   });
 }
 
+test('the Audit Log\'s product filter on the website says its line when the products cannot be read, never an empty or old list', async () => {
+  await nativeStore.setJson(PRODUCTS_KEY, [{ ...PRODUCT, sku: 'OLD-SKU' }]);
+  api.get = async (path) => {
+    if (path.startsWith('/products')) throw FAILURES[2][1]();
+    if (path.startsWith('/audit?')) return [STOCK_ROW];
+    return [];
+  };
+  const view = page(AuditPage, true);
+  await settle(80);
+  assert.equal($('audit-products-error')?.textContent, 'Database busy');
+  assert.equal(view.byLabel('Filter by product'), null, 'no list to pick from');
+  assert.doesNotMatch(document.body.textContent, /OLD-SKU/, 'no product from an old copy');
+  assert.match(view.text(), /Recount of the shelf/, 'the log itself was read');
+
+  api.get = async (path) => (path.startsWith('/products') ? [PRODUCT] : path.startsWith('/audit?') ? [STOCK_ROW] : []);
+  await act(async () => { await refreshApp(); });
+  await settle(80);
+  assert.equal($('audit-products-error'), null);
+  assert.match(view.byLabel('Filter by product')?.textContent || '', /C-8/);
+  view.unmount();
+});
+
+test('the Audit Log\'s product filter outside the website keeps the held product list (Android unchanged)', async () => {
+  await nativeStore.setJson(PRODUCTS_KEY, [PRODUCT]);
+  api.get = async () => { throw new TypeError('Failed to fetch'); };
+  const view = page(AuditPage, false);
+  await settle(80);
+  assert.equal($('audit-products-error'), null);
+  assert.match(view.byLabel('Filter by product')?.textContent || '', /C-8/);
+  view.unmount();
+});
+
 test('the Audit Log\'s activity list on the website, no copy held: one line where the list would be', async () => {
   failingWith(FAILURES[0][1]);
   const view = page(AuditPage, true);
@@ -642,22 +676,20 @@ test('the Audit Log\'s activity list on the website, no copy held: one line wher
   view.unmount();
 });
 
-test('the Audit Log on the website: a list with no copy held shows no held-copy line left by the other list', async () => {
-  await writeBackOfficeCache(AUDIT_INVENTORY_CACHE, []);
+test('the Audit Log on the website with an old copy left in the browser: each list says its line, never the copy', async () => {
+  await writeBackOfficeCache(AUDIT_INVENTORY_CACHE, [{ id: 30, product_name: 'Old Row', action_type: 'manual_adjustment',
+    delta: 1, previous_value: 1, new_value: 2, reason: 'Old reason', created_at: '2026-12-01T02:00:00.000Z' }]);
   failingWith(FAILURES[0][1]);
   const view = page(AuditPage, true);
   await settle(80);
-  const heldCopyLine = () => view.container.querySelector('[role="status"]')?.textContent || '';
-  assert.match(heldCopyLine(), /Last updated/, 'the stock list is a held copy, and says when it was read');
+  assert.equal($('audit-load-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
+  assert.doesNotMatch(document.body.textContent, /Old reason/);
+  assert.doesNotMatch(document.body.textContent, SAYS_HELD_COPY);
 
   await view.click($('audit-tab-activity'));
   await settle(80);
   assert.equal($('audit-activity-load-error')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
-  assert.equal(heldCopyLine(), '', 'no held-copy line: none is held of this list');
-
-  await view.click($('audit-tab-inventory'));
-  await settle(80);
-  assert.match(heldCopyLine(), /Last updated/, 'back on the held list, its line is back');
+  assert.doesNotMatch(document.body.textContent, SAYS_HELD_COPY);
   view.unmount();
 });
 
@@ -731,7 +763,7 @@ test('the Audit Log on the website: the activity list\'s read failing late leave
   view.unmount();
 });
 
-test('the Audit Log on the website: a held copy of one list answering late puts no held-copy line over the other', async () => {
+test('the Audit Log on the website: an old copy of one list puts no held-copy line over the other when its read fails late', async () => {
   await writeBackOfficeCache(AUDIT_INVENTORY_CACHE, [STOCK_ROW]);
   const failLate = auditWithOneReadWaiting('stock');
   const view = page(AuditPage, true);
@@ -805,8 +837,6 @@ function served(path) {
   if (path.startsWith('/incoming/photo-sets')) return { sets: [] };
   return [];
 }
-// The held-copy line, as the website words it and as the shared banner does in a test.
-const SAYS_HELD_COPY = /last copy held|Viewing offline data|Last updated/;
 
 // Each list, the read that waits, the line a failed read leaves, and what the server's
 // answer puts on screen.

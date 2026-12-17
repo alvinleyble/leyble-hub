@@ -24,8 +24,10 @@ import { candidatesFor } from './articleCandidates.js';
 // `questions`: [{ key, article_no, description, product_id? }] — one per article.
 // `suggestions`: the suggested pairs (loadArticleSuggestions), or nothing.
 // `onAnswer(answers)`: { [key]: productId } once every question has an answer.
+// `listError`: the website only (ADR 0027): the line the products' read left when it
+// failed. It stands in place of the questions, and nothing can be answered.
 export default function ArticleMatchModal({
-  questions, products, suggestions = null, onAnswer, onClose, title, confirmLabel,
+  questions, products, suggestions = null, onAnswer, onClose, title, confirmLabel, listError = '',
 }) {
   const [answers, setAnswers] = useState(() => Object.fromEntries(
     questions.map((q) => [q.key, q.product_id ? String(q.product_id) : ''])
@@ -56,7 +58,10 @@ export default function ArticleMatchModal({
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-5">
-          {questions.map((q, qi) => {
+          {listError && (
+            <p role="alert" data-testid="siv-match-list-error" className="text-base text-slate-700">{listError}</p>
+          )}
+          {!listError && questions.map((q, qi) => {
             const chosen = productById.get(answers[q.key]);
             const candidates = offered[q.key] || [];
             const chosenOffered = candidates.some((c) => String(c.product.id) === answers[q.key]);
@@ -144,7 +149,7 @@ export default function ArticleMatchModal({
 
         <div className="flex gap-3 justify-end px-6 py-4 border-t border-slate-400 shrink-0">
           <Button variant="secondary" onClick={onClose}>Back to the SIV</Button>
-          <Button onClick={() => onAnswer(answers)} disabled={!allAnswered} data-testid="siv-match-remember">
+          <Button onClick={() => onAnswer(answers)} disabled={!allAnswered || Boolean(listError)} data-testid="siv-match-remember">
             {confirmLabel || 'Remember and confirm'}
           </Button>
         </div>

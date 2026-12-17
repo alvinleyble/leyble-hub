@@ -2,6 +2,7 @@ import { api } from '../api/client.js';
 import { loadWithCache, SIV_LIST_CACHE } from './backOfficeCache.js';
 import { paperNumberKey } from '../utils/sivTotals.js';
 import { sivSummary } from '../utils/sivReturns.js';
+import { WEBSITE } from '../config/website.js';
 
 // The list by SIV, the rows of Incoming Supplies' first screen (pages/incoming/
 // SivSheet.jsx): one row per live SIV with its Delivery No, the day the truck came, the
@@ -63,13 +64,13 @@ export function mergeSivRows(serverRows = [], waiting = [], truckDayFor = () => 
 }
 
 /**
- * The server's rows, or the copy held last. The waiting SIVs (queuedPapers().sivs) are
- * merged in by the caller with mergeSivRows.
+ * The server's rows, or the copy held last (on the website, ADR 0027: never a copy). The
+ * waiting SIVs (queuedPapers().sivs) are merged in by the caller with mergeSivRows.
  * @returns {Promise<{rows:object[], fromCache:boolean, cachedAt:string|null, error?:Error}>}
  */
-export async function loadSivList() {
+export async function loadSivList({ website = WEBSITE } = {}) {
   try {
-    const out = await loadWithCache(SIV_LIST_CACHE, () => api.get('/incoming/sivs'), { dateField: 'received_at' });
+    const out = await loadWithCache(SIV_LIST_CACHE, () => api.get('/incoming/sivs'), { dateField: 'received_at', website });
     return { rows: Array.isArray(out.data) ? out.data : [], fromCache: out.fromCache, cachedAt: out.cachedAt };
   } catch (error) {
     return { rows: [], fromCache: true, cachedAt: null, error }; // nothing held and no connection: only what waits here

@@ -23,7 +23,6 @@ import { formatPeso } from '../../utils/money';
 import { parseCustomerEntry } from '../../utils/customerEntry';
 import { orderCustomerMatches, isExistingOrderCustomer } from '../../utils/customerSearch';
 import { WEBSITE } from '../../config/website';
-import { WEBSITE_OFFLINE_BANNER } from '../../components/ui/OfflineBanner';
 
 // Money on screen: the shared formatter (design standard Q15) — "−₱96.00", not "₱-96.00".
 const PHP = formatPeso;
@@ -43,7 +42,7 @@ const isLocalCustomer = (id) => typeof id === 'string' && id.startsWith('local-'
 function CustomerAndOrderTypeFields({
   activeCustomers, selectedCustomer, onSelectCustomer, onQueryChange,
   onCreateCustomer, creatingCustomer, customPrices, orderType, setOrderType,
-  isEdit, customerError,
+  isEdit, customerError, listError = '',
 }) {
   return (
     <>
@@ -57,7 +56,7 @@ function CustomerAndOrderTypeFields({
           minChars={1}
           onSelect={onSelectCustomer}
           onQueryChange={onQueryChange}
-          onCreate={onCreateCustomer}
+          onCreate={listError ? undefined : onCreateCustomer}
           isCreateDuplicate={isExistingOrderCustomer}
           creating={creatingCustomer}
           renderCreate={(query) => {
@@ -70,7 +69,7 @@ function CustomerAndOrderTypeFields({
             );
           }}
           placeholder="Search or type a new customer name…"
-          emptyText="No customers match."
+          emptyText={listError || 'No customers match.'}
           aria-label="Customer"
           renderRow={(c) => (
             <>
@@ -160,19 +159,15 @@ export default function OrderCreateModal({
   const [customers, setCustomers]               = useState([]);
   const [products, setProducts]                 = useState([]);
   const [activePersonnel, setActivePersonnel]   = useState([]);
-  // The website only (ADR 0027 #15): the one line the lists' read left when it failed
-  // and no copy is held, shown where the product list would be.
+  // The website only (ADR 0027): the one line the lists' read left when it failed,
+  // shown where the product list would be. The website keeps no copy to show instead.
   const [catalogueError, setCatalogueError]     = useState('');
-  // The website only: the lists, or this customer's prices, are a held copy after a
-  // read that failed.
-  const [catalogueHeld, setCatalogueHeld]       = useState(false);
-  const [pricesHeld, setPricesHeld]             = useState(false);
   // The website only: this customer's prices are being read; and the one line their
-  // read left when it failed and no copy is held, shown where the products would be.
+  // read left when it failed, shown where the products would be.
   const [pricesReading, setPricesReading]       = useState(false);
   const [pricesError, setPricesError]           = useState('');
-  // On the website a line is added, or priced again, only from prices that were read
-  // or are held: never at the standard price in their place.
+  // On the website a line is added, or priced again, only from prices that were read:
+  // never at the standard price in their place.
   const pricesUnread = pricesReading || Boolean(pricesError);
   const [loading, setLoading]                   = useState(true);
   const [saving, setSaving]                     = useState(false);
@@ -299,7 +294,7 @@ export default function OrderCreateModal({
   // an existing order's assigned personnel still needs their full_name resolved here
   // so it round-trips unchanged on save (see assignedPersonnel below).
   useEffect(() => {
-    Promise.all([loadCatalogue(), queuedCustomersFromOutbox()])
+    Promise.all([loadCatalogue({ website }), queuedCustomersFromOutbox()])
       .then(([{ products: prods, customers: served, personnel: pers, fromCache, error }, queued]) => {
         // Slice 3.2 — a customer added from the Customers directory while offline is
         // queued in the outbox, not on the server, so the catalogue above cannot know
@@ -327,7 +322,6 @@ export default function OrderCreateModal({
         setCustomers(custs);
         setProducts(prods);
         setActivePersonnel(pers);
-        setCatalogueHeld(fromCache && prods.length > 0);
 
         // The one corner D16 accepts: a device that has never synced and has no line
         // now holds nothing to sell. Say so plainly rather than showing a blank grid.
@@ -358,20 +352,18 @@ export default function OrderCreateModal({
     // fetch them from, since it has no real id yet); default to base wholesale prices.
     if (!customerId || isLocalCustomer(customerId)) {
       setCustomPrices({});
-      setPricesHeld(false);
       setPricesError('');
       setPricesReading(false);
       return;
     }
     let cancelled = false;
     setPricesReading(website);
-    loadCustomerPrices(customerId, orderType)
+    loadCustomerPrices(customerId, orderType, { website })
       .then(({ prices, fromCache, held, error }) => {
         if (cancelled) return;
         const map = {};
         prices.forEach((p) => { map[p.product_id] = p; });
         setCustomPrices(map);
-        setPricesHeld(Boolean(fromCache && held));
         setPricesError(website && fromCache && !held ? error?.message || 'Failed to load prices.' : '');
         setPricesReading(false);
       })
@@ -390,8 +382,8 @@ export default function OrderCreateModal({
     // must never even ask.
     if (isLocalCustomer(id)) return false;
     const [delivery, pickup] = await Promise.all([
-      loadCustomerPrices(id, 'delivery'),
-      loadCustomerPrices(id, 'pickup'),
+      loadCustomerPrices(id, 'delivery', { website }),
+      loadCustomerPrices(id, 'pickup', { website }),
     ]);
     return hasCustomPricing(delivery.prices) || hasCustomPricing(pickup.prices);
   };
@@ -1152,12 +1144,6 @@ export default function OrderCreateModal({
             </div>
           )}
 
-          {website && (catalogueHeld || pricesHeld) && !catalogueError && !pricesError && (
-            <div className="shrink-0 border-b border-amber-300 bg-amber-50 px-6 py-3 text-sm font-semibold text-amber-900" role="status" data-testid="order-held-copy">
-              {WEBSITE_OFFLINE_BANNER}
-            </div>
-          )}
-
           {loading ? (
             <div className="flex-1 flex items-center justify-center"><Spinner size="lg" /></div>
           ) : (
@@ -1186,6 +1172,7 @@ export default function OrderCreateModal({
                         setOrderType={setOrderType}
                         isEdit={isEdit}
                         customerError={errors.customer}
+                        listError={catalogueError}
                       />
                     </div>
                   ) : (
@@ -1282,6 +1269,7 @@ export default function OrderCreateModal({
                     setOrderType={setOrderType}
                     isEdit={isEdit}
                     customerError={errors.customer}
+                    listError={catalogueError}
                   />
                 </div>
 

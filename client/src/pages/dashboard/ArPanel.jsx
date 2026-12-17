@@ -80,13 +80,16 @@ function Lines({ lines }) {
 
 /**
  * @param {object|null} ar  arForNow(GET /dashboard/ar), or null when none could be had
+ * @param {string} [error]  the website only: the line the AR's read left when it failed
  * @param {Function} [onRead]  the website only: a reading has ended, load the tab again
  */
-export default function ArPanel({ ar, onRead, website = WEBSITE }) {
+export default function ArPanel({ ar, error = '', onRead, website = WEBSITE }) {
   if (!ar) {
     return (
       <section className={CARD} data-testid="dashboard-ar-unavailable">
-        <p className="px-5 py-10 text-center text-slate-600 text-base">The AR check shows when online.</p>
+        <p className="px-5 py-10 text-center text-slate-600 text-base">
+          {website && error ? error : 'The AR check shows when online.'}
+        </p>
       </section>
     );
   }

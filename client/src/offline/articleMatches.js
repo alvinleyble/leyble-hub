@@ -4,6 +4,7 @@ import {
 } from './backOfficeCache.js';
 import { listRecords } from './outbox.js';
 import { articleKey } from '../utils/sivTotals.js';
+import { WEBSITE } from '../config/website.js';
 
 // Article number → our product, for SIV entry (migration 053).
 //
@@ -46,15 +47,18 @@ function matchesFromQueued(records) {
 /**
  * @returns {Promise<Map<string, object>>} article_key → match row
  *   ({ article_no, description, product_id, product_name?, sku?, unit? }).
- *   Never throws: with no connection and nothing held it is simply empty, and every
- *   article is asked about.
+ *   Never throws on a tablet: with no connection and nothing held it is simply empty, and
+ *   every article is asked about. On the website (ADR 0027) nothing is held, and a read
+ *   that fails throws: an empty list there would ask about every article as if none had
+ *   ever been matched.
  */
-export async function loadArticleMatches() {
+export async function loadArticleMatches({ website = WEBSITE } = {}) {
   let rows = [];
   try {
-    const { data } = await loadWithCache(ARTICLE_MATCHES_CACHE, () => api.get('/incoming/article-matches'));
+    const { data } = await loadWithCache(ARTICLE_MATCHES_CACHE, () => api.get('/incoming/article-matches'), { website });
     rows = Array.isArray(data) ? data : [];
-  } catch {
+  } catch (err) {
+    if (website) throw err;
     const held = await readBackOfficeCache(ARTICLE_MATCHES_CACHE).catch(() => null);
     rows = Array.isArray(held?.value) ? held.value : [];
   }
@@ -81,13 +85,14 @@ export function matchFor(matches, articleNo) {
  *   ({ article_no, description, product_id, note, product_name?, sku? }). Never throws:
  *   with nothing held (or a server that does not know suggestions yet) it is empty.
  */
-export async function loadArticleSuggestions() {
+export async function loadArticleSuggestions({ website = WEBSITE } = {}) {
   let rows = [];
   try {
-    const { data } = await loadWithCache(ARTICLE_SUGGESTIONS_CACHE, () => api.get('/incoming/article-suggestions'));
+    const { data } = await loadWithCache(ARTICLE_SUGGESTIONS_CACHE, () => api.get('/incoming/article-suggestions'), { website });
     rows = Array.isArray(data) ? data : [];
   } catch {
-    const held = await readBackOfficeCache(ARTICLE_SUGGESTIONS_CACHE).catch(() => null);
+    // Only offers: on the website, none when they could not be read.
+    const held = await readBackOfficeCache(ARTICLE_SUGGESTIONS_CACHE, { website }).catch(() => null);
     rows = Array.isArray(held?.value) ? held.value : [];
   }
   const answered = matchesFromQueued(await listRecords().catch(() => []));

@@ -25,7 +25,6 @@ import { handleStaleOrderWrite, orderStatusLabel } from './orderConcurrency.js';
 import { useShowEverything } from '../../config/showEverything';
 import { WEBSITE } from '../../config/website';
 import useLatestRead from '../../utils/useLatestRead';
-import { WEBSITE_OFFLINE_BANNER } from '../../components/ui/OfflineBanner';
 import {
   listRecords, subscribeOutbox, getReceipt, listReceipts, putOrderSnapshot,
   loadParkedOrders, discardLocalDraft,
@@ -150,8 +149,6 @@ export default function OrdersPage({ website = WEBSITE }) {
   // Slice 3.2 — true when the table below is being served from this device's own
   // synced order history because the server could not be reached.
   const [fromLocalHistory, setFromLocalHistory] = useState(false);
-  // True when the parked-drafts banner below reads from the held copy of the drafts.
-  const [draftsHeld, setDraftsHeld] = useState(false);
   const [statusTab, setStatusTab] = useState('all');
   const { showEverything } = useShowEverything();
   const statusTabs = useMemo(
@@ -280,7 +277,7 @@ export default function OrdersPage({ website = WEBSITE }) {
     // cached copy when it does not, unioned either way with the drafts this device
     // parked itself and still holds.
     if (statusTab === 'draft') {
-      return loadParkedOrders()
+      return loadParkedOrders({ website })
         .then(({ drafts: parked, fromCache, error }) => {
           if (website && fromCache && !isLatest()) return;
           if (website && fromCache && parked.length === 0) { showReadFailure(error); return; }
@@ -358,11 +355,10 @@ export default function OrdersPage({ website = WEBSITE }) {
   // device's synced order history, which by construction never contains a draft.
   const loadDrafts = useCallback(() => {
     const isLatest = startDraftsRead();
-    return loadParkedOrders()
+    return loadParkedOrders({ website })
       .then(({ drafts: parked, fromCache }) => {
         if (website && fromCache && !isLatest()) return;
         setDrafts(parked);
-        setDraftsHeld(fromCache);
       })
       .catch(() => setDrafts([]));
   }, [website, startDraftsRead]);
@@ -725,12 +721,12 @@ export default function OrdersPage({ website = WEBSITE }) {
 
       {/* Slice 3.2 — calm, factual, and never a blocker: the table below IS the real
           directory, just served from this device (ADR 0015 §9's banner tone). */}
-      {(fromLocalHistory || (website && draftsHeld && showParkedDrafts)) && (
+      {fromLocalHistory && (
         <div className={`${SECTION_GAP} flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3
                         text-base font-medium text-amber-900`}>
           <NavIcon name="clock" className="w-5 h-5 shrink-0" />
           <span>
-            {website ? WEBSITE_OFFLINE_BANNER : statusTab === 'draft'
+            {statusTab === 'draft'
               ? "Offline — showing the drafts this device holds. Only drafts started here can be opened or edited."
               : "Offline — showing this device's saved order history. Status changes need a connection."}
           </span>

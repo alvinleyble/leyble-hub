@@ -66,10 +66,29 @@ function Latest({ row }) {
   );
 }
 
-/** Pair an article (or change its pair), with the plain warning above the Save button. */
-export function PairDialog({ row, products, onClose, onSaved }) {
+/**
+ * Pair an article (or change its pair), with the plain warning above the Save button.
+ * On the website (ADR 0027) the dialog reads our products itself when it opens, and a
+ * read that fails says its line where the picker would be: never a list that is empty
+ * or old.
+ */
+export function PairDialog({ row, products: given, onClose, onSaved, website = WEBSITE }) {
   const { addToast } = useToast();
-  const [chosen, setChosen] = useState(() => (row.match ? products.find((p) => String(p.id) === String(row.match.product_id)) || null : null));
+  const [read, setRead] = useState(() => (website ? { loading: true, products: [], error: '' } : null));
+  useEffect(() => {
+    if (!website) return undefined;
+    let live = true;
+    api.get('/products')
+      .then((rows) => { if (live) setRead({ loading: false, products: (rows || []).filter((p) => p.is_active), error: '' }); })
+      .catch((err) => { if (live) setRead({ loading: false, products: [], error: err?.message || 'Failed to load products.' }); });
+    return () => { live = false; };
+  }, [website]);
+  const products = read ? read.products : given;
+  const pairedOf = (list) => (row.match ? list.find((p) => String(p.id) === String(row.match.product_id)) || null : null);
+  const [chosen, setChosen] = useState(() => pairedOf(products));
+  useEffect(() => {
+    if (read && !read.loading) setChosen((c) => c || pairedOf(read.products));
+  }, [read]); // eslint-disable-line react-hooks/exhaustive-deps
   const [saving, setSaving] = useState(false);
   const changing = Boolean(row.match);
   const unchanged = changing && chosen && String(chosen.id) === String(row.match.product_id);
@@ -104,24 +123,30 @@ export function PairDialog({ row, products, onClose, onSaved }) {
           {changing && (
             <p className="text-base text-slate-800">Now paired with <span className="font-semibold">{productLabel(row.match)}</span>.</p>
           )}
-          <FormField label="Our product">
-            <Combobox
-              items={products}
-              match={productMatches}
-              value={chosen}
-              displayValue={(p) => (p ? `${p.sku ? `${p.sku} · ` : ''}${p.name}` : '')}
-              onSelect={setChosen}
-              placeholder="Search our products…"
-              inlineDropdown
-              autoFocus
-              renderRow={(p) => (
-                <span className="flex flex-col">
-                  <span className="font-semibold text-slate-900">{p.sku || p.name}</span>
-                  {p.sku && <span className="text-sm text-slate-600">{p.name}</span>}
-                </span>
-              )}
-            />
-          </FormField>
+          {read?.loading ? (
+            <div className="flex justify-center py-6"><Spinner /></div>
+          ) : read?.error ? (
+            <p role="alert" data-testid="pair-products-error" className="text-base text-slate-700">{read.error}</p>
+          ) : (
+            <FormField label="Our product">
+              <Combobox
+                items={products}
+                match={productMatches}
+                value={chosen}
+                displayValue={(p) => (p ? `${p.sku ? `${p.sku} · ` : ''}${p.name}` : '')}
+                onSelect={setChosen}
+                placeholder="Search our products…"
+                inlineDropdown
+                autoFocus
+                renderRow={(p) => (
+                  <span className="flex flex-col">
+                    <span className="font-semibold text-slate-900">{p.sku || p.name}</span>
+                    {p.sku && <span className="text-sm text-slate-600">{p.name}</span>}
+                  </span>
+                )}
+              />
+            </FormField>
+          )}
           <p className="p-3 rounded-lg border border-amber-400 bg-amber-50 text-base text-amber-950" data-testid="pair-warning">
             {PAIR_WARNING}
           </p>
@@ -138,7 +163,7 @@ export function PairDialog({ row, products, onClose, onSaved }) {
 }
 
 /** One article opened: its pair, the graph and the dated list. */
-export function ArticlePanel({ row, products, readOnly, onClose, onChanged }) {
+export function ArticlePanel({ row, products, readOnly, onClose, onChanged, website = WEBSITE }) {
   const { addToast } = useToast();
   const [pairing, setPairing] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -151,11 +176,11 @@ export function ArticlePanel({ row, products, readOnly, onClose, onChanged }) {
     let live = true;
     setPaired(null);
     if (pairedId === null) return undefined;
-    loadProductPriceHistory(pairedId)
+    loadProductPriceHistory(pairedId, { website })
       .then((res) => { if (live) setPaired(res.data); })
       .catch(() => {});
     return () => { live = false; };
-  }, [pairedId]);
+  }, [pairedId, website]);
   const history = useMemo(
     () => articleHistory(row, { paired: paired && String(paired.product?.id) === String(pairedId) ? paired : null }),
     [row, paired, pairedId],
@@ -226,7 +251,7 @@ export function ArticlePanel({ row, products, readOnly, onClose, onChanged }) {
       </div>
 
       {pairing && (
-        <PairDialog row={row} products={products} onClose={() => setPairing(false)}
+        <PairDialog row={row} products={products} website={website} onClose={() => setPairing(false)}
                     onSaved={() => { setPairing(false); onChanged(); }} />
       )}
       {removing && (
@@ -250,7 +275,7 @@ export default function ArticlesPage({ website = WEBSITE } = {}) {
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt] = useState(null);
   const [loading, setLoading] = useState(true);
-  // The website only: the one line a failed read left when no copy is held, shown where
+  // The website only: the one line a failed read left (no copy is kept), shown where
   // the list would be.
   const [loadError, setLoadError] = useState('');
   const [query, setQuery] = useState('');
@@ -261,7 +286,7 @@ export default function ArticlesPage({ website = WEBSITE } = {}) {
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) setLoading(true);
     const isLatest = startRead();
-    return loadArticlePrices()
+    return loadArticlePrices({ website })
       .then((res) => {
         if (website && res.fromCache && !isLatest()) return;
         setData(res.data); setFromCache(res.fromCache); setCachedAt(res.cachedAt); setLoadError('');
@@ -274,13 +299,16 @@ export default function ArticlesPage({ website = WEBSITE } = {}) {
   }, [addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
+  // The pair dialog's products. The website reads them when the dialog opens (PairDialog)
+  // and keeps no copy to fall back to (ADR 0027).
   useEffect(() => {
+    if (website) return;
     api.get('/products')
       .then((rows) => rows.filter((p) => p.is_active))
       .catch(() => getCachedProducts())
       .then(setProducts)
       .catch(() => {});
-  }, []);
+  }, [website]);
   useRefreshListener(() => load({ silent: true }));
 
   const rows = useMemo(() => (data ? articleRows(data) : []), [data]);
@@ -371,6 +399,7 @@ export default function ArticlesPage({ website = WEBSITE } = {}) {
         <ArticlePanel
           row={opened}
           products={products}
+          website={website}
           readOnly={readOnly}
           onClose={() => setOpenKey(null)}
           onChanged={() => load({ silent: true })}

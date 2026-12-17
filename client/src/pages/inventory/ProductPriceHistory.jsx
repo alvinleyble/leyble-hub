@@ -5,6 +5,7 @@ import PriceChart from '../../components/priceHistory/PriceChart.jsx';
 import PriceHistoryList from '../../components/priceHistory/PriceHistoryList.jsx';
 import { loadProductPriceHistory } from '../../offline/priceHistory.js';
 import { productHistory } from '../../utils/priceHistory.js';
+import { WEBSITE } from '../../config/website';
 
 // "Price history" on a product in Inventory: Coca-Cola's MSRP and Discounted MSRP from
 // the SIVs entered under this product, beside Our price — the product's own listed
@@ -12,20 +13,23 @@ import { productHistory } from '../../utils/priceHistory.js';
 // "Show everything" is set, like the rest of Incoming.
 //
 // Readable without a connection from the copy this device held the last time this
-// product's history was opened (behind the banner naming its age).
+// product's history was opened (behind the banner naming its age). The website keeps no
+// copy (ADR 0027): there a read that fails says its line.
 
-export default function ProductPriceHistory({ productId, listedPrice }) {
-  const [state, setState] = useState({ loading: true, data: null, fromCache: false, cachedAt: null, failed: false });
+export default function ProductPriceHistory({ productId, listedPrice, website = WEBSITE }) {
+  const [state, setState] = useState({ loading: true, data: null, fromCache: false, cachedAt: null, failed: false, reason: '' });
 
   useEffect(() => {
     let live = true;
     setState((s) => ({ ...s, loading: !s.data }));
-    loadProductPriceHistory(productId)
-      .then((res) => { if (live) setState({ loading: false, failed: false, ...res }); })
-      .catch(() => { if (live) setState({ loading: false, data: null, fromCache: false, cachedAt: null, failed: true }); });
+    loadProductPriceHistory(productId, { website })
+      .then((res) => { if (live) setState({ loading: false, failed: false, reason: '', ...res }); })
+      .catch((err) => {
+        if (live) setState({ loading: false, data: null, fromCache: false, cachedAt: null, failed: true, reason: err?.message || '' });
+      });
     return () => { live = false; };
     // A saved change to Our price reloads it, so the new step shows at once.
-  }, [productId, listedPrice]);
+  }, [productId, listedPrice, website]);
 
   const history = useMemo(() => (state.data ? productHistory(state.data) : null), [state.data]);
 
@@ -41,7 +45,9 @@ export default function ProductPriceHistory({ productId, listedPrice }) {
         <div className="flex justify-center py-10"><Spinner /></div>
       ) : !history ? (
         <p className="text-base text-slate-700" data-testid="price-history-offline">
-          The price history needs a connection the first time it is opened on this device.
+          {website
+            ? (state.reason || 'Failed to load the price history.')
+            : 'The price history needs a connection the first time it is opened on this device.'}
         </p>
       ) : (
         <>

@@ -92,6 +92,9 @@ are not affected.
      could not reach the server, wait half a minute and try again.
 4. The Dashboard opens at once; nothing is downloaded first. Outgoing has no "+ New Order":
    orders are made on the tablets.
+5. With no connection, each page says **No connection.** and shows nothing old: the website
+   keeps no copies in the browser. Only the sign-in and a few of the browser's own settings
+   stay there ([ADR 0027](../adr/0027-website-as-a-back-office-client.md) decision 16).
 
 ## 5. Printing, with the store's printer
 

@@ -3,6 +3,7 @@ import { enqueue, listRecords, drainOutbox, pendingDeletionRefs, QUEUED, ref } f
 import { outboxKey, DRAFTS_KEY } from './keys.js';
 import { nativeStore } from './nativeStore.js';
 import { api } from '../api/client.js';
+import { WEBSITE } from '../config/website.js';
 
 // D6 — parked orders go quiet when the tablet is blind, riding the same local store
 // and outbox the receipts already use (D17), rather than a second mechanism.
@@ -310,16 +311,22 @@ export async function getCachedServerDrafts() {
  * Never throws — a first-run device with no cache and no line simply has no drafts,
  * the same contract loadCatalogue() gives order taking.
  *
+ * On the website (ADR 0027) nothing is kept and nothing old is read back: the server's
+ * drafts when it answers, else none, with `fromCache` and `error` for the page's line.
+ * The website parks nothing of its own (`enqueue()` sends at once).
+ *
  * @returns {Promise<{drafts: object[], fromCache: boolean, error?: Error}>}
  */
-export async function loadParkedOrders() {
+export async function loadParkedOrders({ website = WEBSITE } = {}) {
   let serverDrafts;
   let fromCache = false;
   let error;
   try {
     const rows = await api.get('/orders?status=draft');
-    serverDrafts = await cacheServerDrafts(Array.isArray(rows) ? rows : []);
+    const list = Array.isArray(rows) ? rows : [];
+    serverDrafts = website ? list : await cacheServerDrafts(list);
   } catch (err) {
+    if (website) return { drafts: [], fromCache: true, error: err };
     serverDrafts = await getCachedServerDrafts();
     fromCache = true;
     error = err;

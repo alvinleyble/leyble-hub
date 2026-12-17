@@ -1,6 +1,6 @@
 # The Website: a Back-office Client on Cloudflare, Never a Station
 
-**Status:** Settled (2026-12-17). Pieces 1 to 5 of 6 built, and decision 15 (no first setup, no order history); piece 6 is to come, on the owner's word.  
+**Status:** Settled (2026-12-17). Pieces 1 to 5 of 6 built, decision 15 (no first setup, no order history) and decision 16 (no copies kept); piece 6 is to come, on the owner's word.  
 **Origin:** The owner, 2026-12-17: "i want to start a website client for leyble-hub, currently we only have android. i have a domain leyblestore.com, we can have hub.leyblestore.com subdomain for it." The plan was settled question by question; the answers are quoted below.  
 **Amends:** [ADR 0011](0011-tablets-as-stations-browser-as-dev-tier.md) — the browser is no longer only a development tier: the website is a second production client. What ADR 0011 settled about stations stands, and is made stricter for the website: it is never a station.  
 **Code (piece 1):** the switch [`client/src/config/website.js`](../../client/src/config/website.js); the site [`web/worker.js`](../../web/worker.js), [`web/forwarder.js`](../../web/forwarder.js) and [`web/wrangler.jsonc`](../../web/wrangler.jsonc); the server's side [`server/src/lib/websiteClient.js`](../../server/src/lib/websiteClient.js), [`server/src/lib/allowedOrigins.js`](../../server/src/lib/allowedOrigins.js), the version rule in [`server/src/middleware/version.js`](../../server/src/middleware/version.js) and the backstop in `POST /stations/register` ([`server/src/routes/stations.js`](../../server/src/routes/stations.js)); the test print [`client/src/utils/webSerialPrinter.js`](../../client/src/utils/webSerialPrinter.js) and [`client/src/pages/settings/PrinterSection.jsx`](../../client/src/pages/settings/PrinterSection.jsx). Tests: [`client/test/website-client.test.mjs`](../../client/test/website-client.test.mjs), [`server/test/website-client.test.js`](../../server/test/website-client.test.js), [`web/test/worker.test.mjs`](../../web/test/worker.test.mjs).  
@@ -9,7 +9,8 @@
 **Code (piece 4):** the bar [`client/src/pages/dashboard/ArReadNow.jsx`](../../client/src/pages/dashboard/ArReadNow.jsx) on the AR tab ([`ArPanel.jsx`](../../client/src/pages/dashboard/ArPanel.jsx)), its words in [`client/src/utils/arReadNow.js`](../../client/src/utils/arReadNow.js), `readArNow` in [`client/src/offline/arDaily.js`](../../client/src/offline/arDaily.js); the server's `readNow` in [`server/src/lib/arDaily/job.js`](../../server/src/lib/arDaily/job.js), `POST /partnerkonnect/daily/read` in [`server/src/routes/partnerkonnect.js`](../../server/src/routes/partnerkonnect.js), migration [`076_ar_read_now.sql`](../../server/db/migrations/076_ar_read_now.sql). Tests: [`client/test/website-ar-read-now.test.mjs`](../../client/test/website-ar-read-now.test.mjs), [`server/test/ar-read-now.test.js`](../../server/test/ar-read-now.test.js). The rules are [ADR 0021](0021-ar-daily-reading-on-the-server.md)'s amendment.  
 **Code (piece 5, printing):** the way to the printer in [`client/src/utils/webSerialPrinter.js`](../../client/src/utils/webSerialPrinter.js) (`sendToSerialPrinter`, `rememberedPrinter`, `choosePrinter`), the website branch of [`client/src/pages/orders/usePrintReceipt.js`](../../client/src/pages/orders/usePrintReceipt.js) and [`client/src/pages/shared/usePrintList.js`](../../client/src/pages/shared/usePrintList.js), the printer card in [`client/src/pages/settings/PrinterSection.jsx`](../../client/src/pages/settings/PrinterSection.jsx). Tests: [`client/test/website-printing.test.mjs`](../../client/test/website-printing.test.mjs).  
 **Code (piece 5, the WhatsApp Report):** the link and the saved photos in [`client/src/pages/incoming/whatsAppShare.js`](../../client/src/pages/incoming/whatsAppShare.js) (`whatsAppLink`, `serverPhotosOf`, `photoFileName`, `savePhotosToComputer`), the two buttons in [`SivDetail.jsx`](../../client/src/pages/incoming/SivDetail.jsx). Tests: [`client/test/website-whatsapp-report.test.mjs`](../../client/test/website-whatsapp-report.test.mjs).  
-**Code (decision 15):** the website's refusals in [`client/src/offline/sync.js`](../../client/src/offline/sync.js) (`runSync`, `isFirstSetup`, `removeStoredOrderHistory`) and in the order store [`client/src/offline/receiptHistory.js`](../../client/src/offline/receiptHistory.js) (`putReceipt`, `putOrderSnapshot`, `getReceipt`); the start in [`client/src/offline/index.js`](../../client/src/offline/index.js), which starts no order poller; the two order screens' one-line errors in [`client/src/pages/orders/OrdersPage.jsx`](../../client/src/pages/orders/OrdersPage.jsx) and [`client/src/pages/orders/OrderDetailPage.jsx`](../../client/src/pages/orders/OrderDetailPage.jsx); the same line for a list with no copy held, and the held-copy line for one with a copy, in [`InventoryPage.jsx`](../../client/src/pages/inventory/InventoryPage.jsx), [`CustomersPage.jsx`](../../client/src/pages/customers/CustomersPage.jsx) and [`CustomerDetailPanel.jsx`](../../client/src/pages/customers/CustomerDetailPanel.jsx), [`OrderCreateModal.jsx`](../../client/src/pages/orders/OrderCreateModal.jsx), [`DeliveryFormModal.jsx`](../../client/src/pages/incoming/DeliveryFormModal.jsx), [`IncomingPage.jsx`](../../client/src/pages/incoming/IncomingPage.jsx), [`ToEnterPage.jsx`](../../client/src/pages/incoming/ToEnterPage.jsx), [`ArticlesPage.jsx`](../../client/src/pages/incoming/ArticlesPage.jsx), [`TicketsPage.jsx`](../../client/src/pages/tickets/TicketsPage.jsx) and [`AuditPage.jsx`](../../client/src/pages/audit/AuditPage.jsx); the latest-read rule those screens share in [`useLatestRead.js`](../../client/src/utils/useLatestRead.js); whether a copy of a customer's prices is held, `loadCustomerPrices` in [`catalogue.js`](../../client/src/offline/catalogue.js); the refresh in [`useAppRefresh.js`](../../client/src/components/layout/useAppRefresh.js). Tests: [`client/test/website-no-history.test.mjs`](../../client/test/website-no-history.test.mjs), [`client/test/website-read-failures.test.mjs`](../../client/test/website-read-failures.test.mjs).  
+**Code (decision 15):** the website's refusals in [`client/src/offline/sync.js`](../../client/src/offline/sync.js) (`runSync`, `isFirstSetup`) and in the order store [`client/src/offline/receiptHistory.js`](../../client/src/offline/receiptHistory.js) (`putReceipt`, `putOrderSnapshot`, `getReceipt`); the start in [`client/src/offline/index.js`](../../client/src/offline/index.js), which starts no order poller; the two order screens' one-line errors in [`client/src/pages/orders/OrdersPage.jsx`](../../client/src/pages/orders/OrdersPage.jsx) and [`client/src/pages/orders/OrderDetailPage.jsx`](../../client/src/pages/orders/OrderDetailPage.jsx); the same line for every other screen's failed read in [`InventoryPage.jsx`](../../client/src/pages/inventory/InventoryPage.jsx), [`CustomersPage.jsx`](../../client/src/pages/customers/CustomersPage.jsx) and [`CustomerDetailPanel.jsx`](../../client/src/pages/customers/CustomerDetailPanel.jsx), [`OrderCreateModal.jsx`](../../client/src/pages/orders/OrderCreateModal.jsx), [`DeliveryFormModal.jsx`](../../client/src/pages/incoming/DeliveryFormModal.jsx), [`IncomingPage.jsx`](../../client/src/pages/incoming/IncomingPage.jsx), [`ToEnterPage.jsx`](../../client/src/pages/incoming/ToEnterPage.jsx), [`ArticlesPage.jsx`](../../client/src/pages/incoming/ArticlesPage.jsx), [`TicketsPage.jsx`](../../client/src/pages/tickets/TicketsPage.jsx) and [`AuditPage.jsx`](../../client/src/pages/audit/AuditPage.jsx); the latest-read rule those screens share in [`useLatestRead.js`](../../client/src/utils/useLatestRead.js); the refresh in [`useAppRefresh.js`](../../client/src/components/layout/useAppRefresh.js). Tests: [`client/test/website-no-history.test.mjs`](../../client/test/website-no-history.test.mjs), [`client/test/website-read-failures.test.mjs`](../../client/test/website-read-failures.test.mjs).  
+**Code (decision 16):** the store's guard, `WEBSITE_KEPT_KEYS` and `removeWebsiteCopies` in [`client/src/offline/nativeStore.js`](../../client/src/offline/nativeStore.js), run at the start in [`client/src/offline/index.js`](../../client/src/offline/index.js); the `website` branch of each read helper in [`catalogue.js`](../../client/src/offline/catalogue.js), [`backOfficeCache.js`](../../client/src/offline/backOfficeCache.js), [`parkedOrders.js`](../../client/src/offline/parkedOrders.js), [`priceHistory.js`](../../client/src/offline/priceHistory.js), [`articleMatches.js`](../../client/src/offline/articleMatches.js) and [`arDaily.js`](../../client/src/offline/arDaily.js); the banner that draws nothing on the website, [`OfflineBanner.jsx`](../../client/src/components/ui/OfflineBanner.jsx); the line on the Dashboard, a product's panel, a ticket, a truckload, the pair dialog in [`ArticlesPage.jsx`](../../client/src/pages/incoming/ArticlesPage.jsx), the product question in [`ArticleMatchModal.jsx`](../../client/src/pages/incoming/ArticleMatchModal.jsx) and the Audit Log's product filter; the product panel's wait in [`InventoryPage.jsx`](../../client/src/pages/inventory/InventoryPage.jsx). Tests: [`client/test/website-no-held-copies.test.mjs`](../../client/test/website-no-held-copies.test.mjs), and decision 16's part of the two decision-15 files.  
 **Owner's steps:** [docs/operations/website.md](../operations/website.md).
 
 ## Context
@@ -117,8 +118,7 @@ the rest is recorded so later pieces start from it.
    a 502/503 with no Hub answer in it (the host answering for a stopped server). Nothing on
    the website offers what cannot happen there: no connection light or waiting count
    (`StatusLight`), no "Resume offline session", no remembered-accounts switcher, no unsent
-   banner at sign-in, and a held copy shown when the line is down says only
-   "No connection · Showing the last copy held".
+   banner at sign-in, and nothing old shown when the line is down (decision 16).
 10. **"Read now" on the website's AR tab:** the server signs in to the AR and reads on the spot
     (ADR 0021's flow, started on request; one reading at a time; the daily reading keeps
     running; a refused password stops readings as today). This changes decision 8 on that one
@@ -139,16 +139,37 @@ the rest is recorded so later pieces start from it.
     the order would be, and shows no stored copy; a refresh that fails says the same
     line, in place of the rows or the order that were up, and the tablet's "You're
     offline" refresh message is never shown. While the line shows, no bar, count or
-    pager beside it states a number of rows or pages. The parked drafts are not order
-    history: the list the server last gave is kept, and shows under the held-copy line
-    when its read fails (Consequences). A re-read that fails while a form holds unsaved
-    input (an order's Edit, Batch Edit Prices) leaves the screen as it is and is read
-    again once the form is closed. A browser that ran the first setup before this,
-    finished or cut short, has what it stored removed at the next start. Its other held
-    copies stay. Nothing is downloaded at a start or on a
+    pager beside it states a number of rows or pages. The parked drafts are read the same
+    way and kept no more than the orders (decision 16). A re-read that fails while a form
+    holds unsaved input (an order's Edit, Batch Edit Prices, an open product panel on
+    Inventory) leaves the screen as it is and is read again once the form is closed. A
+    browser that ran the first setup before this, finished or cut short, has what it
+    stored removed at the next start, with every other copy (decision 16). Nothing is
+    downloaded at a start or on a
     reconnect: the product, customer and staff lists and a customer's prices are read
     from the server by the screen that shows them, when it is opened, the draft form and
     an order's Edit included.
+
+16. **The website keeps no copies.** Asked whether a website page whose read fails should
+    show nothing old, just its line (A), or keep showing the last copy it held, marked as
+    old (B), the owner answered: "for your question, just no connection."
+    **Built:** nothing read from the server is written to browser storage. The store
+    (`nativeStore.js`) writes, reads and lists only the kept keys below, and each read
+    helper and screen reads live only. At each start the website removes every `v25.` key
+    an earlier build left. Every screen and picker reads from the server when it is
+    opened; a read that fails says its one line where the data would be ("No
+    connection.", the server's own reason, or "No answer from the server. Try again."),
+    with no count, no "empty" wording and no tablet wording beside it. "Showing the last
+    copy held" is gone: the amber offline banner draws nothing on the website. The article
+    panel's product picker, the To enter review's product question and the Audit Log's
+    product filter read the products themselves and say the line too.
+    **What the website still writes to the browser:** the sign-in and account keys
+    (`activeProfile`, `cookieAccount`, `v25.session`, `v25.lastIdentity`, `v25.accounts`);
+    `v25.whatsNew.seen`; three settings made on this browser, none read from the server
+    (`v25.showEverything`, `v25.dashboard.tab`, `v25.ui.customerDuplicatesSeen`); the
+    browser's own id for holding a To enter set (`v25.photoSetDevice`, piece 3); and, for
+    the tab only, why the account was signed out (`leyble_signed_out_reason`, session
+    storage).
 
 ### Where it lives
 
@@ -344,6 +365,10 @@ the rest is recorded so later pieces start from it.
   30 days.** Offered and not chosen ("A only"). Not built, and not to be raised again.
 - **Working offline like the tablet (B).** Rejected: changes would wait in browser storage that
   can be wiped.
+- **Keeping the last copy and showing it, marked as old, when a read fails (B).** Not
+  chosen (decision 16): "just no connection." A copy is as old as the last screen that
+  read it, browser storage can be wiped, and a website that needs a connection for
+  everything gains little from showing yesterday's figures under a warning.
 - **Keeping the tablet's first setup on the website.** Rejected (decision 15): a browser holds
   only about 5 MB for a site, far less than the order history, and a failed write there is
   ignored, so most of the history was never kept; and a website that needs a connection for
@@ -369,7 +394,9 @@ the rest is recorded so later pieces start from it.
   only in the website build; the tablet still hands the same bytes to its printer plugin,
   and the developer preview keeps the print window. Save photos and its list of the SIV's
   photos are drawn only in the website build; the tablet's Report still hands the text and
-  every photo to the WhatsApp app and reads no photos until it is tapped.
+  every photo to the WhatsApp app and reads no photos until it is tapped. Decision 16 too:
+  the store's guard and every `website` read branch are off in the Android build, so a
+  tablet still writes its copies, falls back to them, and shows its offline banner.
 - **A Read now is a sign-in to the AR from the server,** like the daily one. It can be asked
   as often as a person presses it; no limit was built.
 - **An order open on the website does not change by itself** (decision 15). The tablets
@@ -378,28 +405,16 @@ the rest is recorded so later pieces start from it.
   were read, until the page is opened or refreshed again. Saving is as safe as on a
   tablet: the server still refuses a save made against an older revision and answers with
   the current order (ADR 0019).
-- **The website holds only what its screens have read** (decision 15). With no download
-  at a start, the copy shown when the line is down is as old as the last screen that read
-  it: the product, customer and staff lists are kept when a draft or an order's Edit
-  opens. On the website a list's read that failed says so, and never says or implies that
-  there is nothing. With a copy held, the copy shows under "No connection · Showing the
-  last copy held": on Inventory, on Customers, in a draft and an order's Edit (its lists
-  and the customer's prices), in the SIV form, on the parked drafts and on the back-office
-  screens. With no copy held, the read says its one line where the list would be, as the
-  order screens do: on those screens, on a customer's panel, its order history and its
-  prices, and on Tickets, the Audit Log, the Coca-Cola articles, Incoming Supplies and To
-  enter. No held-copy line stands beside it. On the Audit Log each of its two lists says
-  only what its own read left. A read that fails after a newer read of the same list was
-  started changes nothing on screen. Three reads of the product list do not say so yet:
-  the article panel's product picker, the To enter review's product question and the
-  Audit Log's product filter still fall back to the held copy, or to none, with no line.
-  A later piece settles held copies on the website as a whole.
+- **The website holds nothing it has read** (decisions 15 and 16). With the line down,
+  every screen says its one line where the data would be and shows nothing old, and never
+  says or implies that there is nothing. On the Audit Log each of its two lists says only
+  what its own read left. A read that fails after a newer read of the same list was
+  started changes nothing on screen.
 - **On the website a line is priced only from prices that were read** (decision 15). In a
-  draft and an order's Edit, until the customer's prices have been read, or a held copy of
-  them applied, no product can be added. When their read fails and no copy is held (a
-  customer never read is not a customer with no saved prices), the form says the one line
-  where the products would be, never the standard price in their place and never a held
-  copy. The lines already on the order keep their prices and can be changed or removed. A
+  draft and an order's Edit, until the customer's prices have been read, no product can be
+  added. When their read fails (a customer never read is not a customer with no saved
+  prices), the form says the one line where the products would be, never the standard
+  price in their place. The lines already on the order keep their prices and can be changed or removed. A
   form holding a line priced from the list for another customer is not saved, and no
   price is offered to save as hers. Opening the form again reads again.
 - **An SIV entered on the website has no device reference** (piece 3): typed ("+ New SIV" >

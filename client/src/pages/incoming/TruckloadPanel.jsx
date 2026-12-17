@@ -22,6 +22,7 @@ import { manifestLine } from '../../utils/truckloadCheck.js';
 import {
   MANIFEST_LINE, MARKS, historyLabel, manifestLineWords, plural, statusLabel, statusTone, truckloadNumber,
 } from './truckloadStatus.js';
+import { WEBSITE } from '../../config/website';
 
 const PILL = 'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-sm font-semibold border whitespace-nowrap';
 const SECTION = 'px-4 sm:px-6 py-5 border-b border-slate-400';
@@ -77,10 +78,12 @@ const sivCases = (d) => (d.items
  *                                 for Report), or null
  * @param {Function} [reportedFor] (siv id) → when Report was last tapped, or null
  * @param {Function} [onReported]  (siv id, time) Report opened WhatsApp for it
+ * @param {boolean}  [website]     the website build: a read that fails says its line in
+ *                                 place of the truckload, nothing held (ADR 0027)
  */
 export default function TruckloadPanel({
   target, truckloads, queued, findDuplicate, onClose, onChanged, onPhotos, reloadKey = 0, paymentFor = () => null,
-  sivRowFor = () => null, reportedFor = () => null, onReported,
+  sivRowFor = () => null, reportedFor = () => null, onReported, website = WEBSITE,
 }) {
   const { addToast } = useToast();
 
@@ -101,6 +104,7 @@ export default function TruckloadPanel({
   const [loading, setLoading]     = useState(Boolean(serverId));
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt]   = useState(null);
+  const [loadError, setLoadError] = useState('');
   const [open, setOpen]           = useState(() => new Set());
   const [dialog, setDialog]       = useState(null); // see the bottom of this component
   const [busy, setBusy]           = useState(false);
@@ -118,8 +122,10 @@ export default function TruckloadPanel({
       setDetail(d);
       setFromCache(false);
       setCachedAt(null);
-      rememberTruckloadDetail(d);
-    } catch {
+      setLoadError('');
+      if (!website) rememberTruckloadDetail(d);
+    } catch (err) {
+      if (website) { setLoadError(err?.message || 'Failed to load the truckload.'); return; }
       const held = await heldTruckloadDetail(serverId);
       if (held) {
         setDetail(held.value);
@@ -132,7 +138,7 @@ export default function TruckloadPanel({
     } finally {
       setLoading(false);
     }
-  }, [serverId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [serverId, website]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (reloadKey) load({ quiet: true }); }, [reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -278,6 +284,10 @@ export default function TruckloadPanel({
 
         {loading ? (
           <div className="flex-1 flex items-center justify-center"><Spinner size="lg" /></div>
+        ) : loadError ? (
+          <div className="flex-1 flex items-center justify-center p-6">
+            <p role="alert" data-testid="truckload-load-error" className="text-base text-slate-700 text-center">{loadError}</p>
+          </div>
         ) : (
           <div className="flex-1 overflow-y-auto">
             {fromCache && (

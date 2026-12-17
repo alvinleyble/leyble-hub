@@ -21,9 +21,10 @@ const FIELD = `mt-1 block w-full min-h-[48px] rounded-lg border border-slate-300
 const BUTTON = `inline-flex min-h-[48px] items-center justify-center rounded-lg px-4 text-base font-semibold
                 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50`;
 
-function stateWords({ status, loaded, saving }) {
+function stateWords({ status, loaded, saving, error }) {
   if (saving) return 'Saving…';
-  if (!status) return loaded ? 'Needs a connection' : 'Checking…';
+  // `error`: the website's line for a read that failed (ADR 0027); a tablet has none.
+  if (!status) return loaded ? (error || 'Needs a connection') : 'Checking…';
   if (!status.available) return 'Not available on this server';
   if (status.latest?.running) return 'Reading the AR…';
   if (status.login) return `Login saved ${momentWords(status.login.saved_at)}${status.login.saved_by_name ? ` by ${status.login.saved_by_name}` : ''}`;
@@ -108,7 +109,7 @@ function LoginForm({ onSend, onCancel, sending }) {
 
 export default function ArDailyReadingRow({ pollMs = POLL_MS }) {
   const { addToast } = useToast();
-  const { status, loaded } = useArDaily();
+  const { status, loaded, error } = useArDaily();
   const [saving, setSaving] = useState(false);
   const [replacing, setReplacing] = useState(false);
   const running = Boolean(status?.latest?.running);
@@ -164,7 +165,7 @@ export default function ArDailyReadingRow({ pollMs = POLL_MS }) {
         <span className="min-w-0 flex-1">
           <span id="ar-daily-title" className="block text-lg font-semibold text-slate-900">AR daily reading</span>
           <span className="block break-words text-base text-slate-600" data-testid="settings-ar-daily-state">
-            {stateWords({ status, loaded, saving })}
+            {stateWords({ status, loaded, saving, error })}
           </span>
           {lastLine && (
             <span className="block break-words text-base text-slate-800" data-testid="settings-ar-daily-latest">{lastLine}</span>

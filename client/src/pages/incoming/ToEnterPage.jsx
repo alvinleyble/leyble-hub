@@ -272,14 +272,14 @@ function WebToEnterPage({ now: nowProp } = {}) {
 
   const groups = list ? byDay(list.sets) : [];
   const n = list?.sets.length || 0;
-  // The one line a failed read left when no copy is held, shown where the list would be.
+  // The one line a failed read left, shown where the list would be (the website keeps no
+  // copy of the list, ADR 0027).
   const loadError = list?.error ? list.error.message || 'Failed to load the photos.' : '';
 
   return (
     <Page>
       <BackLink onClick={() => navigate('/incoming')} className="mb-1">Incoming Supplies</BackLink>
       <PageHeader title={`To enter${list && !loadError ? ` (${n})` : ''}`} />
-      {list?.fromCache && <OfflineBanner cachedAt={list.cachedAt} />}
 
       {!list ? (
         <div className="flex items-center justify-center h-64"><Spinner size="lg" /></div>

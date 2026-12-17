@@ -164,6 +164,9 @@ export default function AuditPage({ website = WEBSITE } = {}) {
   // ── Inventory tab state ─────────────────────────────────────────────────
   const [entries, setEntries]   = useState([]);
   const [products, setProducts] = useState([]);
+  // The website only (ADR 0027): the line the product list's read left when it failed,
+  // shown in place of the product filter. No copy is kept to name products from.
+  const [productsError, setProductsError] = useState('');
   const [loading, setLoading]   = useState(true);
 
   const [productId, setProductId]     = useState('');
@@ -172,7 +175,7 @@ export default function AuditPage({ website = WEBSITE } = {}) {
   const [toDate, setToDate]           = useState('');
 
   // What a list's last read left: whether its rows are a held copy and of when, and, on
-  // the website only, the one line of a failed read with no copy held, shown where that
+  // the website only, the one line of a failed read (no copy is kept), shown where that
   // list would be. The website keeps one per list; a tablet keeps one for both lists.
   const [reads, setReads] = useState({ inventory: NOT_READ, activity: NOT_READ });
   const leaveRead = useCallback((list, read) => {
@@ -184,14 +187,18 @@ export default function AuditPage({ website = WEBSITE } = {}) {
   // Load product list once (including inactive — old logs may reference them).
   // Offline this comes from the catalogue the tablet already holds, so the product
   // filter still names things instead of collapsing to "All Products".
-  useEffect(() => {
-    api.get('/products?include_inactive=true')
-      .then((p) => setProducts(p.sort((a, b) => a.name.localeCompare(b.name))))
-      .catch(async () => {
-        const cached = await getCachedEntity('products');
-        setProducts([...cached].sort((a, b) => a.name.localeCompare(b.name)));
-      });
-  }, []);
+  const loadProducts = useCallback(() => api.get('/products?include_inactive=true')
+    .then((p) => { setProducts(p.sort((a, b) => a.name.localeCompare(b.name))); setProductsError(''); })
+    .catch(async (err) => {
+      if (website) {
+        setProducts([]);
+        setProductsError(err?.message || 'Failed to load products.');
+        return;
+      }
+      const cached = await getCachedEntity('products');
+      setProducts([...cached].sort((a, b) => a.name.localeCompare(b.name)));
+    }), [website]);
+  useEffect(() => { loadProducts(); }, [loadProducts]);
 
   const hasFilters = Boolean(productId || actionType || fromDate || toDate);
 
@@ -213,7 +220,7 @@ export default function AuditPage({ website = WEBSITE } = {}) {
     // quietly-refreshed window rather than a mirror of an append-only table that grows
     // forever. When the live call fails, the held copy is filtered here instead, so
     // the same filter controls keep working on the copy.
-    return loadWithCache(AUDIT_INVENTORY_CACHE, () => api.get(`/audit?${qs}`), { cacheable: !hasFilters })
+    return loadWithCache(AUDIT_INVENTORY_CACHE, () => api.get(`/audit?${qs}`), { cacheable: !hasFilters, website })
       .then(({ data, fromCache: cached, cachedAt: at }) => {
         if (website && cached && !isLatest()) return;
         const rows = Array.isArray(data) ? data : [];
@@ -249,7 +256,7 @@ export default function AuditPage({ website = WEBSITE } = {}) {
     params.set('limit', '500');
     const qs = params.toString();
 
-    return loadWithCache(AUDIT_ACTIVITY_CACHE, () => api.get(`/audit/activity?${qs}`), { cacheable: !hasActivityFilters })
+    return loadWithCache(AUDIT_ACTIVITY_CACHE, () => api.get(`/audit/activity?${qs}`), { cacheable: !hasActivityFilters, website })
       .then(({ data, fromCache: cached, cachedAt: at }) => {
         if (website && cached && !isLatest()) return;
         const rows = Array.isArray(data) ? data : [];
@@ -268,7 +275,11 @@ export default function AuditPage({ website = WEBSITE } = {}) {
   useEffect(() => { if (tab === 'activity') loadActivity(); }, [tab, loadActivity]);
 
   // Pull-down / re-tapping the menu item reloads whichever tab is open, quietly.
-  useRefreshListener(() => (tab === 'activity' ? loadActivity({ silent: true }) : load({ silent: true })));
+  // On the website a product list that could not be read is read again too.
+  useRefreshListener(() => {
+    if (website && productsError) loadProducts();
+    return tab === 'activity' ? loadActivity({ silent: true }) : load({ silent: true });
+  });
 
   const formatDateTime = (value) => (
     <>
@@ -338,15 +349,19 @@ export default function AuditPage({ website = WEBSITE } = {}) {
             panel={(
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <FilterField label="Product">
-                  <select value={productId} onChange={(e) => setProductId(e.target.value)}
-                          className={FILTER_INPUT} aria-label="Filter by product">
-                    <option value="">All Products</option>
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.sku || p.name}{!p.is_active ? ' (inactive)' : ''}
-                      </option>
-                    ))}
-                  </select>
+                  {productsError ? (
+                    <p role="alert" data-testid="audit-products-error" className="text-base text-slate-700 py-3">{productsError}</p>
+                  ) : (
+                    <select value={productId} onChange={(e) => setProductId(e.target.value)}
+                            className={FILTER_INPUT} aria-label="Filter by product">
+                      <option value="">All Products</option>
+                      {products.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.sku || p.name}{!p.is_active ? ' (inactive)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </FilterField>
                 <FilterField label="Action">
                   <select value={actionType} onChange={(e) => setActionType(e.target.value)}
