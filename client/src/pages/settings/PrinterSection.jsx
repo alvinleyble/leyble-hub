@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import Button from '../../components/ui/Button';
 import { usePrinter } from '../../context/PrinterContext';
@@ -6,7 +6,8 @@ import SettingsSection, { SettingRow, AndroidOnlyNote } from './SettingsSection'
 import { WEBSITE } from '../../config/website';
 import { printerTestPageEscPos } from '../shared/listEscPos';
 import {
-  sendToSerialPrinter, serialResultText, SERIAL_SENT,
+  sendToSerialPrinter, serialResultText, logSerialFailure, rememberedPrinter, choosePrinter,
+  printerKind, SERIAL_SENT, SERIAL_CHOSEN,
 } from '../../utils/webSerialPrinter';
 
 const TRANSPORT_LABELS = { bluetooth: 'Bluetooth', wifi: 'Wi-Fi' };
@@ -14,7 +15,8 @@ const TRANSPORT_LABELS = { bluetooth: 'Bluetooth', wifi: 'Wi-Fi' };
 // Printer: the saved printer, Change printer (the same picker a first print opens) and
 // Test print. Reads and drives PrinterContext only — nothing about how a receipt prints
 // changes here. The developer preview has no printer plugin, so it says so. The website
-// (ADR 0027) offers one test print over the browser's serial port, to prove the path.
+// (ADR 0027 #5) chooses its printer through the browser's serial port and test-prints
+// to it, the printer every receipt and list from the website goes to.
 export default function PrinterSection({
   native = Capacitor.isNativePlatform(), website = WEBSITE, deviceSeries = null,
 }) {
@@ -45,30 +47,65 @@ function ConnectedPrinterPanel({ deviceSeries }) {
   );
 }
 
-// The website's test print: the test page the tablets print, sent from this computer to
-// the printer the person picks in the browser's serial port chooser. Each answer is said
-// on screen in plain words (webSerialPrinter.js); nothing fails silently, because this
-// result decides whether printing from the website is built at all.
+// The website's printer card: the port the browser remembers (the printer every print
+// from the website goes to), Choose / Change printer (the browser's chooser) and Test
+// print (the test page the tablets print). Each answer is one short line on screen.
 // `serial` stands in for navigator.serial in tests.
 export function WebSerialTestPanel({ serial }) {
+  const opts = serial === undefined ? undefined : { serial };
+  const [port, setPort] = useState(null);
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState(null);
+
+  const refresh = useCallback(async () => setPort(await rememberedPrinter(opts)), [serial]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const handleChoose = async () => {
+    setResult(null);
+    const answer = await choosePrinter(opts);
+    if (answer.status === SERIAL_CHOSEN) setPort(answer.port);
+    else setResult(answer);
+  };
 
   const handleTest = async () => {
     setSending(true);
     setResult(null);
     try {
       const bytes = printerTestPageEscPos();
-      setResult(await sendToSerialPrinter(bytes, serial === undefined ? undefined : { serial }));
+      const answer = await sendToSerialPrinter(bytes, opts);
+      logSerialFailure(answer);
+      setResult(answer);
+      await refresh();
     } finally {
       setSending(false);
     }
   };
 
   const ok = result?.status === SERIAL_SENT;
+  const kind = printerKind(port);
   return (
     <>
-      <div>
+      {port ? (
+        <dl>
+          <SettingRow label="Printer" testId="settings-printer-web-chosen">
+            Chosen
+            {kind && <span className="ml-2 text-base font-normal text-slate-600">{kind}</span>}
+          </SettingRow>
+        </dl>
+      ) : (
+        <p className="text-base text-slate-700" data-testid="settings-printer-web-none">
+          No printer chosen.
+        </p>
+      )}
+      <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+        <Button
+          variant="secondary"
+          className="w-full sm:w-auto"
+          onClick={handleChoose}
+          data-testid="settings-printer-web-choose"
+        >
+          {port ? 'Change printer' : 'Choose printer'}
+        </Button>
         <Button
           variant="secondary"
           className="w-full sm:w-auto"

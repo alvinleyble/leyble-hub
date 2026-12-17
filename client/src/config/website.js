@@ -19,7 +19,8 @@
 //   - never a station: no POST /stations/register, no device letter, no receipt number,
 //     and no "+ New Order";
 //   - the version check is the server's website rule, not the Android build number;
-//   - Settings' printer part offers a test print over the browser's serial port;
+//   - Settings' printer part chooses the printer and test-prints over the browser's
+//     serial port;
 //   - (piece 2) a draft is never made into an order, the paper photo entry points are
 //     gone, and every save needs a connection: nothing is queued in the browser
 //     (`enqueue()` in offline/outbox.js sends at once), and a save that cannot reach the
@@ -27,7 +28,9 @@
 //   - (piece 4) the Dashboard's AR tab has Read now, which has the server read the AR on
 //     the spot (pages/dashboard/ArReadNow.jsx).
 //   - (piece 5) an SIV's Report opens WhatsApp in a new tab with the message typed in,
-//     and Save photos saves the SIV's photos to the computer (pages/incoming/SivDetail.jsx).
+//     and Save photos saves the SIV's photos to the computer (pages/incoming/SivDetail.jsx);
+//     receipts and lists print to the store's printer over the serial port, never the
+//     browser's print window (usePrintReceipt.js, usePrintList.js, utils/webSerialPrinter.js).
 //
 // Functions that branch on it take an explicit `website` argument defaulting to this
 // value, because the test loader stubs import.meta.env to {} (the switch reads off there)
