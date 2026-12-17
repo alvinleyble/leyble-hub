@@ -3,7 +3,7 @@
 The Leyble Hub website ([ADR 0027](../adr/0027-website-as-a-back-office-client.md)) is the
 same app the tablets run, built for a computer and served by Cloudflare. It forwards every
 `/api/*` request to the Hub's server, so it signs in with the same accounts. It offers
-sign-in only, makes no new orders, and never takes a receipt number.
+sign-in only, makes no new orders, and never takes or issues a receipt number of its own.
 
 | Address | Built from | Talks to | Status |
 |---|---|---|---|
@@ -91,7 +91,10 @@ are not affected.
    - The staging server sleeps when nobody has used it for a while. If the first sign-in says it
      could not reach the server, wait half a minute and try again.
 4. The Dashboard opens at once; nothing is downloaded first. Outgoing has no "+ New Order":
-   orders are made on the tablets.
+   orders are made on the tablets. Orders show the receipt number a tablet gave them (such as
+   `2C-00001`); an old order without one shows `#` and its number, as on a tablet.
+   **What's new** shows once for each account in this browser, not again after a refresh.
+   On Inventory, the buttons with arrows at either end of the category row scroll it.
 5. With no connection, each page says **No connection.** and shows nothing old: the website
    keeps no copies in the browser. Only the sign-in and a few of the browser's own settings
    stay there ([ADR 0027](../adr/0027-website-as-a-back-office-client.md) decision 16).
