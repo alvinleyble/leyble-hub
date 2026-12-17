@@ -1,14 +1,25 @@
 import { useCallback, useState } from 'react';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { useToast } from '../../components/ui/Toast';
+import { WEBSITE } from '../../config/website.js';
+import {
+  sendToSerialPrinter, serialResultText, logSerialFailure, SERIAL_SENT,
+} from '../../utils/webSerialPrinter.js';
 
 const Printer = registerPlugin('Printer');
 
 // Lean print flow for the Product/Customer lists.
-// Web: window.print() via a popup. Native Android: direct Bluetooth ESC/POS,
-// reusing the same saved-printer + paired-device picker as receipt printing.
+// Native Android: direct Bluetooth ESC/POS, reusing the same saved-printer +
+// paired-device picker as receipt printing. The website (ADR 0027 #5): the same bytes
+// over the browser's serial port (webSerialPrinter.js), no popup. The plain developer
+// preview: window.print() via a popup.
 // (No "tag as printed" flow — that's receipt-only.)
-export function usePrintList() {
+// `options` (native, website, printer, serial) are stand-ins for tests; left out, they
+// read as the build does.
+export function usePrintList(options = {}) {
+  const {
+    native = Capacitor.isNativePlatform(), website = WEBSITE, printer = Printer, serial,
+  } = options;
   const { addToast } = useToast();
 
   const [printing,      setPrinting]      = useState(false);
@@ -21,7 +32,7 @@ export function usePrintList() {
   const sendToPrinter = useCallback(async (data) => {
     setPrinting(true);
     try {
-      await Printer.printBytes({ data });
+      await printer.printBytes({ data });
       addToast('Printed successfully.', 'success');
     } catch (e) {
       addToast(`Print failed: ${e.message || 'unknown error'}`, 'error');
@@ -29,29 +40,45 @@ export function usePrintList() {
       setPrinting(false);
       setPendingData(null);
     }
-  }, [addToast]);
+  }, [addToast, printer]);
 
   const openPicker = useCallback(async (data) => {
     setPendingData(data);
     setPickerLoading(true);
     setPickerVisible(true);
-    try { setPickerCurrent(await Printer.getSelectedPrinter()); } catch (_) { setPickerCurrent(null); }
+    try { setPickerCurrent(await printer.getSelectedPrinter()); } catch (_) { setPickerCurrent(null); }
     // Don't abort the picker if the Bluetooth list fails — the Wi-Fi tab must still work.
     try {
-      const result = await Printer.listPairedDevices();
+      const result = await printer.listPairedDevices();
       setPickerDevices(result.devices || []);
     } catch (e) {
       setPickerDevices([]);
     } finally {
       setPickerLoading(false);
     }
-  }, []);
+  }, [printer]);
 
   // html: string for web; escPosBytes: Uint8Array for native.
   const printList = useCallback(async (html, escPosBytes) => {
     if (printing) return;
 
-    if (!Capacitor.isNativePlatform()) {
+    if (!native && website) {
+      setPrinting(true);
+      try {
+        const result = await sendToSerialPrinter(escPosBytes, { serial });
+        if (result.status === SERIAL_SENT) {
+          addToast('Printed successfully.', 'success');
+        } else {
+          logSerialFailure(result);
+          addToast(serialResultText(result), 'error');
+        }
+      } finally {
+        setPrinting(false);
+      }
+      return;
+    }
+
+    if (!native) {
       const win = window.open('', '_blank', 'width=360,height=700');
       if (!win) { addToast('Allow pop-ups to print.', 'error'); return; }
       win.document.write(html);
@@ -66,32 +93,32 @@ export function usePrintList() {
     const data = btoa(bin);
 
     let savedPrinter = null;
-    try { savedPrinter = await Printer.getSelectedPrinter(); } catch (_) {}
+    try { savedPrinter = await printer.getSelectedPrinter(); } catch (_) {}
 
     if (savedPrinter?.address) await sendToPrinter(data);
     else await openPicker(data);
-  }, [printing, addToast, sendToPrinter, openPicker]);
+  }, [printing, addToast, sendToPrinter, openPicker, native, website, printer, serial]);
 
   // Unified save for both transports: {type, address, port?, name}
   const savePrinter = useCallback(async ({ type, address, port = 9100, name }) => {
     setPickerVisible(false);
     try {
-      await Printer.saveSelectedPrinter({ type, address, port, name });
+      await printer.saveSelectedPrinter({ type, address, port, name });
     } catch (_) {}
     if (pendingData) await sendToPrinter(pendingData);
     else addToast(`Printer set to ${name}.`, 'success');
-  }, [pendingData, sendToPrinter, addToast]);
+  }, [pendingData, sendToPrinter, addToast, printer]);
 
   // Wi-Fi: parallel TCP sweep of the local subnet on port 9100.
   const scanWifi = useCallback(async () => {
     try {
-      const result = await Printer.discoverWifiPrinters();
+      const result = await printer.discoverWifiPrinters();
       return result.devices || [];
     } catch (e) {
       addToast(e.message || 'Wi-Fi scan failed.', 'error');
       return [];
     }
-  }, [addToast]);
+  }, [addToast, printer]);
 
   // Fire a tiny slip to an explicit target so the user can verify before committing.
   const testPrint = useCallback(async ({ type, address, port = 9100 }) => {
@@ -101,12 +128,12 @@ export function usePrintList() {
     let bin = '';
     for (let i = 0; i < slip.length; i++) bin += String.fromCharCode(slip[i]);
     try {
-      await Printer.printBytesTo({ type, address, port, data: btoa(bin) });
+      await printer.printBytesTo({ type, address, port, data: btoa(bin) });
       addToast('Test slip sent.', 'success');
     } catch (e) {
       addToast(`Test print failed: ${e.message || 'unknown error'}`, 'error');
     }
-  }, [addToast]);
+  }, [addToast, printer]);
 
   const closePicker = useCallback(() => {
     setPickerVisible(false);

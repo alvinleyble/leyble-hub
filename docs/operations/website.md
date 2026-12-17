@@ -92,23 +92,29 @@ are not affected.
      could not reach the server, wait half a minute and try again.
 4. Outgoing Orders opens. It has no "+ New Order": orders are made on the tablets.
 
-## 5. The test print, with the spare printer at home
+## 5. Printing, with the store's printer
 
-1. Turn the spare printer on and pair it with the computer: Windows **Settings** → **Bluetooth &
+The test print worked on the spare printer from Chrome on Windows over Bluetooth
+(2026-12-17). Receipts and lists now print the same way.
+
+1. Turn the printer on and pair it with the computer: Windows **Settings** → **Bluetooth &
    devices** → **Add device** → **Bluetooth** → pick the printer. If it asks for a PIN, try
    `0000`, then `1234`.
-2. In the website, open **Settings** → **Printer** → **Test print**.
+2. In the website, open **Settings** → **Printer** → **Choose printer**.
 3. Chrome or Edge shows a list of ports. Pick the printer (it may show as its own name, or as
    "Standard Serial over Bluetooth link (COM…)"; if there are two such COM ports, try the other one
-   if the first fails). Then **Connect**.
-4. The screen says one of:
-   - **Sent to the printer.** — the test page should come out, saying "If you can read this, the
-     printer is working."
-   - **No printer picked. Nothing was sent.** — the list was closed without picking.
-   - **This browser cannot reach the printer.** — use Chrome or Edge on the computer.
-   - **Not sent. The browser said: …** — the browser's own words. Send them back as they are.
-5. Report what the screen said and whether paper came out. That decides whether receipts are
-   printed from the website (piece 5).
+   if the first fails). Then **Connect**. The card now reads **Printer: Chosen**.
+4. **Test print**. The screen says one of:
+   - **Sent to the printer.** — the test page should come out.
+   - **No printer chosen. Nothing printed.** — the list was closed without picking.
+   - **This browser cannot print. Use Chrome or Edge.**
+   - **Printer not answering. Nothing printed.** — the printer is off, out of reach, or a
+     tablet is printing on it. Try again. The browser's own words are in its console
+     (F12 → Console), if they are ever needed.
+5. Open an order → **Print Receipt**. A pending order still asks **Print twice for your
+   copy?**; the receipt comes out with no print window, and the order reads printed only
+   once it went. **Print List** on Inventory and Customers prints the same way.
+6. To use another printer, **Settings** → **Printer** → **Change printer**.
 
 ## 6. Read now, on the AR tab
 

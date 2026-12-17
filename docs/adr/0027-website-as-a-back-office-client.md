@@ -1,12 +1,13 @@
 # The Website: a Back-office Client on Cloudflare, Never a Station
 
-**Status:** Settled (2026-12-17). Pieces 1, 2, 3 and 4 of 6 built, and piece 5's WhatsApp Report; piece 5's printing waits for the owner's test print, and piece 6 is to come, each on the owner's word.  
+**Status:** Settled (2026-12-17). Pieces 1 to 5 of 6 built; piece 6 is to come, on the owner's word.  
 **Origin:** The owner, 2026-12-17: "i want to start a website client for leyble-hub, currently we only have android. i have a domain leyblestore.com, we can have hub.leyblestore.com subdomain for it." The plan was settled question by question; the answers are quoted below.  
 **Amends:** [ADR 0011](0011-tablets-as-stations-browser-as-dev-tier.md) — the browser is no longer only a development tier: the website is a second production client. What ADR 0011 settled about stations stands, and is made stricter for the website: it is never a station.  
 **Code (piece 1):** the switch [`client/src/config/website.js`](../../client/src/config/website.js); the site [`web/worker.js`](../../web/worker.js), [`web/forwarder.js`](../../web/forwarder.js) and [`web/wrangler.jsonc`](../../web/wrangler.jsonc); the server's side [`server/src/lib/websiteClient.js`](../../server/src/lib/websiteClient.js), [`server/src/lib/allowedOrigins.js`](../../server/src/lib/allowedOrigins.js), the version rule in [`server/src/middleware/version.js`](../../server/src/middleware/version.js) and the backstop in `POST /stations/register` ([`server/src/routes/stations.js`](../../server/src/routes/stations.js)); the test print [`client/src/utils/webSerialPrinter.js`](../../client/src/utils/webSerialPrinter.js) and [`client/src/pages/settings/PrinterSection.jsx`](../../client/src/pages/settings/PrinterSection.jsx). Tests: [`client/test/website-client.test.mjs`](../../client/test/website-client.test.mjs), [`server/test/website-client.test.js`](../../server/test/website-client.test.js), [`web/test/worker.test.mjs`](../../web/test/worker.test.mjs).  
 **Code (piece 2):** the words and the no-connection rule in [`client/src/config/website.js`](../../client/src/config/website.js), applied in [`client/src/api/client.js`](../../client/src/api/client.js); `enqueue()`'s website branch in [`client/src/offline/outbox.js`](../../client/src/offline/outbox.js); the draft form in [`client/src/pages/orders/OrderCreateModal.jsx`](../../client/src/pages/orders/OrderCreateModal.jsx); the backstop `refuseWebsiteOrder` in [`server/src/routes/orders.js`](../../server/src/routes/orders.js); the forwarder's `hub_unreachable` in [`web/forwarder.js`](../../web/forwarder.js). Tests: [`client/test/website-limits.test.mjs`](../../client/test/website-limits.test.mjs), and piece 2's part of the three files above.  
 **Code (piece 3):** the website's "To enter" in [`client/src/pages/incoming/photo/web/webSets.js`](../../client/src/pages/incoming/photo/web/webSets.js) (no React), its review [`WebSetScreen.jsx`](../../client/src/pages/incoming/photo/web/WebSetScreen.jsx) and photo pane [`WebPhotoPane.jsx`](../../client/src/pages/incoming/photo/web/WebPhotoPane.jsx), and the website's list in [`client/src/pages/incoming/ToEnterPage.jsx`](../../client/src/pages/incoming/ToEnterPage.jsx); the SIV saved with no device reference in [`client/src/offline/deliveries.js`](../../client/src/offline/deliveries.js); `guess` and `rekind` on `POST /incoming/photos/:id/reading` in [`server/src/routes/paperPhotos.js`](../../server/src/routes/paperPhotos.js). Tests: [`client/test/website-siv-entry.test.mjs`](../../client/test/website-siv-entry.test.mjs), [`server/test/website-siv-entry.test.js`](../../server/test/website-siv-entry.test.js).
 **Code (piece 4):** the bar [`client/src/pages/dashboard/ArReadNow.jsx`](../../client/src/pages/dashboard/ArReadNow.jsx) on the AR tab ([`ArPanel.jsx`](../../client/src/pages/dashboard/ArPanel.jsx)), its words in [`client/src/utils/arReadNow.js`](../../client/src/utils/arReadNow.js), `readArNow` in [`client/src/offline/arDaily.js`](../../client/src/offline/arDaily.js); the server's `readNow` in [`server/src/lib/arDaily/job.js`](../../server/src/lib/arDaily/job.js), `POST /partnerkonnect/daily/read` in [`server/src/routes/partnerkonnect.js`](../../server/src/routes/partnerkonnect.js), migration [`076_ar_read_now.sql`](../../server/db/migrations/076_ar_read_now.sql). Tests: [`client/test/website-ar-read-now.test.mjs`](../../client/test/website-ar-read-now.test.mjs), [`server/test/ar-read-now.test.js`](../../server/test/ar-read-now.test.js). The rules are [ADR 0021](0021-ar-daily-reading-on-the-server.md)'s amendment.  
+**Code (piece 5, printing):** the way to the printer in [`client/src/utils/webSerialPrinter.js`](../../client/src/utils/webSerialPrinter.js) (`sendToSerialPrinter`, `rememberedPrinter`, `choosePrinter`), the website branch of [`client/src/pages/orders/usePrintReceipt.js`](../../client/src/pages/orders/usePrintReceipt.js) and [`client/src/pages/shared/usePrintList.js`](../../client/src/pages/shared/usePrintList.js), the printer card in [`client/src/pages/settings/PrinterSection.jsx`](../../client/src/pages/settings/PrinterSection.jsx). Tests: [`client/test/website-printing.test.mjs`](../../client/test/website-printing.test.mjs).  
 **Code (piece 5, the WhatsApp Report):** the link and the saved photos in [`client/src/pages/incoming/whatsAppShare.js`](../../client/src/pages/incoming/whatsAppShare.js) (`whatsAppLink`, `serverPhotosOf`, `photoFileName`, `savePhotosToComputer`), the two buttons in [`SivDetail.jsx`](../../client/src/pages/incoming/SivDetail.jsx). Tests: [`client/test/website-whatsapp-report.test.mjs`](../../client/test/website-whatsapp-report.test.mjs).  
 **Owner's steps:** [docs/operations/website.md](../operations/website.md).
 
@@ -71,8 +72,9 @@ the rest is recorded so later pieces start from it.
    from the To enter entries, then fill up from there." **Built in piece 3** (below).
 5. **Printing: the store's printer only, proven during the build** — "we only have store
    printer, so that should get proven in the process." **Built in piece 1:** the test print
-   (below). Receipt and list printing from the website are **piece 5**, built only if the test
-   print works on the real printer.
+   (below). **Proven 2026-12-17:** the test print worked on the store's spare printer from
+   Chrome on Windows, paired over Bluetooth ("test print works seamlessly"). **Built in
+   piece 5:** receipts and lists print the same way (below).
 6. **Reading a To enter set on the website:** the server's reading alone fills the form, the
    photo shows beside it, and the printed-sum checks still mark what does not add up; with the
    server's reader off or stopped, the person types with the photo beside the form. **Built
@@ -152,7 +154,7 @@ the rest is recorded so later pieces start from it.
   no Gallery), and a truckload has no "Add papers by photo". Only the entry points changed:
   the photos a truckload already holds still show. To enter is piece 3's (below).
 - **Words:** no explaining sentence on a website screen unless it is an error, and short
-  labels. The printer card is the **Test print** button and its result line; Settings >
+  labels. The printer card is the chosen printer, **Choose / Change printer**, **Test print** and its result line; Settings >
   This device reads "Receipt number: None"; Profile has no receipt-number sentence and no
   "Switch account".
 
@@ -269,9 +271,24 @@ the rest is recorded so later pieces start from it.
   Safari have no Web Serial
   ([Chrome: serial](https://developer.chrome.com/docs/capabilities/serial),
   [Chrome: serial over Bluetooth](https://developer.chrome.com/blog/serial-over-bluetooth)).
-  The screen says one of four things, in short words: this browser cannot do it; no printer
-  picked; sent; or the error as the browser gave it. Nothing fails silently, because this
-  result decides whether piece 5 is built.
+  The screen says one of four things, in one short line: this browser cannot print; no
+  printer chosen; sent; or the printer not answering (the browser's own words go to the
+  console). Nothing fails silently.
+- **Printing from the website (piece 5).** Print Receipt (order page and the review queues)
+  and every list print (Inventory, Customers) send the bytes the tablet sends for the same
+  receipt or list (`generateEscPos`, `listEscPos.js`) to the store's printer over the serial
+  port. The browser's print window is gone from the website: no popup, no fallback to it.
+  - **The printer is chosen once.** The browser remembers a port the person allowed; a print
+    goes straight to it with no chooser. With none, the chooser opens on that same click and
+    the print follows the pick. Settings > Printer shows whether one is chosen, with
+    **Choose printer** / **Change printer** (which forgets every other remembered port, so
+    the pick is the one used) and **Test print**.
+  - **Copies.** "Print twice for your copy?" stays. Both copies go in one opening of the
+    port, and the port is closed after every print job: the printer takes one connection at
+    a time, and the tablets use the same printers.
+  - **The printed mark** is set only after the bytes went, through the same path the tablet
+    uses; a failed print or an empty pick marks nothing and says one short line.
+  - Printing over the printer's WiFi port is not possible from a browser (below).
 - **Browser protections on every response** (the Worker runs first for every request): a
   content security policy allowing scripts and connections from the site itself only and no
   framing; `X-Frame-Options: DENY`; `X-Content-Type-Options: nosniff`;
@@ -317,7 +334,9 @@ the rest is recorded so later pieces start from it.
   forwarder's `hub_unreachable` code is read only in the website build. Piece 4 too: the
   Read now bar is drawn only in the website build, the tablet's tab keeps its own "Read AR
   now", and the server refuses `POST /partnerkonnect/daily/read` from anything but a
-  website request (`403 website_only`). Piece 5 too: Save photos and its list of the SIV's
+  website request (`403 website_only`). Piece 5 too: printing over the serial port is taken
+  only in the website build; the tablet still hands the same bytes to its printer plugin,
+  and the developer preview keeps the print window. Save photos and its list of the SIV's
   photos are drawn only in the website build; the tablet's Report still hands the text and
   every photo to the WhatsApp app and reads no photos until it is tapped.
 - **A Read now is a sign-in to the AR from the server,** like the daily one. It can be asked
@@ -336,9 +355,12 @@ the rest is recorded so later pieces start from it.
 - **The website is only as fast as the server it forwards to:** Render's free staging server
   sleeps when idle, so the first sign-in on staging after a quiet spell can time out once and
   work on the next try.
-- **The test print is proven only up to the port here** (a stand-in port in the tests). Whether
-  the real printer prints is the owner's test with the spare printer at home; the screen says
-  what happened.
+- **Paper is proven by the owner, not by the tests.** The tests and the local run reach a
+  stand-in port that records the bytes; the test print on the spare printer (2026-12-17) is
+  what proved the path, and the owner's receipt print on staging is the last proof of piece 5.
+- **A computer printing holds the printer for the length of one job.** A tablet printing at
+  that moment is refused, and so is the website while a tablet prints: it says "Printer not
+  answering" and marks nothing, and printing again works once the other is done.
 - **Owner's one-time steps:** connect the repository in Cloudflare, set the build, add the
   address, and put the Access gate in front of it
   ([docs/operations/website.md](../operations/website.md)). No setting is typed into Render or

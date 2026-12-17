@@ -243,7 +243,7 @@ test('test print: a browser with no serial port access says so', async () => {
   assert.deepEqual(await sendToSerialPrinter(new Uint8Array([1]), { serial: undefined }), { status: SERIAL_UNSUPPORTED });
   assert.equal(
     serialResultText({ status: SERIAL_UNSUPPORTED }),
-    'This browser cannot reach the printer. Use Chrome or Edge on a computer.',
+    'This browser cannot print. Use Chrome or Edge.',
   );
 });
 
@@ -252,10 +252,10 @@ test('test print: closing the chooser with nothing picked says so and sends noth
   const result = await sendToSerialPrinter(new Uint8Array([1]), { serial });
   assert.deepEqual(result, { status: SERIAL_NOT_PICKED });
   assert.equal(log.opened, null);
-  assert.equal(serialResultText(result), 'No printer picked. Nothing was sent.');
+  assert.equal(serialResultText(result), 'No printer chosen. Nothing printed.');
 });
 
-test('test print: an error is shown as the browser gave it, at every step', async () => {
+test('test print: an error keeps the browser\'s own words, and the screen says one short line', async () => {
   for (const [where, options] of [
     ['pick', { pickError: domError('SecurityError', 'Access to the feature "serial" is disallowed by permissions policy.') }],
     ['open', { openError: domError('NetworkError', 'Failed to open serial port.') }],
@@ -267,7 +267,7 @@ test('test print: an error is shown as the browser gave it, at every step', asyn
     assert.equal(result.status, SERIAL_FAILED, where);
     const err = Object.values(options)[0];
     assert.equal(result.message, `${err.name}: ${err.message}`, where);
-    assert.equal(serialResultText(result), `Not sent. The browser said: ${err.name}: ${err.message}`, where);
+    assert.equal(serialResultText(result), 'Printer not answering. Nothing printed.', where);
   }
 });
 
@@ -285,11 +285,11 @@ test('describeSerialError keeps the browser\'s own words', () => {
 
 test('Settings > Printer on the website: Test print shows each answer on screen', async () => {
   const outcomes = [
-    [{ serial: undefined }, 'This browser cannot reach the printer. Use Chrome or Edge on a computer.'],
-    [standInSerial({ pick: false }), 'No printer picked. Nothing was sent.'],
+    [{ serial: undefined }, 'This browser cannot print. Use Chrome or Edge.'],
+    [standInSerial({ pick: false }), 'No printer chosen. Nothing printed.'],
     [standInSerial(), 'Sent to the printer.'],
     [standInSerial({ openError: domError('NetworkError', 'Failed to open serial port.') }),
-      'Not sent. The browser said: NetworkError: Failed to open serial port.'],
+      'Printer not answering. Nothing printed.'],
   ];
   for (const [{ serial }, expected] of outcomes) {
     const view = render(React.createElement(WebSerialTestPanel, { serial }));
@@ -321,7 +321,7 @@ test('the Settings list names the website\'s printer row by what it does', async
   await flush();
   assert.equal(
     view.container.querySelector('[data-testid="settings-row-printer-summary"]').textContent,
-    'Test print from this computer',
+    'Not set',
   );
   view.unmount();
 });
