@@ -13,6 +13,7 @@ process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret-key-32-chars
 const db = require('../src/db');
 const { applyDeltaMap, orderStockNets, settleDeltas } = require('../src/lib/inventory');
 const { STOCK_START, countsStock } = require('../src/lib/stockStart');
+const { syncTruckloadDay } = require('../src/lib/truckloads');
 const orderRoutes = require('../src/routes/orders');
 const incomingRoutes = require('../src/routes/incoming');
 const { errorHandler } = require('../src/middleware/errorHandler');
@@ -602,6 +603,40 @@ describe('Stock is taken out when an order is saved (ADR 0028)', () => {
       const refused = await api(`/incoming/${siv.id}/move`, { method: 'POST', body: { truckload_id: late.truckload_id } });
       assert.equal(refused.status, 400);
       assert.equal(await stockOf(p.id), 100, 'a voided SIV is not moved and moves nothing');
+    });
+
+    it('a truck day moved across the start costs as many queries for five SIVs as for one', async () => {
+      const p = await createProduct(100);
+      const q = await createProduct(100);
+      const one = await enter('2026-12-06', 2, p.id);
+      const five = [await enter('2026-12-06', 1, q.id)];
+      for (let i = 0; i < 4; i += 1) five.push(await enter('2026-12-06', 1, q.id, { truckload_id: five[0].truckload_id }));
+      const cost = async (truckloadId) => {
+        const client = await db.connect();
+        let queries = 0;
+        const counted = { query: (...args) => { queries += 1; return client.query(...args); } };
+        try {
+          await client.query('BEGIN');
+          await client.query("UPDATE supplier_truckloads SET received_at = '2026-12-07' WHERE id = $1", [truckloadId]);
+          await syncTruckloadDay(counted, truckloadId, testUserId);
+          await client.query('COMMIT');
+        } catch (err) {
+          await client.query('ROLLBACK');
+          throw err;
+        } finally {
+          client.release();
+        }
+        return queries;
+      };
+      assert.equal(await cost(five[0].truckload_id), await cost(one.truckload_id));
+      assert.equal(await stockOf(p.id), 102);
+      assert.equal(await stockOf(q.id), 105);
+      for (const siv of five) assert.deepEqual(await deliveryDeltas(siv.id), [1]);
+      const { rows } = await db.query(
+        'SELECT previous_value, new_value FROM inventory_audit_logs WHERE product_id = $1 ORDER BY id', [q.id]
+      );
+      assert.deepEqual(rows.map((r) => [Number(r.previous_value), Number(r.new_value)]),
+        [[100, 101], [101, 102], [102, 103], [103, 104], [104, 105]]);
     });
   });
 

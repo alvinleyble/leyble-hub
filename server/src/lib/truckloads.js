@@ -8,7 +8,7 @@ const db = require('../db');
 const { logActivity } = require('./activityLog');
 const { paperNumberKey } = require('./sivTotals');
 const { computeTruckloadCheck } = require('./truckloadCheck');
-const { applyDeltaMap } = require('./inventory');
+const { applyStockMoves } = require('./inventory');
 const { countsStock } = require('./stockStart');
 
 // Several reads at once on the pool; one after another on a transaction client, which
@@ -271,30 +271,27 @@ async function stockForDayMoves(client, moved, userId) {
   const crossing = moved.filter((r) => !r.voided_at && countsStock(r.was) !== countsStock(r.received_at));
   if (!crossing.length) return crossing;
   const { rows: lines } = await client.query(
-    'SELECT delivery_id, product_id, quantity_received FROM supplier_delivery_items WHERE delivery_id = ANY($1::int[])',
+    `SELECT delivery_id, product_id, SUM(quantity_received) AS cases FROM supplier_delivery_items
+      WHERE delivery_id = ANY($1::int[])
+      GROUP BY delivery_id, product_id
+      ORDER BY delivery_id, product_id`,
     [crossing.map((r) => r.id)]
   );
-  await client.query(
-    'SELECT id FROM products WHERE id = ANY($1::int[]) ORDER BY id FOR NO KEY UPDATE',
-    [[...new Set(lines.map((l) => Number(l.product_id)))]]
-  );
-  for (const r of crossing) {
+  const sivById = new Map(crossing.map((r) => [Number(r.id), r]));
+  await applyStockMoves(client, lines.map((l) => {
+    const r = sivById.get(Number(l.delivery_id));
     const adds = countsStock(r.received_at);
-    const deltas = {};
-    for (const l of lines) {
-      if (Number(l.delivery_id) !== Number(r.id)) continue;
-      deltas[l.product_id] = (deltas[l.product_id] || 0) + (adds ? 1 : -1) * Number(l.quantity_received);
-    }
     const name = r.delivery_no ? `SIV ${r.delivery_no}` : `Delivery #${r.id}`;
-    await applyDeltaMap(client, deltas, {
+    return {
+      productId: Number(l.product_id),
+      delta: (adds ? 1 : -1) * Number(l.cases),
       actionType: adds ? 'restock' : 'delivery_edit',
       reason: adds
         ? `${name}: its truck's day moved to Dec 7, 2026 or later`
         : `${name}: its truck's day moved before Dec 7, 2026`,
-      userId,
       deliveryId: r.id,
-    });
-  }
+    };
+  }), userId);
   return crossing;
 }
 

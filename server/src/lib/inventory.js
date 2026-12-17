@@ -61,12 +61,24 @@ async function applyDeltaMap(client, deltaMap, opts) {
   const {
     actionType, reason, userId, orderId = null, deliveryId = null,
   } = opts;
-
-  const ids = Object.keys(deltaMap)
+  const moves = Object.keys(deltaMap)
     .map(Number)
-    .filter((id) => Number.isInteger(id) && Number(deltaMap[id]) !== 0)
-    .sort((a, b) => a - b);
-  if (!ids.length) return;
+    .sort((a, b) => a - b)
+    .map((productId) => ({ productId, delta: deltaMap[productId], actionType, reason, orderId, deliveryId }));
+  await applyStockMoves(client, moves, userId);
+}
+
+/**
+ * The same three round trips for a list of movements that each carry their own action,
+ * reason, order and delivery: one stock-history row per movement, in the order given,
+ * each product's previous and new value walked through every movement of it.
+ *
+ * @param {object[]} moves  { productId, delta, actionType, reason, orderId?, deliveryId? }
+ */
+async function applyStockMoves(client, moves, userId) {
+  const live = moves.filter((m) => Number.isInteger(m.productId) && Number(m.delta) !== 0);
+  if (!live.length) return;
+  const ids = [...new Set(live.map((m) => m.productId))].sort((a, b) => a - b);
 
   const { rows: locked } = await client.query(
     `SELECT id, current_stock FROM products
@@ -75,24 +87,25 @@ async function applyDeltaMap(client, deltaMap, opts) {
         FOR NO KEY UPDATE`,
     [ids]
   );
-  const previousById = new Map(locked.map((r) => [Number(r.id), r.current_stock]));
-
-  const previousValues = [];
-  const newValues      = [];
-  const deltas         = [];
+  const stockById = new Map(locked.map((r) => [Number(r.id), r.current_stock]));
   for (const productId of ids) {
-    if (!previousById.has(productId)) {
+    if (!stockById.has(productId)) {
       // The per-product loop dereferenced an undefined row here and threw; keep it loud
       // rather than silently logging a movement against a product that does not exist.
       const err = new Error(`Product ${productId} not found while applying stock deltas`);
       err.status = 400;
       throw err;
     }
-    const previous = previousById.get(productId);
-    const delta    = deltaMap[productId];
+  }
+
+  const previousValues = [];
+  const newValues      = [];
+  for (const m of live) {
+    const previous = stockById.get(m.productId);
+    const next     = Number(previous) + m.delta;
     previousValues.push(String(previous));
-    newValues.push(String(Number(previous) + delta));
-    deltas.push(String(delta));
+    newValues.push(String(next));
+    stockById.set(m.productId, next);
   }
 
   await client.query(
@@ -101,18 +114,21 @@ async function applyDeltaMap(client, deltaMap, opts) {
             updated_at    = NOW()
        FROM unnest($1::int[], $2::numeric[]) AS d(product_id, new_stock)
       WHERE p.id = d.product_id`,
-    [ids, newValues]
+    [ids, ids.map((id) => String(stockById.get(id)))]
   );
 
   await client.query(
     `INSERT INTO inventory_audit_logs
        (product_id, action_type, field_changed, previous_value, new_value,
         delta, reason, performed_by, related_order_id, related_delivery_id)
-     SELECT d.product_id, $4, 'current_stock', d.previous_value, d.new_value,
-            d.delta, $5, $6, $7, $8
-       FROM unnest($1::int[], $2::text[], $3::text[], $9::numeric[])
-            AS d(product_id, previous_value, new_value, delta)`,
-    [ids, previousValues, newValues, actionType, reason, userId, orderId, deliveryId, deltas]
+     SELECT d.product_id, d.action_type, 'current_stock', d.previous_value, d.new_value,
+            d.delta, d.reason, $9, d.order_id, d.delivery_id
+       FROM unnest($1::int[], $2::text[], $3::text[], $4::text[], $5::numeric[], $6::text[],
+                   $7::int[], $8::int[])
+            AS d(product_id, action_type, previous_value, new_value, delta, reason, order_id, delivery_id)`,
+    [live.map((m) => m.productId), live.map((m) => m.actionType), previousValues, newValues,
+     live.map((m) => String(m.delta)), live.map((m) => m.reason),
+     live.map((m) => m.orderId ?? null), live.map((m) => m.deliveryId ?? null), userId]
   );
 }
 
@@ -174,6 +190,6 @@ async function settleOrderStock(client, { orderId, items = [], nets = new Map(),
 }
 
 module.exports = {
-  applyStockDelta, applyDeltaMap, orderStockNets, settleDeltas, settleOrderStock,
+  applyStockDelta, applyDeltaMap, applyStockMoves, orderStockNets, settleDeltas, settleOrderStock,
   stockNetsFromRows,
 };

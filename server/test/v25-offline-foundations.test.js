@@ -331,11 +331,8 @@ describe('V2.5 offline foundations — stations, receipt numbers, resend, attrib
       assert.equal(activity.performed_by, luis.id);
       assert.match(activity.summary, new RegExp(receipt), 'and names the order by its receipt number');
 
-      // The stock movement is a separate, later act (ADR 0012 — deduct at dispatch), and it
-      // is credited to whoever dispatches, on the same account basis.
-      await call(`/orders/${receipt}/status`, {
-        method: 'POST', as: luis.token, body: JSON.stringify({ status: 'in_transit' }),
-      });
+      // The stock movement is written when the server saves the order (ADR 0028), and it
+      // is credited to the account that saved it.
       const { rows: [movement] } = await db.query(
         `SELECT performed_by FROM inventory_audit_logs WHERE related_order_id = $1 ORDER BY id DESC LIMIT 1`,
         [order.id]
