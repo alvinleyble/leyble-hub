@@ -72,6 +72,17 @@ export const showMore = (n) => `Show ${n} more`;
 /** "N to check", on the tab button. */
 export const badgeWords = (n) => `${n} to check`;
 
+/**
+ * The line at the top of the tab: AR bills still open to pay with no SIV in Hub, any day
+ * (GET /dashboard/ar's `not_in_hub`). Null when there are none, or on an older answer
+ * without the count.
+ */
+export function notInHubWords(ar) {
+  const n = ar?.not_in_hub;
+  if (!Number.isInteger(n) || n < 1) return null;
+  return `${n} AR ${n === 1 ? 'bill' : 'bills'} not in Hub yet`;
+}
+
 const sivs = (n) => `${n} ${n === 1 ? 'SIV matches' : 'SIVs match'}`;
 
 /**

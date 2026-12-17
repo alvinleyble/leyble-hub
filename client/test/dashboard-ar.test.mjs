@@ -11,7 +11,7 @@ import { api } from '../src/api/client.js';
 import { __resetMemoryBackend } from '../src/offline/nativeStore.js';
 import { writeBackOfficeCache, __clearBackOfficeCache, DASHBOARD_CACHE, DASHBOARD_AR_CACHE } from '../src/offline/backOfficeCache.js';
 import {
-  arForNow, badgeWords, isArPayload, lineWords, manilaToday, shownLines, showMore, statusLine, SHOW,
+  arForNow, badgeWords, isArPayload, lineWords, manilaToday, notInHubWords, shownLines, showMore, statusLine, SHOW,
 } from '../src/utils/arDashboard.js';
 import { salesDashboardPayload } from './dashboard-fixture.mjs';
 
@@ -246,4 +246,54 @@ test('on a phone the four chips sit two by two, so the AR chip is never off the 
   assert.match(list.className, /grid-cols-2/);
   assert.match(list.className, /sm:flex/);
   r.unmount();
+});
+
+test('AR bills not in Hub yet: the count, one bill or many, none or an older answer without it', () => {
+  assert.equal(notInHubWords(arPayload({ not_in_hub: 3 })), '3 AR bills not in Hub yet');
+  assert.equal(notInHubWords(arPayload({ not_in_hub: 1 })), '1 AR bill not in Hub yet');
+  assert.equal(notInHubWords(arPayload({ not_in_hub: 0 })), null);
+  assert.equal(notInHubWords(arPayload()), null, 'an older answer has no count');
+  assert.equal(notInHubWords(null), null);
+});
+
+test('the tab opens with the AR bills not in Hub yet, in amber, and To enter beside them', async () => {
+  serve(arPayload({ not_in_hub: 3 }));
+  const r = renderPage();
+  await settle();
+  await openAr(r);
+  assert.equal(r.text('dashboard-ar-not-in-hub'), '3 AR bills not in Hub yetTo enter');
+  assert.equal(r.q('dashboard-ar-to-enter').getAttribute('href'), '/incoming/to-enter');
+  assert.match(r.q('dashboard-ar-not-in-hub').className, /amber/, 'in amber: look at this');
+  const tab = r.q('dashboard-ar');
+  const first = [...tab.children][0];
+  assert.equal(first.dataset.testid, 'dashboard-ar-not-in-hub', 'at the top of the tab');
+  assert.equal(r.all('dashboard-ar-line').length, 6, 'the lines are unchanged under it');
+  assert.equal(r.text('dashboard-tab-ar-count'), '8 to check', 'the badge is unchanged');
+  r.unmount();
+});
+
+test('no AR bills waiting, or an older copy without the count: no line', async () => {
+  for (const ar of [arPayload({ not_in_hub: 0 }), arPayload()]) {
+    serve(ar);
+    const r = renderPage();
+    await settle();
+    await openAr(r);
+    assert.equal(r.q('dashboard-ar-not-in-hub'), null);
+    r.unmount();
+  }
+});
+
+test('on the website: the same line and the same To enter link', async () => {
+  const { default: ArPanel } = await import('../src/pages/dashboard/ArPanel.jsx');
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(React.createElement(MemoryRouter, null,
+      React.createElement(ArPanel, { ar: arPayload({ not_in_hub: 2 }), website: true, onRead: () => {} })));
+  });
+  const line = container.querySelector('[data-testid="dashboard-ar-not-in-hub"]');
+  assert.equal(norm(line.textContent), '2 AR bills not in Hub yetTo enter');
+  assert.equal(container.querySelector('[data-testid="dashboard-ar-to-enter"]').getAttribute('href'), '/incoming/to-enter');
+  act(() => { root.unmount(); container.remove(); });
 });
