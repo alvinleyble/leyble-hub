@@ -134,6 +134,10 @@ export function backOfficeKey(name) {
 // A screen preference, so it lives with the device, not the account.
 export const DASHBOARD_TAB_KEY = `${NS}dashboard.tab`;
 
+// The possible-duplicate count already shown on the Customers tab's bubble
+// (components/layout/useDuplicateBubble.js). A screen preference, like the tab above.
+export const CUSTOMER_DUPLICATES_SEEN_KEY = `${NS}ui.customerDuplicatesSeen`;
+
 // ── Slice 3.3 (ADR 0015 §8) — device-issued delivery references ─────────────
 //
 // `<station>-DEL-<sequence>`, e.g. `1-DEL-00007`. Its own sequence, deliberately

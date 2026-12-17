@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { api } from '../api/client.js';
 import { loadWithCache, AR_DAILY_CACHE } from './backOfficeCache.js';
+import { WEBSITE } from '../config/website.js';
 
 // The daily reading (ADR 0021): the server's own reading of the AR each weekday. This
 // module holds the server's last answer about it — on or off, whether a login is saved
@@ -38,12 +39,17 @@ async function fetchStatus() {
   }
 }
 
-/** Ask the server again; offline, the held copy. Never throws. */
-export function refreshArDaily() {
+/**
+ * Ask the server again; offline, the held copy. Never throws. On the website (ADR 0027)
+ * nothing is held: a read that fails leaves no status, only its line in `error`.
+ */
+export function refreshArDaily({ website = WEBSITE } = {}) {
   if (!inFlight) {
-    inFlight = loadWithCache(AR_DAILY_CACHE, fetchStatus)
+    inFlight = loadWithCache(AR_DAILY_CACHE, fetchStatus, { website })
       .then(({ data, fromCache }) => publish({ status: data || null, fromCache, loaded: true }))
-      .catch(() => publish({ ...state, loaded: true }))
+      .catch((err) => publish(website
+        ? { status: null, fromCache: false, loaded: true, error: err?.message || 'Failed to load the AR reading.' }
+        : { ...state, loaded: true }))
       .finally(() => { inFlight = null; });
   }
   return inFlight;

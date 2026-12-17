@@ -3,7 +3,7 @@ import { api } from '../api/client.js';
 import { nativeStore } from './nativeStore.js';
 import { SYNC_STATE_KEY } from './keys.js';
 import { refreshEntity, applyCatalogueDelta } from './catalogue.js';
-import { putOrderSnapshot, removeOrderHistory } from './receiptHistory.js';
+import { putOrderSnapshot } from './receiptHistory.js';
 import { WEBSITE } from '../config/website.js';
 
 // ADR 0015 §4 / Slice 3.2, revised by ADR 0019 — EAGER SYNC AT SETUP, INCREMENTAL SYNC
@@ -45,8 +45,8 @@ import { WEBSITE } from '../config/website.js';
 // THE WEBSITE HAS NONE OF THIS (ADR 0027 #15). It has no first setup, keeps no order
 // history and runs no delta: `runSync` refuses there before anything is read, written or
 // asked, its start (offline/index.js) never starts the order poller, `isFirstSetup`
-// answers no, and `removeStoredOrderHistory` takes out what a browser that once ran the
-// first setup still holds.
+// answers no, and the website's start removes what a browser that once ran the first setup
+// still holds (`removeWebsiteCopies` in nativeStore.js), which never reads it back.
 
 const RECONNECT_THROTTLE_MS = 90_000;
 const ORDER_PAGE_SIZE = 100;
@@ -101,16 +101,6 @@ function isFirstSetupPending(state) {
 export async function isFirstSetup({ website = WEBSITE } = {}) {
   if (website) return false;
   return isFirstSetupPending(await getSyncState());
-}
-
-/**
- * The website's start (ADR 0027 #15): removes the order history and the sync state an
- * earlier website build stored in this browser, finished or cut short. Nothing waits on
- * it, and nothing on the website reads either before or after it runs.
- */
-export async function removeStoredOrderHistory() {
-  await removeOrderHistory();
-  await nativeStore.remove(SYNC_STATE_KEY);
 }
 
 // ── Observers ───────────────────────────────────────────────────────────────

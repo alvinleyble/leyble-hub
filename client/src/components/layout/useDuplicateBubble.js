@@ -3,12 +3,13 @@ import { api } from '../../api/client';
 import { nativeStore } from '../../offline/nativeStore';
 import { useRefreshListener } from '../../offline/refresh';
 import { countDuplicateCustomers } from '../../utils/duplicateCustomers';
+import { CUSTOMER_DUPLICATES_SEEN_KEY } from '../../offline/keys';
 
 // The possible-duplicate count the operator has already been shown, so the Customers
 // tab's bubble stays down until there are MORE duplicates than they last saw. Device
 // state like the rest of `v25.` — it survives a restart, so the bubble does not pop
 // back up every morning for duplicates nobody has merged yet.
-export const SEEN_DUPLICATES_KEY = 'v25.ui.customerDuplicatesSeen';
+export const SEEN_DUPLICATES_KEY = CUSTOMER_DUPLICATES_SEEN_KEY;
 const POLL_MS = 30_000;
 
 /**

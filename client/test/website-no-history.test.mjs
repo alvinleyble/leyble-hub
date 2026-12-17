@@ -1,7 +1,7 @@
 // ADR 0027 #15 — the website has no first setup and keeps no order history: it opens at
 // once after sign-in, every order screen shows the server's answer, nothing about an
 // order is written to the browser, nothing is downloaded at a start or on a reconnect,
-// and what an earlier build's first setup left there is removed. Each website path is driven through its explicit `website` argument (the
+// and what an earlier build left there is removed. Each website path is driven through its explicit `website` argument (the
 // switch reads off under the test loader), and each has its Android side pinned unchanged:
 // first setup still gates, the history still downloads, deltas still run.
 import { test, beforeEach, afterEach } from 'node:test';
@@ -10,16 +10,16 @@ import { React, act } from './render.mjs';
 import { api } from '../src/api/client.js';
 import { ToastProvider } from '../src/components/ui/Toast.jsx';
 import { AuthProvider } from '../src/context/AuthContext.jsx';
-import { nativeStore, __resetMemoryBackend } from '../src/offline/nativeStore.js';
+import { nativeStore, __resetMemoryBackend, removeWebsiteCopies } from '../src/offline/nativeStore.js';
 import {
   SYNC_STATE_KEY, RECEIPT_PREFIX, ORDER_INDEX_PREFIX, PRODUCTS_KEY, CUSTOMERS_KEY, PERSONNEL_KEY,
-  DRAFTS_KEY,
+  DRAFTS_KEY, SESSION_KEY, REMEMBERED_ACCOUNTS_KEY, WHATS_NEW_SEEN_KEY,
 } from '../src/offline/keys.js';
 import { __resetIssuance } from '../src/offline/station.js';
 import { __clearOutbox } from '../src/offline/outbox.js';
 import {
   runSync, pollOrderDelta, isFirstSetup, getSyncState, getSyncSnapshot,
-  removeStoredOrderHistory, __resetSyncState,
+  __resetSyncState,
 } from '../src/offline/sync.js';
 import {
   putReceipt, putOrderSnapshot, getReceipt, listReceipts, __clearReceipts,
@@ -37,7 +37,8 @@ const OrdersPage = (await import('../src/pages/orders/OrdersPage.jsx')).default;
 const OrderDetailPage = (await import('../src/pages/orders/OrderDetailPage.jsx')).default;
 const OrderCreateModal = (await import('../src/pages/orders/OrderCreateModal.jsx')).default;
 const FirstSetupGateScreen = (await import('../src/components/setup/FirstSetupGateScreen.jsx')).default;
-const { WEBSITE_OFFLINE_BANNER } = await import('../src/components/ui/OfflineBanner.jsx');
+// The held-copy line, as the website once worded it and as the shared banner does.
+const SAYS_HELD_COPY = /last copy held|Viewing offline data|Last updated/;
 
 const settle = (ms = 40) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 
@@ -291,7 +292,7 @@ test('the website\'s list, with no connection, says one line and shows no stored
   const line = view.container.querySelector('[data-testid="orders-load-error"]');
   assert.equal(line?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
   assert.doesNotMatch(view.container.textContent, /Left Behind Store/);
-  assert.equal(view.container.textContent.includes(WEBSITE_OFFLINE_BANNER), false, 'no "last copy held": none is held');
+  assert.doesNotMatch(view.container.textContent, SAYS_HELD_COPY, 'no "last copy held": none is held');
   assert.equal(view.container.querySelectorAll('[data-testid="orders-row"]').length, 0);
   view.unmount();
 });
@@ -379,23 +380,24 @@ test('on the website the Drafts tab, with no connection and no draft held, says 
   await settle(60);
   assert.equal(view.container.querySelector('[data-testid="orders-load-error"]')?.textContent, WEBSITE_NO_CONNECTION_READ_MESSAGE);
   assert.doesNotMatch(view.container.textContent, STATES_A_COUNT);
-  assert.equal(view.container.textContent.includes(WEBSITE_OFFLINE_BANNER), false, 'no "last copy held": none is held');
+  assert.doesNotMatch(view.container.textContent, SAYS_HELD_COPY, 'no "last copy held": none is held');
   view.unmount();
 });
 
-test('on the website held drafts show under the held-copy line when their read fails', async () => {
+test('on the website drafts are never shown from a copy when their read fails', async () => {
   const orders = [order(1), order(601, { status: 'draft' })];
   stubServer({ orders });
   const view = mountList(true);
   await settle(60);
   assert.match(view.container.textContent, /1 parked draft/);
-  assert.equal(view.container.textContent.includes(WEBSITE_OFFLINE_BANNER), false, 'read from the server: no line');
+  assert.doesNotMatch(view.container.textContent, SAYS_HELD_COPY, 'read from the server: no line');
+  assert.equal(await nativeStore.getString(DRAFTS_KEY), null, 'the drafts read are not kept');
 
   stubServer({ orders, failing: ['/orders?status=draft'] });
   await refresh();
   await settle(20);
-  assert.match(view.container.textContent, /1 parked draft/);
-  assert.ok(view.container.textContent.includes(WEBSITE_OFFLINE_BANNER));
+  assert.doesNotMatch(view.container.textContent, /parked draft/);
+  assert.doesNotMatch(view.container.textContent, SAYS_HELD_COPY);
   view.unmount();
 });
 
@@ -514,7 +516,7 @@ test('on the website a read of the parked drafts failing late puts no held copy 
   await failLate();
   await settle(60);
   assert.match(view.container.textContent, /2 parked drafts/, 'the drafts the newer read returned stay');
-  assert.equal(view.container.textContent.includes(WEBSITE_OFFLINE_BANNER), false, 'read from the server: no line');
+  assert.doesNotMatch(view.container.textContent, SAYS_HELD_COPY, 'read from the server: no line');
   view.unmount();
 });
 
@@ -673,9 +675,12 @@ for (const [what, editOrder] of [
 
 // ── 4. A browser that already ran first setup ────────────────────────────────
 
-test('what an earlier first setup stored is removed at the website\'s start; the other held copies stay', async () => {
+test('every copy an earlier build stored is removed at the website\'s start; the sign-in keys stay', async () => {
   await runFirstSetupAsATablet([order(1), order(2, { receipt_number: '1A-00002' })]);
   await nativeStore.setJson(DRAFTS_KEY, [{ id: 30, status: 'draft' }]);
+  await nativeStore.setJson(SESSION_KEY, { user: ANA });
+  await nativeStore.setJson(REMEMBERED_ACCOUNTS_KEY, [{ email: ANA.email }]);
+  await nativeStore.setString(WHATS_NEW_SEEN_KEY, '2026-12-01');
   assert.equal((await historyKeys()).length, 4, 'two snapshots and their index');
 
   stubServer({ orders: [order(1)] });
@@ -684,8 +689,11 @@ test('what an earlier first setup stored is removed at the website\'s start; the
 
   assert.deepEqual(await historyKeys(), []);
   assert.equal(await nativeStore.getString(SYNC_STATE_KEY), null);
-  assert.deepEqual(await nativeStore.getJson(DRAFTS_KEY), [{ id: 30, status: 'draft' }], 'not order history: left');
-  assert.deepEqual(await nativeStore.getJson(PRODUCTS_KEY), PRODUCTS);
+  assert.equal(await nativeStore.getString(DRAFTS_KEY), null, 'the drafts copy is gone');
+  for (const key of LIST_KEYS) assert.equal(await nativeStore.getString(key), null, `${key} is gone`);
+  assert.deepEqual(await nativeStore.getJson(SESSION_KEY), { user: ANA });
+  assert.deepEqual(await nativeStore.getJson(REMEMBERED_ACCOUNTS_KEY), [{ email: ANA.email }]);
+  assert.equal(await nativeStore.getString(WHATS_NEW_SEEN_KEY), '2026-12-01');
 });
 
 test('a download that was cut short is removed the same way, and the website opens', async () => {
@@ -707,12 +715,17 @@ test('a download that was cut short is removed the same way, and the website ope
   view.unmount();
 });
 
-test('removeStoredOrderHistory removes the snapshots, the index and the sync state, and nothing else', async () => {
+test('removeWebsiteCopies removes every stored copy and nothing the website keeps; outside the website it removes nothing', async () => {
   await runFirstSetupAsATablet([order(1)]);
-  await removeStoredOrderHistory();
+  await nativeStore.setJson(SESSION_KEY, { user: ANA });
+  assert.equal(await removeWebsiteCopies({ website: false }), 0, 'a tablet keeps everything');
+  assert.deepEqual(await nativeStore.getJson(PRODUCTS_KEY), PRODUCTS);
+
+  assert.ok(await removeWebsiteCopies({ website: true }) > 0);
   assert.deepEqual(await historyKeys(), []);
   assert.equal(await nativeStore.getString(SYNC_STATE_KEY), null);
-  assert.deepEqual(await nativeStore.getJson(PRODUCTS_KEY), PRODUCTS, 'the catalogue copy stays');
+  for (const key of LIST_KEYS) assert.equal(await nativeStore.getString(key), null, `${key} is gone`);
+  assert.deepEqual(await nativeStore.getJson(SESSION_KEY), { user: ANA });
 });
 
 // ── Android unchanged ────────────────────────────────────────────────────────

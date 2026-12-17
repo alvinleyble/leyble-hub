@@ -10,8 +10,9 @@ import Spinner from '../../components/ui/Spinner';
 import OfflineBanner from '../../components/ui/OfflineBanner';
 import { orderRefFromId } from '../../utils/orderRef';
 import { checkIsOnline } from '../../offline/status.js';
+import { WEBSITE } from '../../config/website';
 
-export default function TicketDetailPanel({ ticketId, onClose, onResolved, cachedTicket = null }) {
+export default function TicketDetailPanel({ ticketId, onClose, onResolved, cachedTicket = null, website = WEBSITE }) {
   const { addToast } = useToast();
 
   const [ticket, setTicket]               = useState(null);
@@ -21,6 +22,8 @@ export default function TicketDetailPanel({ ticketId, onClose, onResolved, cache
   const [showResolveForm, setShowResolveForm] = useState(false);
   const [saving, setSaving]               = useState(false);
   const [fromCache, setFromCache]         = useState(false);
+  // The website only (ADR 0027): the line a failed read left, in place of the ticket.
+  const [loadError, setLoadError]         = useState('');
 
   // ADR 0015 §9 — the panel already degraded gracefully to "Ticket not found", which
   // is a lie when the real reason is that the tablet is blind. The list has the row in
@@ -29,7 +32,8 @@ export default function TicketDetailPanel({ ticketId, onClose, onResolved, cache
   useEffect(() => {
     api.get(`/tickets/${ticketId}`)
       .then((data) => { setTicket(data); setFromCache(false); })
-      .catch(() => {
+      .catch((err) => {
+        if (website) { setLoadError(err?.message || 'Failed to load ticket.'); return; }
         if (cachedTicket) { setTicket(cachedTicket); setFromCache(true); return; }
         addToast('Failed to load ticket.', 'error');
       })
@@ -106,7 +110,11 @@ export default function TicketDetailPanel({ ticketId, onClose, onResolved, cache
           </div>
         ) : !ticket ? (
           <div className="flex-1 flex items-center justify-center">
-            <p className="text-slate-500 text-base">Ticket not found.</p>
+            {loadError ? (
+              <p role="alert" data-testid="ticket-load-error" className="text-slate-700 text-base">{loadError}</p>
+            ) : (
+              <p className="text-slate-500 text-base">Ticket not found.</p>
+            )}
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto">

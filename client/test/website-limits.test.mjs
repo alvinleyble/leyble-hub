@@ -20,7 +20,6 @@ import {
 const OrderCreateModal = (await import('../src/pages/orders/OrderCreateModal.jsx')).default;
 const IncomingPage = (await import('../src/pages/incoming/IncomingPage.jsx')).default;
 const OfflineBanner = (await import('../src/components/ui/OfflineBanner.jsx')).default;
-const { WEBSITE_OFFLINE_BANNER } = await import('../src/components/ui/OfflineBanner.jsx');
 const StatusLight = (await import('../src/components/layout/StatusLight.jsx')).default;
 const ProfileSection = (await import('../src/pages/settings/ProfileSection.jsx')).default;
 const DeviceSection = (await import('../src/pages/settings/DeviceSection.jsx')).default;
@@ -306,9 +305,9 @@ test('Incoming outside the website keeps Camera, Gallery and Add papers by photo
 
 // ── What the website does not show or offer ─────────────────────────────────
 
-test('the offline banner on the website promises no sync', () => {
+test('the offline banner is never on the website: it keeps no copy to show under it', () => {
   const site = render(React.createElement(OfflineBanner, { website: true, message: 'Viewing offline data · Changes sync when connected' }));
-  assert.equal(site.container.querySelector('[role="status"] p').textContent, WEBSITE_OFFLINE_BANNER);
+  assert.equal(site.container.innerHTML, '');
   site.unmount();
   const app = render(React.createElement(OfflineBanner, { website: false }));
   assert.match(app.text(), /Changes sync when connected/, 'the tablets keep theirs');

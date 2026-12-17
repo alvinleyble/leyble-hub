@@ -1,5 +1,6 @@
 import { nativeStore } from './nativeStore.js';
 import { backOfficeKey } from './keys.js';
+import { WEBSITE } from '../config/website.js';
 
 // ADR 0015 §9 — quiet reference caching for the back-office screens.
 //
@@ -28,6 +29,11 @@ import { backOfficeKey } from './keys.js';
 // looking things up during an outage, not a second copy of the database. Order
 // history is the one thing with no age limit (ADR 0015 §4), and it lives in
 // receiptHistory.js, not here.
+//
+// ADR 0027 — the website keeps none of this. Each function below takes `website` (the
+// build's switch by default): there a read is the server's answer or its error, nothing
+// is written, and nothing held is read back. (The store itself refuses these keys on
+// the website too, nativeStore.js.)
 
 export const DASHBOARD_CACHE   = 'dashboard';
 // The Dashboard's AR tab (GET /dashboard/ar), held apart so paging Sales months never
@@ -120,7 +126,8 @@ export function boundRows(name, rows, { dateField = 'created_at' } = {}) {
   return out;
 }
 
-export async function writeBackOfficeCache(name, value) {
+export async function writeBackOfficeCache(name, value, { website = WEBSITE } = {}) {
+  if (website) return value;
   await nativeStore.setJson(backOfficeKey(name), { cached_at: new Date().toISOString(), value });
   return value;
 }
@@ -128,7 +135,8 @@ export async function writeBackOfficeCache(name, value) {
 /**
  * @returns {Promise<{value:any, cachedAt:string}|null>} null when nothing is held.
  */
-export async function readBackOfficeCache(name) {
+export async function readBackOfficeCache(name, { website = WEBSITE } = {}) {
+  if (website) return null;
   const held = await nativeStore.getJson(backOfficeKey(name));
   if (!held || held.value === undefined) return null;
   return { value: held.value, cachedAt: held.cached_at || null };
@@ -151,9 +159,11 @@ export async function readBackOfficeCache(name) {
  * @param {object}  [opts]
  * @param {boolean} [opts.cacheable=true]  write the result to the cache
  * @param {string}  [opts.dateField]       row timestamp used for the age cap
+ * @param {boolean} [opts.website]         the website: the server's answer or its error
  * @returns {Promise<{data:any, fromCache:boolean, cachedAt:string|null}>}
  */
-export async function loadWithCache(name, fetcher, { cacheable = true, dateField } = {}) {
+export async function loadWithCache(name, fetcher, { cacheable = true, dateField, website = WEBSITE } = {}) {
+  if (website) return { data: await fetcher(), fromCache: false, cachedAt: null };
   try {
     const data = await fetcher();
     if (cacheable) await writeBackOfficeCache(name, boundRows(name, data, { dateField }));

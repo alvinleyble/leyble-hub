@@ -4,7 +4,6 @@ import Button from '../../../../components/ui/Button';
 import Spinner from '../../../../components/ui/Spinner';
 import { api } from '../../../../api/client';
 import { useToast } from '../../../../components/ui/Toast';
-import { getCachedProducts } from '../../../../offline/catalogue.js';
 import { loadArticleMatches, loadArticleSuggestions } from '../../../../offline/articleMatches.js';
 import { logSivIntoTruckload } from '../../../../offline/truckloads.js';
 import { loadEmptySizes } from '../../../../offline/emptySizes.js';
@@ -92,6 +91,9 @@ export default function WebSetScreen({ session: opened, truckloads = [], findDup
   const ref = useRef(opened);
   const readingRun = useRef(false);
   const [products, setProducts] = useState([]);
+  // The line our products' read, or the remembered matches', left when it failed: the
+  // product question says it in place of asking (ADR 0027: no copy is kept to show).
+  const [listError, setListError] = useState('');
   const [matches, setMatches] = useState(new Map());
   const [suggestions, setSuggestions] = useState(new Map());
   const [question, setQuestion] = useState(null);
@@ -119,10 +121,10 @@ export default function WebSetScreen({ session: opened, truckloads = [], findDup
   }, []);
 
   useEffect(() => {
-    api.get('/products').then((p) => p.filter((x) => x.is_active)).catch(() => getCachedProducts())
-      .then(setProducts).catch(() => {});
-    loadArticleMatches().then(setMatches).catch(() => {});
-    loadArticleSuggestions().then(setSuggestions).catch(() => {});
+    const failed = (err) => setListError((shown) => shown || err?.message || 'Failed to load products.');
+    api.get('/products').then((p) => setProducts(p.filter((x) => x.is_active))).catch(failed);
+    loadArticleMatches({ website: true }).then(setMatches).catch(failed);
+    loadArticleSuggestions({ website: true }).then(setSuggestions).catch(() => {});
     loadEmptySizes().then((m) => { setSizes(m); setLoadedLists((n) => n + 1); }).catch(() => {});
     loadEmptiesDeposits().then((m) => { setDeposits(m); setLoadedLists((n) => n + 1); }).catch(() => {});
   }, []);
@@ -639,7 +641,7 @@ export default function WebSetScreen({ session: opened, truckloads = [], findDup
 
       {question && (
         <ArticleMatchModal
-          questions={question.questions} products={products} suggestions={suggestions}
+          questions={question.questions} products={products} suggestions={suggestions} listError={listError}
           title={question.mode === 'change' ? 'Change which product this is' : undefined}
           confirmLabel={question.mode === 'confirm' ? 'Remember and confirm' : (question.mode === 'change' ? 'Use this product' : 'Remember')}
           onAnswer={onAnswer} onClose={() => setQuestion(null)}
