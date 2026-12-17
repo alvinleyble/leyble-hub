@@ -1028,7 +1028,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
                 onClick={() => setConfirmAction({
                   newStatus: 'pending',
                   label: 'Back to Pending',
-                  message: 'Move this order back to Pending. Stock is not changed.',
+                  message: 'Move this order back to Pending. Stock not changed.',
                 })}
               >
                 ← Back to Pending
@@ -1073,7 +1073,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
                 onClick={() => setConfirmAction({
                   newStatus: 'pending',
                   label: 'Back to Pending',
-                  message: 'Move this order back to Pending. Stock is not changed.',
+                  message: 'Move this order back to Pending. Stock not changed.',
                 })}
               >
                 ← Back to Pending

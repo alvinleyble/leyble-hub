@@ -18,5 +18,5 @@ export function countsStock(when) {
 export function cancelStockMessage(order) {
   return countsStock(order?.created_at)
     ? 'The order will be cancelled and its stock will be put back into inventory.'
-    : 'The order will be cancelled. Stock is not changed: this order was saved before stock counting started on Dec 7, 2026.';
+    : 'The order will be cancelled. Stock not changed.';
 }

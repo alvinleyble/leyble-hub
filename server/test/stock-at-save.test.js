@@ -394,7 +394,7 @@ describe('Stock is taken out when an order is saved (ADR 0028)', () => {
         assert.equal(client.countsStock(when), expected, `app: ${when}`);
       }
       assert.match(client.cancelStockMessage({ created_at: AT_START }), /put back into inventory/);
-      assert.match(client.cancelStockMessage({ created_at: BEFORE_START }), /Stock is not changed/);
+      assert.equal(client.cancelStockMessage({ created_at: BEFORE_START }), 'The order will be cancelled. Stock not changed.');
     });
 
     it('an order saved before the start takes nothing, even arriving now from an outbox', async () => {
@@ -466,7 +466,7 @@ describe('Stock is taken out when an order is saved (ADR 0028)', () => {
         `SELECT summary FROM activity_logs WHERE entity_type = 'delivery' AND entity_id = $1 AND action = 'voided'`,
         [entered.body.id]
       );
-      assert.match(act.summary, /stock not changed/);
+      assert.match(act.summary, / voided; stock not changed$/);
     });
 
     it('an SIV delivered on or after the start adds its cases, and voiding it takes them back', async () => {

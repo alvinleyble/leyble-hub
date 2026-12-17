@@ -1242,7 +1242,7 @@ router.delete('/:id', async (req, res, next) => {
       entityType: 'delivery', entityId: delivery.id, action: 'voided',
       summary: movesStock
         ? `${deliveryName(delivery)} voided; the stock it added was taken back`
-        : `${deliveryName(delivery)} voided; stock not changed (delivered before stock counting started on Dec 7, 2026)`,
+        : `${deliveryName(delivery)} voided; stock not changed`,
       performedBy: req.user.id,
     });
     await logTruckload(client, delivery.truckload_id, 'siv_voided', `${deliveryName(delivery)} voided`, req.user.id);
