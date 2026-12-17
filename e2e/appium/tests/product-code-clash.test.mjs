@@ -64,7 +64,8 @@ async function waitQueueEmpty(driver) {
 async function addOffline(driver, index, name, sku, price = '200') {
   await navigateTo(driver, 'inventory');
   connection(index, false);
-  await clickText(driver, '+ Add Product');
+  // The button reads "+ Add" on a phone and "+ Add Product" from 640px.
+  await clickTestId(driver, 'inventory-add-product');
   await fillLabel(driver, 'Product Name', name);
   await fillLabel(driver, 'SKU', sku);
   await fillLabel(driver, 'Wholesale Price (₱ / case)', price);

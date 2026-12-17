@@ -315,9 +315,11 @@ export default function InventoryPage({ website = WEBSITE } = {}) {
     <Page>
       {/* ── Header (design standard Q2/Q9): Print List and Batch Edit Prices are in
           the ⋮ menu on phones and upright tablets, plain buttons on a landscape one. */}
+      {/* At 360px "+ Add Product" left the title too narrow for "Inventory", which then
+          ran under the button; "+ Add" (as on Customers) leaves it room. */}
       <PageHeader
         title="Inventory"
-        primary={{ label: '+ Add Product', onClick: () => setCreating(true) }}
+        primary={{ label: '+ Add Product', shortLabel: '+ Add', onClick: () => setCreating(true), testId: 'inventory-add-product' }}
         actions={[
           { label: 'Print List', icon: 'printer', onClick: handlePrintList, loading: printing,
             disabled: displayProducts.length === 0 },
