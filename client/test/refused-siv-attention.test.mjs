@@ -106,6 +106,8 @@ test('a refused SIV is offered Send again and Remove, never the customer re-poin
   const card = view.container.querySelector(`[data-testid="attention-record-${paper.id}"]`);
   const saleCard = view.container.querySelector(`[data-testid="attention-record-${sale.id}"]`);
 
+  // One title whether or not an AR reading failed; it counts what is listed.
+  assert.equal(view.container.querySelector('#attention-list-title').textContent.trim(), 'Needs Attention (2)');
   assert.match(card.textContent, /9Z-DEL-00002/);
   assert.match(card.textContent, /The server did not take this SIV: SIV with Delivery No 900000001 is already entered/);
   assert.match(card.textContent, /Nothing from it was added to stock/);

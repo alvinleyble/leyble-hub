@@ -222,7 +222,7 @@ export default function NeedsAttentionModal({ onClose, onShowSyncDetails }) {
           <div className="flex items-center gap-2">
             <span className="text-xl">⚠️</span>
             <h2 id="attention-list-title" className="text-xl font-bold text-v2-text">
-              {arFailure ? `Needs Attention (${records.length + 1})` : `Receipts Needing Attention (${records.length})`}
+              {`Needs Attention (${records.length + (arFailure ? 1 : 0)})`}
             </h2>
           </div>
           <button
