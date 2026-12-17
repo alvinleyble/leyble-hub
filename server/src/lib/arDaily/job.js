@@ -167,8 +167,8 @@ async function claim(runner, { day, startedBy, generation }) {
   return extra.id;
 }
 
-// The one lock both claims below are made under: a reading started on request, and the
-// day's own. Held only for the claim itself, never for a reading.
+// The one lock every claim is made under: a reading started on request, the day's own,
+// and a saved login's. Held only for the claim itself, never for a reading.
 const CLAIM_LOCK = 7610761;
 
 async function underClaimLock(pool, fn) {
