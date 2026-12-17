@@ -44,8 +44,9 @@ const dayOf = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v) : new Da
  * truckload with no other truckload holding the number, it stays, and the truckload
  * carries the new number. A truckload a move leaves with no live SIV is not shown on
  * the list (IncomingPage shownOnList); a load manifest stored by an older build does
- * not keep it there. Stock never changes on a move. Returns the truckload id it ended
- * on, or null when it stayed.
+ * not keep it there. A move changes stock only when the truckload it joins came on the
+ * other side of 12am Dec 7, 2026 (ADR 0028). Returns the truckload id it ended on, or
+ * null when it stayed.
  */
 export async function followLoadNo({ delivery, loadNo, truckloads = [], current = null, post }) {
   const from = { id: delivery.truckload_id };
@@ -227,7 +228,7 @@ export default function DeliveryFormModal({
         const name = payload.delivery_no ? `SIV ${payload.delivery_no}` : 'Entry';
         addToast(movedTo
           ? `${name} corrected and moved to the truckload of Load No ${payload.load_no || '—'}.`
-          : countsStock(day) ? `${name} corrected; stock updated.` : `${name} corrected. Stock not changed.`, 'success');
+          : countsStock(ownDay) || countsStock(day) ? `${name} corrected; stock updated.` : `${name} corrected. Stock not changed.`, 'success');
         onSaved({ movedTo });
         return;
       }

@@ -325,7 +325,7 @@ test('Correct SIV: the toast says stock was updated only for an SIV delivered fr
   assert.match(first, /SIV 0042001 corrected; stock updated\./);
 });
 
-test('Correct SIV with the truck\'s day changed: the toast follows the day after the change (ADR 0028)', async () => {
+test('Correct SIV with the truck\'s day changed: stock updated when either day is Dec 7, 2026 or later (ADR 0028)', async () => {
   const patched = [];
   api.patch = async (url, body) => { patched.push([url, body.received_at]); return {}; };
   const correct = async (receivedAt, newDay) => {
@@ -351,9 +351,12 @@ test('Correct SIV with the truck\'s day changed: the toast follows the day after
   const added = await correct('2026-12-06', '2026-12-07');
   assert.match(added, /SIV 0042001 corrected; stock updated\./);
   const takenBack = await correct('2026-12-08', '2026-12-06');
-  assert.match(takenBack, /SIV 0042001 corrected\. Stock not changed\./);
-  assert.deepEqual(patched.filter(([url]) => url === '/incoming/truckloads/8'),
-    [['/incoming/truckloads/8', '2026-12-07'], ['/incoming/truckloads/8', '2026-12-06']]);
+  assert.match(takenBack, /SIV 0042001 corrected; stock updated\./);
+  const neither = await correct('2026-12-05', '2026-12-06');
+  assert.match(neither, /SIV 0042001 corrected\. Stock not changed\./);
+  assert.deepEqual(patched.filter(([url]) => url === '/incoming/truckloads/8'), [
+    ['/incoming/truckloads/8', '2026-12-07'], ['/incoming/truckloads/8', '2026-12-06'], ['/incoming/truckloads/8', '2026-12-06'],
+  ]);
 });
 
 test('Void SIV: the toast says "Stock not changed." for an SIV delivered before Dec 7, 2026 (ADR 0028)', async () => {

@@ -89,10 +89,11 @@ the order is saved — the owner chose the second, with a fresh start:
   Picked Up on the Orders list, and Cancel in the review queue); the product panel's
   stock-movement label "Order Dispatched", and the Audit Log's "Order Fulfilled", became
   "Order Sold" (and the Audit Log's "Order Edit" became "Order Edited", as the panel says);
-  voiding an SIV, correcting one, confirming one typed in by hand, and entering papers by
-  photo (where "Stock is up." stays for a truck from the start on), say "Stock not changed."
-  for a truck from before Dec 7, 2026, as Back to Pending always does and Cancel does for an
-  order saved before then, with no reason given; the Edit Order form's "This order has been
+  voiding an SIV, confirming one typed in by hand, and entering papers by photo (where
+  "Stock is up." stays for a truck from the start on), say "Stock not changed." for a truck
+  from before Dec 7, 2026, and correcting one says it only when neither the day its truck had
+  nor the day it now has is Dec 7, 2026 or later, as Back to Pending always does and Cancel
+  does for an order saved before then, with no reason given; the Edit Order form's "This order has been
   dispatched — changing items will automatically adjust inventory." was removed, with
   nothing in its place. Those words are the only app change, so the tablets need an update
   for them to match; the rule itself is entirely on the server.
