@@ -6,7 +6,7 @@ import { markOffline, probeReachability, checkIsOnline } from './status';
 import { handleDrainCompletion, handleDrainCompletionWith } from './drainNotifier.js';
 import { newRequestKey } from './requestKeys.js';
 import {
-  websiteSaveSignature, heldWebsiteSaveKey, holdWebsiteSaveKey, forgetWebsiteSaveKey,
+  websiteSaveSignature, websiteSaveSlot, heldWebsiteSaveKey, holdWebsiteSaveKey, forgetWebsiteSaveKey,
 } from './intentKeys.js';
 import { putOrderSnapshot, getReceipt } from './receiptHistory.js';
 import { WEBSITE, websiteSaveFailure } from '../config/website.js';
@@ -816,7 +816,9 @@ async function runDrainPass() {
 // landed. Its key is held (intentKeys.js holdWebsiteSaveKey) until the server saves or
 // refuses it, so Save pressed again goes under the same key and the server answers with
 // what the first try made instead of making it twice. Only a success or a refusal (4xx)
-// forgets it: a 5xx says nothing about whether the earlier try landed.
+// forgets it: a 5xx says nothing about whether the earlier try landed. A custom price's
+// key is also dropped once a different price for the same customer, product and order
+// type is sent (intentKeys.js websiteSaveSlot): the older one is no longer the price in force.
 
 let websiteNextId = 0;
 const websiteRefs = new Map();
@@ -841,7 +843,8 @@ async function sendNow(record) {
   const signature = withRequestKey(record, resolved) !== resolved
     ? websiteSaveSignature(record.method, endpoint, resolved)
     : null;
-  const requestKey = (signature && heldWebsiteSaveKey(signature)) || record.request_key;
+  const slot = signature ? websiteSaveSlot(endpoint, resolved) : null;
+  const requestKey = (signature && heldWebsiteSaveKey(signature, slot)) || record.request_key;
   const keyed = { ...record, request_key: requestKey };
   const body = withRequestKey(keyed, resolved);
 
@@ -858,7 +861,7 @@ async function sendNow(record) {
       // A refusal (4xx) settles the save. Anything else (no answer, the site's own "not
       // reached", a 5xx) may have come after it landed, so its next try keeps this key.
       if (failure?.status >= 400 && failure.status < 500) forgetWebsiteSaveKey(signature);
-      else holdWebsiteSaveKey(signature, requestKey);
+      else holdWebsiteSaveKey(signature, requestKey, slot);
       throw failure;
     }
   }

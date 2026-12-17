@@ -120,7 +120,9 @@ the rest is recorded so later pieces start from it.
    again goes under the same key and the server answers with what the first try made — one
    customer, person, price row or SIV, never two (fixed 2026-12-17: each try used to get a
    new key). The Customers panel's Add Custom Price goes the same way on the website only;
-   on a tablet it is still the bare post it was. `POST /customers`, `/personnel`
+   on a tablet it is still the bare post it was. A custom price's held key is dropped once a
+   different price for the same customer, product and order type is sent, so setting the
+   first price again after it appends a new row rather than answering with the older one. `POST /customers`, `/personnel`
    and `/customers/:id/prices` recognise a spent key for this (`createOnce` in
    `server/src/lib/idempotency.js`), as `/products`, `/incoming` and the order routes
    already did. "Not reached" is the browser's own network failure, or the

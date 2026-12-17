@@ -148,6 +148,51 @@ test('a custom price saved from the order form, no answer, Save again: the same 
   assert.equal(hub.rows.length, 1, 'one price row in the history');
 });
 
+// A custom price is a history whose newest row is the price in force (GET /customers/:id/prices
+// answers DISTINCT ON product, newest first).
+const setPrice = (price, { product = 3, orderType = 'delivery' } = {}) => enqueue({
+  entityType: 'customer_price', endpoint: '/customers/7/prices',
+  payload: { product_id: product, custom_unit_price: price, order_type: orderType },
+  profileKey: 'owner@example.test', website: true,
+});
+const priceInForce = (product = 3, orderType = 'delivery') => hub.rows
+  .filter((r) => r.path === '/customers/7/prices' && r.product_id === product && r.order_type === orderType)
+  .at(-1)?.custom_unit_price;
+
+test('₱100 with no answer, then ₱110 saved, then ₱100 again: a new save, and ₱100 is the price in force', async () => {
+  hub.lose = 1;
+  await assert.rejects(() => setPrice(100));
+  await setPrice(110);
+  const again = await setPrice(100);
+  const keys = hub.calls.map((c) => c.body.request_key);
+  assert.notEqual(keys[2], keys[0], 'the held ₱100 key is not replayed over the later ₱110');
+  assert.equal(hub.rows.length, 3, 'three rows in the history');
+  assert.equal(again.response.id, 3);
+  assert.equal(priceInForce(), 100);
+});
+
+test('₱100 with no answer, then ₱110 with no answer, then ₱100 again: ₱100 is still the price in force', async () => {
+  hub.lose = 2;
+  await assert.rejects(() => setPrice(100));
+  await assert.rejects(() => setPrice(110));
+  await setPrice(100);
+  const keys = hub.calls.map((c) => c.body.request_key);
+  assert.equal(new Set(keys).size, 3, 'each price sent under its own key');
+  assert.equal(priceInForce(), 100);
+});
+
+test('another product\'s or order type\'s price saved meanwhile leaves a held price key alone', async () => {
+  hub.lose = 1;
+  await assert.rejects(() => setPrice(100));
+  await setPrice(90, { product: 4 });
+  await setPrice(80, { orderType: 'pickup' });
+  await setPrice(100);
+  const keys = hub.calls.map((c) => c.body.request_key);
+  assert.equal(keys[3], keys[0], 'the same ₱100 save, tried again');
+  assert.equal(hub.rows.length, 3, 'the ₱100 row is not made twice');
+  assert.equal(priceInForce(), 100);
+});
+
 test('a customer and her price in one save: the price resolves the customer from its answer and is keyed alone', async () => {
   const customer = await addCustomer('Bago');
   hub.lose = 1;

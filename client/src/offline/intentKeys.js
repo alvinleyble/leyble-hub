@@ -189,10 +189,17 @@ export function forgetMutationKey(signature, order) {
 // (`truckload_id`, `truckload_key`, `truckload_number`): a truckload this save started is
 // given a fresh key each time Save is pressed, and once the first try landed the list may
 // show that truckload as the server's. The paper itself is what makes the save.
+//
+// A custom price is a history whose newest row is the price in force, so the same body
+// saved again is not always the same save. Once a different price for the same slot (one
+// customer, product and order type) is sent, a key held for that slot is dropped: replayed,
+// it would be answered with the older row and leave the later price in force. A customer,
+// person or SIV has no slot: saving the same one again is the same save.
 
 const WEBSITE_PLACEMENT_FIELDS = ['truckload_id', 'truckload_key', 'truckload_number'];
+const WEBSITE_PRICE_PATH = /^\/customers\/[^/]+\/prices$/;
 
-const websiteKeys = new Map(); // signature → { key, at }
+const websiteKeys = new Map(); // signature → { key, at, slot }
 
 function pruneWebsite() {
   const cutoff = Date.now() - TTL_MS;
@@ -213,17 +220,31 @@ export function websiteSaveSignature(method, path, body) {
   return `${method} ${path} ${JSON.stringify(rest ?? null)}`;
 }
 
-/** The key an unanswered try of this save went under, or null. */
-export function heldWebsiteSaveKey(signature) {
+/** The price slot a website save writes (customer, product, order type), or null. */
+export function websiteSaveSlot(path, body) {
+  if (!WEBSITE_PRICE_PATH.test(path) || !body || typeof body !== 'object') return null;
+  return `${path} ${body.product_id} ${body.order_type ?? 'delivery'}`;
+}
+
+/**
+ * The key an unanswered try of this save went under, or null. Called as the save is sent:
+ * a key held for another save of the same slot is dropped.
+ */
+export function heldWebsiteSaveKey(signature, slot = null) {
   pruneWebsite();
+  if (slot) {
+    for (const [held, entry] of websiteKeys) {
+      if (entry.slot === slot && held !== signature) websiteKeys.delete(held);
+    }
+  }
   return websiteKeys.get(signature)?.key ?? null;
 }
 
 /** The save got no answer: its next try goes under the same key. */
-export function holdWebsiteSaveKey(signature, key) {
+export function holdWebsiteSaveKey(signature, key, slot = null) {
   if (!signature || !key) return;
   websiteKeys.delete(signature);
-  websiteKeys.set(signature, { key, at: Date.now() });
+  websiteKeys.set(signature, { key, at: Date.now(), slot });
   pruneWebsite();
 }
 
