@@ -8,7 +8,7 @@ sign-in only, makes no new orders, and never takes or issues a receipt number of
 | Address | Built from | Talks to | Status |
 |---|---|---|---|
 | `hub-staging.leyblestore.com` | the `staging` branch | the staging server (Render) | piece 1 — set it up below |
-| `hub.leyblestore.com` | the `main` branch | production (Northflank) | piece 6 — not yet |
+| `hub.leyblestore.com` | the `main` branch | production (Northflank) | piece 6 — set it up under [Production](#production-hubleyblestorecom) |
 
 Everything Cloudflare needs is in the repository (`web/`): the Worker, its settings and the
 build. Nothing is typed into Render or Northflank, and the repository holds no Cloudflare
@@ -140,11 +140,35 @@ The test print worked on the spare printer from Chrome on Windows over Bluetooth
 
 The website allows only its own scripts (its content security policy). Cloudflare features that
 add scripts to pages — **Rocket Loader**, **Web Analytics** automatic setup, **Zaraz** — would be
-blocked on it and should stay off for `hub-staging` (and later `hub`).
+blocked on it and should stay off for `hub-staging` and `hub`.
 
-## Later: production (piece 6)
+## Production: `hub.leyblestore.com`
 
-Not part of this piece. When the owner says so: uncomment `env.production` in
-`web/wrangler.jsonc` (with a comma after the `staging` block), then repeat steps 1–4 with the name `leyble-hub-web-production`, the deploy
-command `npx wrangler deploy --env production`, the production branch `main`, the address
-`hub.leyblestore.com`, and an Access application for that address.
+Production is built from `main` and talks to the production server (Northflank). Set staging
+up first; production is the same steps 1–4 with these values, but **the gate comes first**:
+the first production build adds `hub.leyblestore.com` at once, so the address must already
+be behind the gate. Access accepts an application for an address that does not exist yet.
+
+1. **Step 3 first**, a second Access application (One-time PIN is already on from staging):
+   - **Application name:** `Leyble Hub website`.
+   - **Public hostname:** subdomain `hub`, domain `leyblestore.com`, no path.
+   - The same policy: `Approved people`, **Allow**, Include → **Emails**: `<your-email>`,
+     `<second-email>`.
+   - **Login methods:** only **One-time PIN**, with **Apply instant authentication** on.
+
+   Save it before importing the Worker.
+2. **Step 1**, a second Worker (Import a repository again, same `leyble-hub` repository):
+
+   | Field | Value |
+   |---|---|
+   | Project (Worker) name | `leyble-hub-web-production` |
+   | Root directory | `web` |
+   | Build command | `npm ci && npm run build` |
+   | Deploy command | `npx wrangler deploy --env production` |
+
+   Branch control: **Production branch** `main`; **builds for non-production branches** off
+   (and preview builds off).
+3. **Step 2**, the address: `hub.leyblestore.com` should be listed as a custom domain.
+4. **Step 4**, try it at `https://hub.leyblestore.com`. The production server does not sleep,
+   so the first sign-in needs no wait. Signing in here signs the same account out of its
+   tablet, as on staging.
