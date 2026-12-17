@@ -7,7 +7,6 @@ import FormField from '../../components/ui/FormField';
 import Spinner from '../../components/ui/Spinner';
 import { getCachedProducts } from '../../offline/catalogue.js';
 import { WEBSITE } from '../../config/website';
-import { WEBSITE_OFFLINE_BANNER } from '../../components/ui/OfflineBanner';
 import { changeTruckloadDay, logSivIntoTruckload } from '../../offline/truckloads.js';
 import { loadArticleMatches, loadArticleSuggestions, matchFor } from '../../offline/articleMatches.js';
 import { articleKey, paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
@@ -104,11 +103,10 @@ export default function DeliveryFormModal({
   const deliveryNoRequired = !isEdit || Boolean(delivery.delivery_no);
 
   const [products, setProducts] = useState([]);
-  // The website only (ADR 0027 #15): the one line the product list's read left when it
-  // failed and no copy is held, shown above the items.
+  // The website only (ADR 0027): the one line the product list's read, or the
+  // remembered matches', left when it failed, shown above the items. The website keeps
+  // no copy to show instead.
   const [productsError, setProductsError] = useState('');
-  // The website only: the product list is a held copy, after a read that failed.
-  const [productsHeld, setProductsHeld] = useState(false);
   const [matches, setMatches]   = useState(new Map());
   // The owner's suggested pairs (migration 069): offered first in the question, never applied.
   const [suggestions, setSuggestions] = useState(new Map());
@@ -136,19 +134,26 @@ export default function DeliveryFormModal({
   // ADR 0015 §8 — the product picker falls back to the catalogue this device already
   // holds, and the matches to the copy it read last, so a truck can be entered blind.
   useEffect(() => {
-    loadArticleSuggestions().then(setSuggestions).catch(() => {});
+    loadArticleSuggestions({ website }).then(setSuggestions).catch(() => {});
     Promise.all([
       api.get('/products')
         .then((prods) => prods.filter((p) => p.is_active))
         .catch(async (err) => {
+          if (website) {
+            setProductsError(err?.message || 'Failed to load products.');
+            return [];
+          }
           const cached = await getCachedProducts();
           if (cached.length === 0) {
-            if (website) setProductsError(err?.message || 'Failed to load products.');
-            else addToast('Offline and this device has no product list yet — connect once to set it up.', 'error');
-          } else if (website) setProductsHeld(true);
+            addToast('Offline and this device has no product list yet — connect once to set it up.', 'error');
+          }
           return cached;
         }),
-      loadArticleMatches(),
+      // On the website a failed read of the matches says its line too (ADR 0027).
+      loadArticleMatches({ website }).catch((err) => {
+        setProductsError((shown) => shown || err?.message || 'Failed to load the article matches.');
+        return new Map();
+      }),
       loadEmptySizes(),
       loadEmptiesDeposits(),
     ])
@@ -310,12 +315,6 @@ export default function DeliveryFormModal({
         ) : (
           <>
             <div className="flex-1 overflow-y-auto">
-              {productsHeld && (
-                <p role="status" data-testid="siv-held-copy" className="border-b border-amber-300 bg-amber-50 px-4 sm:px-6 py-3 text-sm font-semibold text-amber-900">
-                  {WEBSITE_OFFLINE_BANNER}
-                </p>
-              )}
-
               {/* ── Top of the paper ─────────────────────────────────── */}
               <PaperSection tone="neutral" className={`${BAND} space-y-4`} testId="siv-section-header">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -424,6 +423,7 @@ export default function DeliveryFormModal({
           questions={question.questions}
           products={products}
           suggestions={suggestions}
+          listError={productsError}
           title={question.mode === 'change' ? 'Change which product this is' : undefined}
           confirmLabel={question.mode === 'change' ? 'Use this product' : undefined}
           onAnswer={onAnswer}

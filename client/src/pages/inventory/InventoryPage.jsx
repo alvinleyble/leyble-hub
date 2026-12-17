@@ -122,9 +122,11 @@ export default function InventoryPage({ website = WEBSITE } = {}) {
   const [batchMode, setBatchMode]         = useState(false);
   const [selectedIds, setSelectedIds]     = useState(() => new Set());
   const [batchEditOpen, setBatchEditOpen] = useState(false);
-  // The batch form works on the rows on screen. A quiet re-read that fails on the website
-  // while it is open leaves them, and is read again once the form is closed.
+  // The batch form and an open product panel work on the rows on screen. A quiet re-read
+  // that fails on the website while either is open leaves them, and is read again once
+  // it is closed.
   const batchEditOpenRef = useRef(false);
+  const panelOpenRef = useRef(false);
   const [pendingReload, setPendingReload] = useState(false);
   const startRead = useLatestRead();
 
@@ -143,11 +145,12 @@ export default function InventoryPage({ website = WEBSITE } = {}) {
     return api.get(`/products${showInactive ? '?include_inactive=true' : ''}`)
       .then((rows) => { setProducts(rows); setFromCache(false); setLoadError(''); })
       .catch(async (err) => {
-        const cached = showInactive ? await getCachedEntity('products') : await getCachedProducts();
+        // The website keeps no copy (ADR 0027): a failed read says its line, nothing old.
+        const cached = website ? [] : (showInactive ? await getCachedEntity('products') : await getCachedProducts());
         if (website && !isLatest()) return;
         if (cached.length === 0) {
           if (website) {
-            if (silent && batchEditOpenRef.current) { setPendingReload(true); return; }
+            if (silent && (batchEditOpenRef.current || panelOpenRef.current)) { setPendingReload(true); return; }
             setProducts([]);
             setFromCache(false);
             setLoadError(err?.message || 'Failed to load products.');
@@ -167,11 +170,13 @@ export default function InventoryPage({ website = WEBSITE } = {}) {
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => { batchEditOpenRef.current = batchEditOpen; }, [batchEditOpen]);
+  const panelOpen = selectedId !== null;
+  useEffect(() => { panelOpenRef.current = panelOpen; }, [panelOpen]);
   useEffect(() => {
-    if (!pendingReload || batchEditOpen) return;
+    if (!pendingReload || batchEditOpen || panelOpen) return;
     setPendingReload(false);
     load(true);
-  }, [pendingReload, batchEditOpen, load]);
+  }, [pendingReload, batchEditOpen, panelOpen, load]);
 
   // 7.7 — coming back online has to put the live list back on screen. Without this the
   // page kept the held copy, and its amber "Viewing offline data" banner, until someone
@@ -589,6 +594,7 @@ export default function InventoryPage({ website = WEBSITE } = {}) {
         <ProductDetailPanel
           productId={selectedId}
           cachedProduct={products.find((p) => String(p.id) === String(selectedId)) || null}
+          website={website}
           stockShown={stockShown}
           onClose={() => setSelectedId(null)}
           onSaved={() => load(true)}

@@ -1,8 +1,8 @@
 import { ensureStationRegistered, getReceiptIdentity } from './station.js';
 import { drainOutbox, waitingCount } from './outbox.js';
 import { resetOfflineAdvisory } from './advisory.js';
-import { nativeStore } from './nativeStore.js';
-import { runSync, removeStoredOrderHistory } from './sync.js';
+import { nativeStore, removeWebsiteCopies } from './nativeStore.js';
+import { runSync } from './sync.js';
 import { screenProductMutations } from './productMutations.js';
 import { startForegroundOrderSync, stopForegroundOrderSync } from './foregroundOrderSync.js';
 import { startStuckRecordCleanup } from './stuckRecordCleanup.js';
@@ -103,9 +103,11 @@ export async function startOfflineCore({ label, website = WEBSITE } = {}) {
   // on a reconnect, and each screen reads the server when it is opened.
   runSync({ trigger: 'login', website }).catch(() => {});
   if (website) {
-    // ADR 0027 #15 — a browser that ran the first setup before the website stopped having
-    // one: what it stored is removed. Nothing reads it, so nothing waits on this.
-    removeStoredOrderHistory().catch(() => {});
+    // ADR 0027 — the website keeps no copies: whatever an earlier build kept in this
+    // browser (the order history a first setup stored, the lists, the prices, the parked
+    // drafts, the back-office screens' copies) is removed. Nothing on the website reads
+    // any of it (nativeStore.js), so nothing waits on this.
+    removeWebsiteCopies({ website }).catch(() => {});
   } else {
     // ADR 0019 — app-wide, orders-only foreground delta. This starts at the signed-in
     // shell, so Inventory/Customers/etc. stay just as aware as the Orders screen.

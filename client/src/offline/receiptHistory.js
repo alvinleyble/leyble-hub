@@ -22,7 +22,8 @@ import { WEBSITE } from '../config/website.js';
 // `getReceipt` take `website` (the build's switch by default): on the website a write
 // stores nothing and a read finds nothing, whatever an earlier build left in the browser,
 // so every order screen there shows the server's answer or its error. `listReceipts` has
-// no caller there. `removeOrderHistory` takes out what was left.
+// no caller there. The website's start removes what an earlier build left
+// (`removeWebsiteCopies` in nativeStore.js).
 
 export const RETENTION_DAYS = 30;
 
@@ -155,15 +156,8 @@ export async function pruneReceipts({ now = Date.now(), days = RETENTION_DAYS } 
   return pruned;
 }
 
-/**
- * Removes every held order snapshot and its id index. The website's start calls it
- * (ADR 0027 #15, through sync.js's `removeStoredOrderHistory`) for a browser that ran the
- * first setup before the website stopped having one. Nothing on a tablet calls it.
- */
-export async function removeOrderHistory() {
+// Test seam — clears held snapshots and their id index.
+export async function __clearReceipts() {
   for (const key of await nativeStore.keysWithPrefix(RECEIPT_PREFIX)) await nativeStore.remove(key);
   for (const key of await nativeStore.keysWithPrefix(ORDER_INDEX_PREFIX)) await nativeStore.remove(key);
 }
-
-// Test seam — clears held snapshots and their id index.
-export const __clearReceipts = removeOrderHistory;

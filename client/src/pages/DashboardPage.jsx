@@ -602,9 +602,10 @@ function TabPanel({ id, tab, children }) {
 // One month view: this month from the main payload, or a past month read live (never
 // cached: the held copy is the current month's, and only that). Sales and Products
 // each keep their own.
-function useMonthView(data) {
+function useMonthView(data, website = WEBSITE) {
   const [viewed, setViewed] = useState(null);
-  const [past, setPast] = useState({ month: null, data: null, error: false });
+  // `reason`: what the read failed with, the line the website says (ADR 0027).
+  const [past, setPast] = useState({ month: null, data: null, error: false, reason: '' });
   const req = useRef(0);
   const current = data ? data.selected_month.month : null;
   const shown = viewed && viewed !== current ? viewed : current;
@@ -618,9 +619,9 @@ function useMonthView(data) {
         if (!isSalesPayload(payload)) throw new Error('unexpected dashboard shape');
         setPast({ month, data: normalizeDashboard(payload), error: false });
       })
-      .catch(() => {
+      .catch((err) => {
         if (mine !== req.current || silent) return;
-        setPast({ month, data: null, error: true });
+        setPast({ month, data: null, error: true, reason: err?.message || '' });
       });
   }, []);
 
@@ -646,6 +647,8 @@ function useMonthView(data) {
     view,
     waiting: isPast && !view && !past.error,
     failed: isPast && !view && past.error,
+    reason: past.reason,
+    website,
     goTo,
     retry: () => load(shown),
     refresh: () => { if (isPast) load(shown, { silent: true }); },
@@ -684,7 +687,9 @@ function MonthUnavailable({ mv, testId }) {
   return (
     <div className="px-5 py-8 text-center" data-testid={testId}>
       <p className="text-base text-slate-700">
-        {monthLabel(mv.shown)} needs a connection. This device keeps only this month&rsquo;s figures.
+        {mv.website
+          ? (mv.reason || 'Failed to load this month.')
+          : <>{monthLabel(mv.shown)} needs a connection. This device keeps only this month&rsquo;s figures.</>}
       </p>
       <button type="button" onClick={mv.retry}
               className="mt-2 min-h-[48px] px-4 text-base font-semibold text-blue-700 underline rounded-lg
@@ -909,17 +914,25 @@ export default function DashboardPage({ website = WEBSITE }) {
   const [cachedAt, setCachedAt]   = useState(null);
   const [tab, setTab] = useState('sales');
   const [ar, setAr] = useState(null);
+  // The website only (ADR 0027): the line the AR tab's read left when it failed.
+  const [arError, setArError] = useState('');
 
   // ADR 0015 §9 — the Dashboard reads from a quietly-kept local copy when the line is
   // down, behind a banner naming when the copy was true, never the raw fetch failure.
+  // The website keeps no copy (ADR 0027): a read that fails, a refresh included, says
+  // its line in place of the figures.
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) { setLoading(true); setError(''); }
     // The AR tab is its own read, beside the sales one: the tab button's badge needs it
     // on every load. An older server, or nothing held offline: no AR figures.
-    loadWithCache(DASHBOARD_AR_CACHE, () => api.get('/dashboard/ar'))
-      .then(({ data: payload }) => { if (isArPayload(payload)) setAr(payload); })
-      .catch(() => {});
-    return loadWithCache(DASHBOARD_CACHE, () => api.get('/dashboard'))
+    loadWithCache(DASHBOARD_AR_CACHE, () => api.get('/dashboard/ar'), { website })
+      .then(({ data: payload }) => { if (isArPayload(payload)) { setAr(payload); setArError(''); } })
+      .catch((err) => {
+        if (!website) return;
+        setAr(null);
+        setArError(err?.message || 'Failed to load the AR.');
+      });
+    return loadWithCache(DASHBOARD_CACHE, () => api.get('/dashboard'), { website })
       .then(({ data: payload, fromCache: cached, cachedAt: at }) => {
         // A copy held from before the sales Dashboard cannot be drawn here.
         if (!isSalesPayload(payload)) throw new Error('no usable dashboard copy');
@@ -927,9 +940,16 @@ export default function DashboardPage({ website = WEBSITE }) {
         setFromCache(cached);
         setCachedAt(at);
       })
-      .catch(() => { if (!silent) setError('offline-no-cache'); })
+      .catch((err) => {
+        if (website) {
+          setData(null);
+          setError(err?.message || 'Failed to load the Dashboard.');
+          return;
+        }
+        if (!silent) setError('offline-no-cache');
+      })
       .finally(() => setLoading(false));
-  }, []);
+  }, [website]);
 
   // Local-first paint: a device holding a previously cached dashboard shows it
   // immediately (no skeleton) while the live fetch below quietly confirms or
@@ -938,9 +958,9 @@ export default function DashboardPage({ website = WEBSITE }) {
   useEffect(() => {
     let cancelled = false;
     Promise.all([
-      readBackOfficeCache(DASHBOARD_CACHE).catch(() => null),
+      readBackOfficeCache(DASHBOARD_CACHE, { website }).catch(() => null),
       nativeStore.getString(DASHBOARD_TAB_KEY).catch(() => null),
-      readBackOfficeCache(DASHBOARD_AR_CACHE).catch(() => null),
+      readBackOfficeCache(DASHBOARD_AR_CACHE, { website }).catch(() => null),
     ]).then(([held, savedTab, heldAr]) => {
       if (cancelled) return;
       if (heldAr && isArPayload(heldAr.value)) setAr(heldAr.value);
@@ -956,7 +976,7 @@ export default function DashboardPage({ website = WEBSITE }) {
       }
     });
     return () => { cancelled = true; };
-  }, [load]);
+  }, [load, website]);
 
   // The website's Read now (ADR 0027 #10): a reading has ended, so the AR tab and its
   // badge are read again.
@@ -967,8 +987,8 @@ export default function DashboardPage({ website = WEBSITE }) {
     nativeStore.setString(DASHBOARD_TAB_KEY, next).catch(() => {});
   }, []);
 
-  const salesMonth = useMonthView(data);
-  const productsMonth = useMonthView(data);
+  const salesMonth = useMonthView(data, website);
+  const productsMonth = useMonthView(data, website);
 
   useRefreshListener(() => {
     load({ silent: true });
@@ -978,11 +998,27 @@ export default function DashboardPage({ website = WEBSITE }) {
 
   if (loading) return <DashboardSkeleton />;
 
+  if (website && (error || !data)) {
+    return (
+      <Page wide={false}>
+        <PageHeader title="Dashboard" />
+        <div className="py-20 text-center">
+          <p role="alert" data-testid="dashboard-load-error" className="text-slate-700 text-base">
+            {error || 'Failed to load the Dashboard.'}
+          </p>
+          <button onClick={() => load()} className="mt-4 text-blue-700 underline text-base min-h-[48px] px-3">
+            Try again
+          </button>
+        </div>
+      </Page>
+    );
+  }
+
   if (error || !data) {
     return (
       <Page wide={false}>
         <PageHeader title="Dashboard" />
-        <OfflineBanner keepMessage message="No connection, and this device has no dashboard figures saved yet.">
+        <OfflineBanner message="No connection, and this device has no dashboard figures saved yet.">
           {offlineLink}
         </OfflineBanner>
         {/* ADR 0027 — the website takes no orders and keeps nothing offline. */}
@@ -1014,7 +1050,7 @@ export default function DashboardPage({ website = WEBSITE }) {
       <TabPanel id="sales" tab={tab}><SalesPanel data={data} mv={salesMonth} asOf={asOf} /></TabPanel>
       <TabPanel id="products" tab={tab}><ProductsPanel mv={productsMonth} /></TabPanel>
       <TabPanel id="stock" tab={tab}><StockPanel lowStock={data.low_stock} /></TabPanel>
-      <TabPanel id="ar" tab={tab}><ArPanel ar={arNow} website={website} onRead={reloadAr} /></TabPanel>
+      <TabPanel id="ar" tab={tab}><ArPanel ar={arNow} error={arError} website={website} onRead={reloadAr} /></TabPanel>
     </Page>
   );
 }

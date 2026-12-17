@@ -20,7 +20,6 @@ import { getCachedCustomers, getCachedEntity } from '../../offline/catalogue.js'
 import { customerMatches } from '../../utils/customerSearch';
 import { WEBSITE } from '../../config/website';
 import useLatestRead from '../../utils/useLatestRead';
-import OfflineBanner from '../../components/ui/OfflineBanner';
 
 
 // Matches the customer table's columns (Name, Type, Phone, Address, Status) and its
@@ -78,8 +77,6 @@ export default function CustomersPage({ website = WEBSITE } = {}) {
   // The website only (ADR 0027 #15): the one line a failed read left when no copy of the
   // list is held, shown where the list would be.
   const [loadError, setLoadError]       = useState('');
-  // The website only: the list on screen is the held copy, after a read that failed.
-  const [fromCache, setFromCache]       = useState(false);
   const [search, setSearch]             = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [showInactive, setShowInactive] = useState(false);
@@ -110,14 +107,14 @@ export default function CustomersPage({ website = WEBSITE } = {}) {
     if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
 
     return api.get(`/customers?${params}`)
-      .then((rows) => { setCustomers(rows); setLoadError(''); setFromCache(false); })
+      .then((rows) => { setCustomers(rows); setLoadError(''); })
       .catch(async (err) => {
-        const cached = showInactive ? await getCachedEntity('customers') : await getCachedCustomers();
+        // The website keeps no copy (ADR 0027): a failed read says its line, nothing old.
+        const cached = website ? [] : (showInactive ? await getCachedEntity('customers') : await getCachedCustomers());
         if (website && !isLatest()) return;
         if (cached.length === 0) {
           if (website) {
             setCustomers([]);
-            setFromCache(false);
             setLoadError(err?.message || 'Failed to load customers.');
           } else {
             addToast('Offline and this device has no customer directory yet — connect once to set it up.', 'error');
@@ -128,7 +125,6 @@ export default function CustomersPage({ website = WEBSITE } = {}) {
           ? cached.filter((c) => customerMatches(c, debouncedSearch))
           : cached);
         setLoadError('');
-        setFromCache(true);
       })
       .finally(() => {
         if (website ? isLatest() : !silent) setLoading(false);
@@ -204,8 +200,6 @@ export default function CustomersPage({ website = WEBSITE } = {}) {
           disabled: customers.length === 0,
         }]}
       />
-
-      {website && fromCache && <OfflineBanner website />}
 
       {/* Search + Filters (Q3): "Show inactive" is in the Filters panel, not beside
           the search box where it was pushed off a 360px screen (UI audit F6). */}

@@ -29,7 +29,7 @@ export default function TicketsPage({ website = WEBSITE } = {}) {
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt]   = useState(null);
   const [unreachable, setUnreachable] = useState(false);
-  // The website only: the one line a failed read left when no copy is held, shown where
+  // The website only: the one line a failed read left (no copy is kept), shown where
   // the list would be.
   const [loadError, setLoadError] = useState('');
   const startRead = useLatestRead();
@@ -45,7 +45,7 @@ export default function TicketsPage({ website = WEBSITE } = {}) {
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) setLoading(true);
     const isLatest = startRead();
-    return loadWithCache(TICKETS_CACHE, () => api.get('/tickets'))
+    return loadWithCache(TICKETS_CACHE, () => api.get('/tickets'), { website })
       .then(({ data, fromCache: cached, cachedAt: at }) => {
         if (website && cached && !isLatest()) return;
         setTickets(Array.isArray(data) ? data : []);
@@ -112,7 +112,10 @@ export default function TicketsPage({ website = WEBSITE } = {}) {
         }}
       />
       {mutationsBlocked && (
-        <p className="-mt-2 mb-4 text-sm text-slate-600">Needs a connection — new tickets can&apos;t be raised offline.</p>
+        <p className="-mt-2 mb-4 text-sm text-slate-600" data-testid="tickets-new-blocked">
+          {/* The website has no offline mode to name (ADR 0027). */}
+          {website ? 'New tickets need a connection.' : <>Needs a connection — new tickets can&apos;t be raised offline.</>}
+        </p>
       )}
 
       {fromCache && <OfflineBanner cachedAt={cachedAt} />}
@@ -237,6 +240,7 @@ export default function TicketsPage({ website = WEBSITE } = {}) {
           onClose={() => setSelectedId(null)}
           onResolved={load}
           cachedTicket={tickets.find((t) => String(t.id) === String(selectedId)) || null}
+          website={website}
         />
       )}
     </Page>

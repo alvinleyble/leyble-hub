@@ -5,6 +5,7 @@ import {
 } from './backOfficeCache.js';
 import { listRecords } from './outbox.js';
 import { articleKey } from '../utils/sivTotals.js';
+import { WEBSITE } from '../config/website.js';
 
 // Reading Coca-Cola's price history (see utils/priceHistory.js for what it means).
 //
@@ -22,20 +23,26 @@ import { articleKey } from '../utils/sivTotals.js';
 // Product Price histories held for reading blind: the most recently opened.
 const HELD_PRODUCTS = 40;
 
-/** GET /incoming/articles, held for reading offline. */
-export async function loadArticlePrices() {
-  const res = await loadWithCache(ARTICLE_PRICES_CACHE, () => api.get('/incoming/articles'));
+/** GET /incoming/articles, held for reading offline (on the website, ADR 0027: never held). */
+export async function loadArticlePrices({ website = WEBSITE } = {}) {
+  const res = await loadWithCache(ARTICLE_PRICES_CACHE, () => api.get('/incoming/articles'), { website });
   const data = res.data && typeof res.data === 'object' ? res.data : {};
   // Keep the article-match copy the SIV form reads in step with what was just read.
   if (!res.fromCache && Array.isArray(data.matches)) {
-    await writeBackOfficeCache(ARTICLE_MATCHES_CACHE, data.matches).catch(() => {});
+    await writeBackOfficeCache(ARTICLE_MATCHES_CACHE, data.matches, { website }).catch(() => {});
   }
   return { data: { items: data.items || [], matches: data.matches || [] }, fromCache: res.fromCache, cachedAt: res.cachedAt };
 }
 
-/** One product's price history, live or as this device last read it. */
-export async function loadProductPriceHistory(productId) {
+/**
+ * One product's price history, live or as this device last read it. On the website
+ * (ADR 0027) only live: nothing is kept, and a read that fails throws.
+ */
+export async function loadProductPriceHistory(productId, { website = WEBSITE } = {}) {
   const id = String(productId);
+  if (website) {
+    return { data: await api.get(`/incoming/price-history/products/${encodeURIComponent(id)}`), fromCache: false, cachedAt: null };
+  }
   try {
     const data = await api.get(`/incoming/price-history/products/${encodeURIComponent(id)}`);
     try {
