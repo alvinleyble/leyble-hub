@@ -1,4 +1,5 @@
 const { getMinVersion, isBelowMinVersion } = require('../lib/version');
+const { isWebsiteRequest } = require('../lib/websiteClient');
 
 const UPDATE_REQUIRED = 'update_required';
 
@@ -24,6 +25,17 @@ async function requireMinVersion(req, res, next) {
 
   const clientVersion = req.headers['x-app-version'];
   const clientBuild = req.headers['x-app-build'];
+
+  // ADR 0027 — the website's own rule. The minimum build exists to stop an Android app
+  // that has not updated; the website has no installed copies to update — Cloudflare
+  // rebuilds it from its branch on every push and a page load always fetches the current
+  // one — so it is not asked for a build number. A website request is one the forwarder
+  // marked and that is signed in by cookie, never by Bearer (lib/websiteClient.js); an
+  // Android request always carries Bearer once signed in and never the mark, so the
+  // Android rule below is unchanged.
+  if (isWebsiteRequest(req)) {
+    return next();
+  }
 
   // Dev tier exemption in non-production environments (ADR 0011 browser dev)
   const isDevHeader = clientVersion === 'dev' || clientVersion === 'test';

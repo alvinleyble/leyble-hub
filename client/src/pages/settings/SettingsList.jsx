@@ -9,6 +9,8 @@ import { getAppInfo } from '../../version/appVersion';
 import ShowEverythingSwitch from './ShowEverythingSwitch';
 import PartnerKonnectLoginRow from './PartnerKonnectLoginRow';
 import ArDailyReadingRow from './ArDailyReadingRow';
+import { WEBSITE } from '../../config/website';
+import { rememberedPrinter } from '../../utils/webSerialPrinter';
 
 // The Settings screen itself: one row per sub-setting — icon, name, a one-line summary
 // and a chevron. Tapping a row opens that sub-setting on its own screen
@@ -41,15 +43,31 @@ function SavedPrinterName() {
   return savedPrinter?.address ? (savedPrinter.name || 'Printer') : 'Not set';
 }
 
+// The website's printer is the port the browser remembers (webSerialPrinter.js).
+function WebPrinterSummary({ serial }) {
+  const [chosen, setChosen] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    rememberedPrinter(serial === undefined ? undefined : { serial })
+      .then((port) => { if (alive) setChosen(Boolean(port)); });
+    return () => { alive = false; };
+  }, [serial]);
+  if (chosen === null) return '';
+  return chosen ? 'Chosen' : 'Not set';
+}
+
 export default function SettingsList({
-  userName, userId = null, receiptSummary, native = Capacitor.isNativePlatform(),
+  userName, userId = null, receiptSummary, native = Capacitor.isNativePlatform(), website = WEBSITE,
+  serial,
 }) {
   const about = useAboutSummary(native);
 
   const summaries = {
     profile: userName,
-    printer: native ? <SavedPrinterName /> : 'Set up in the Android app',
-    device: !receiptSummary ? '' : (receiptSummary.series || 'Not set up yet'),
+    printer: native ? <SavedPrinterName />
+      : website ? <WebPrinterSummary serial={serial} /> : 'Set up in the Android app',
+    device: website ? 'No receipt number'
+      : !receiptSummary ? '' : (receiptSummary.series || 'Not set up yet'),
     about,
   };
 

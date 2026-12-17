@@ -320,6 +320,74 @@ describe('photos in R2, through the routes, and the photo sets', () => {
     }
   });
 
+  it('the website removing a photo of a set lowers its count in the same call; a retry lowers nothing more', async () => {
+    const { body: { set } } = await newSet({ photo_count: 3 });
+    const a = await upload(fakeBytes(), `kind=page&set_id=${set.id}&set_order=1`);
+    const b = await upload(fakeBytes(), `kind=page&set_id=${set.id}&set_order=2`);
+    await upload(fakeBytes(), `kind=page&set_id=${set.id}&set_order=3`);
+    const listed = async () => (await call('/incoming/photo-sets')).body.sets.find((s) => s.id === set.id);
+    assert.equal((await listed()).arriving, false, 'all 3 in');
+
+    const gone = await call(`/incoming/photos/${b.body.id}?set_count=lower`, { method: 'DELETE' });
+    assert.deepEqual(gone.body, { discarded: true });
+    let now = await listed();
+    assert.equal(now.photo_count, 2, 'the count came down with the photo');
+    assert.equal(now.photos.length, 2);
+    assert.equal(now.arriving, false, 'never left reading as still arriving');
+
+    // The same removal again (its first answer lost): nothing more changes.
+    const again = await call(`/incoming/photos/${b.body.id}?set_count=lower`, { method: 'DELETE' });
+    assert.deepEqual(again.body, { discarded: false });
+    now = await listed();
+    assert.equal(now.photo_count, 2);
+    assert.equal(now.arriving, false);
+
+    // A photo an SIV holds is kept, and so is the count.
+    const { rows: [siv] } = await db.query(
+      `INSERT INTO supplier_deliveries (supplier_name, received_at) VALUES ('Stand-in supplier', NOW()) RETURNING id`);
+    deliveryIds.add(siv.id);
+    await db.query('UPDATE paper_photos SET delivery_id = $2 WHERE id = $1', [a.body.id, siv.id]);
+    assert.deepEqual((await call(`/incoming/photos/${a.body.id}?set_count=lower`, { method: 'DELETE' })).body, { discarded: false });
+    assert.equal((await listed()).photo_count, 2);
+    await db.query('UPDATE paper_photos SET delivery_id = NULL WHERE id = $1', [a.body.id]);
+  });
+
+  it('the website removing a photo leaves a closed set and a set with no count said as they were', async () => {
+    const { body: { set: old } } = await newSet();
+    const x = await upload(fakeBytes(), `kind=page&set_id=${old.id}`);
+    await call(`/incoming/photos/${x.body.id}?set_count=lower`, { method: 'DELETE' });
+    assert.equal((await db.query('SELECT photo_count FROM paper_photo_sets WHERE id = $1', [old.id])).rows[0].photo_count, null);
+
+    const bytes = fakeBytes();
+    const { body: { set: open } } = await newSet({ photo_count: 1 });
+    const { body: { set: closed } } = await newSet({ photo_count: 1 });
+    const y = await upload(bytes, `kind=page&set_id=${open.id}`);
+    await upload(bytes, `kind=page&set_id=${closed.id}`);
+    await db.query(`UPDATE paper_photo_sets SET closed_at = NOW(), closed_how = 'entered' WHERE id = $1`, [closed.id]);
+    await call(`/incoming/photos/${y.body.id}?set_count=lower`, { method: 'DELETE' });
+    const counts = (await db.query('SELECT id, photo_count FROM paper_photo_sets WHERE id = ANY($1::int[]) ORDER BY id', [[open.id, closed.id]])).rows;
+    assert.deepEqual(counts.map((r) => r.photo_count), [0, 1], 'the open set counts it gone; the closed one is left alone');
+  });
+
+  it('a tablet removing a photo (no set_count) leaves the count it said: the set reads as arriving until the retake is in', async () => {
+    // The tablet's "+ New SIV" camera: 2 taken and one more coming, so it said 3.
+    const { body: { set } } = await newSet({ photo_count: 3 });
+    await upload(fakeBytes(), `kind=page&set_id=${set.id}&set_order=1`);
+    const b = await upload(fakeBytes(), `kind=page&set_id=${set.id}&set_order=2`);
+    const listed = async () => (await call('/incoming/photo-sets')).body.sets.find((s) => s.id === set.id);
+    assert.equal((await listed()).arriving, true, '2 of 3');
+
+    // B was blurry: the tablet throws it away and retakes it. Its count is still 3.
+    assert.deepEqual((await call(`/incoming/photos/${b.body.id}`, { method: 'DELETE' })).body, { discarded: true });
+    let now = await listed();
+    assert.equal(now.photo_count, 3, 'the count is the tablet\'s to say');
+    assert.equal(now.photos.length, 1);
+    await upload(fakeBytes(), `kind=page&set_id=${set.id}&set_order=3`);
+    now = await listed();
+    assert.equal(now.photos.length, 2);
+    assert.equal(now.arriving, true, 'one still to come: never read as complete while being photographed');
+  });
+
   it('one device holds a set; another is refused until it takes it over, and the first one then cannot close it', async () => {
     const { body: { set } } = await newSet();
     const a = await call(`/incoming/photo-sets/${set.id}/hold`, { method: 'POST', body: { device_key: 'device-aaaaaaaa' } });

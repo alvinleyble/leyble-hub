@@ -36,6 +36,7 @@ const SECRET = 'throwaway-test-secret-for-the-daily-reading-0001';
 const OTHER_SECRET = 'a-different-throwaway-secret-for-the-daily-0002';
 const MIGRATION = fs.readFileSync(path.join(__dirname, '../db/migrations/061_ar_daily_reading.sql'), 'utf8');
 const MIGRATION_074 = fs.readFileSync(path.join(__dirname, '../db/migrations/074_ar_daily_not_saved.sql'), 'utf8');
+const MIGRATION_076 = fs.readFileSync(path.join(__dirname, '../db/migrations/076_ar_read_now.sql'), 'utf8');
 
 // The job's made-up clock is compared with times the database stamps with its real
 // NOW() (a login's saved_at, an attempt's started_at), so its days are always ahead of
@@ -467,6 +468,7 @@ describe('the daily reading job', () => {
     await db.query(MIGRATION); // a second run changes nothing
     await db.query(MIGRATION_074); // 061 re-run above takes 074's result back out; this restores it
     await db.query(MIGRATION_074);
+    await db.query(MIGRATION_076); // and 076's 'read_now', which 061 takes back out the same way
   });
   beforeEach(async () => {
     ar.reset();
@@ -788,17 +790,25 @@ describe('the daily reading job', () => {
     });
   });
 
-  it('a login saved again after a removal is never stopped or forgotten by a reading of the removed one', async () => {
+  it('a login saved again after a removal waits for the removed one\'s reading, and is never stopped or forgotten by it', async () => {
     ar.configure({ signInDelayMs: 1500 });
     const first = await job.saveLogin(db, { user: TEST_USER, password: 'not-the-password', userId: null, env: ENV, now: at(MONDAY, '10:00') });
     for (let i = 0; i < 100 && ar.state.signIns.length < 1; i += 1) await new Promise((r) => setTimeout(r, 20));
     assert.equal(ar.state.signIns.length, 1, 'the first reading is waiting on its sign-in');
     const before = (await loginRow()).generation;
     await job.removeLogin(db);
-    const second = await job.saveLogin(db, { user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '10:01') });
-    assert.ok((await loginRow()).generation > before, 'a new generation, above the removed one');
+    // One reading at a time: saved while the removed login's reading is still signing in,
+    // the new login is refused and nothing changes; no second sign-in is made.
+    await assert.rejects(
+      job.saveLogin(db, { user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '10:01') }),
+      { status: 409, code: 'reading_running', message: 'A reading is running.' },
+    );
+    assert.equal(await loginRow(), undefined, 'the refused save kept nothing');
     assert.equal((await first.done).result, 'refused');
+    const second = await job.saveLogin(db, { user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '10:02') });
+    assert.ok((await loginRow()).generation > before, 'a new generation, above the removed one');
     assert.equal((await second.done).result, 'read');
+    assert.equal(ar.state.signIns.length, 2, 'one sign-in each, never two at once');
     const row = await loginRow();
     assert.equal(row.stop_reason, null, 'the removed login\'s refusal did not stop the new one');
     assert.ok(row.sealed, 'nor forget it');

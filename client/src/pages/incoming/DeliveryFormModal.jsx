@@ -6,6 +6,7 @@ import Button from '../../components/ui/Button';
 import FormField from '../../components/ui/FormField';
 import Spinner from '../../components/ui/Spinner';
 import { getCachedProducts } from '../../offline/catalogue.js';
+import { WEBSITE } from '../../config/website';
 import { changeTruckloadDay, logSivIntoTruckload } from '../../offline/truckloads.js';
 import { loadArticleMatches, loadArticleSuggestions, matchFor } from '../../offline/articleMatches.js';
 import { articleKey, paperNumberKey, toCentavos } from '../../utils/sivTotals.js';
@@ -25,6 +26,7 @@ import {
   applyEmptiesDeposits, deliveryToSiv, emptyLine, filledLines, formAmount, formToPayload, formTotals, lineWorkedOut,
   removeLine as removeFormLine, stockedCases, sivToFormState, unmatchedLines, validateSivForm, withFullRows,
 } from './sivForm.js';
+import { countsStock } from '../../utils/stockStart.js';
 
 const INPUT = `w-full h-12 px-3 border border-slate-300 rounded-lg text-base text-slate-900 bg-white
                focus:outline-none focus:ring-2 focus:ring-blue-600`;
@@ -42,8 +44,9 @@ const dayOf = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v) : new Da
  * truckload with no other truckload holding the number, it stays, and the truckload
  * carries the new number. A truckload a move leaves with no live SIV is not shown on
  * the list (IncomingPage shownOnList); a load manifest stored by an older build does
- * not keep it there. Stock never changes on a move. Returns the truckload id it ended
- * on, or null when it stayed.
+ * not keep it there. A move changes stock only when the truckload it joins came on the
+ * other side of 12am Dec 7, 2026 (ADR 0028). Returns the truckload id it ended on, or
+ * null when it stayed.
  */
 export async function followLoadNo({ delivery, loadNo, truckloads = [], current = null, post }) {
   const from = { id: delivery.truckload_id };
@@ -94,6 +97,7 @@ export function applyMatches(lines, matches) {
  */
 export default function DeliveryFormModal({
   onClose, onSaved, delivery = null, prefill = null, findDuplicate, truckload = null, truckloads = [],
+  website = WEBSITE,
 }) {
   const { addToast } = useToast();
   const isEdit = !!delivery;
@@ -101,6 +105,10 @@ export default function DeliveryFormModal({
   const deliveryNoRequired = !isEdit || Boolean(delivery.delivery_no);
 
   const [products, setProducts] = useState([]);
+  // The website only (ADR 0027): the one line the product list's read, or the
+  // remembered matches', left when it failed, shown above the items. The website keeps
+  // no copy to show instead.
+  const [productsError, setProductsError] = useState('');
   const [matches, setMatches]   = useState(new Map());
   // The owner's suggested pairs (migration 069): offered first in the question, never applied.
   const [suggestions, setSuggestions] = useState(new Map());
@@ -128,18 +136,26 @@ export default function DeliveryFormModal({
   // ADR 0015 §8 — the product picker falls back to the catalogue this device already
   // holds, and the matches to the copy it read last, so a truck can be entered blind.
   useEffect(() => {
-    loadArticleSuggestions().then(setSuggestions).catch(() => {});
+    loadArticleSuggestions({ website }).then(setSuggestions).catch(() => {});
     Promise.all([
       api.get('/products')
         .then((prods) => prods.filter((p) => p.is_active))
-        .catch(async () => {
+        .catch(async (err) => {
+          if (website) {
+            setProductsError(err?.message || 'Failed to load products.');
+            return [];
+          }
           const cached = await getCachedProducts();
           if (cached.length === 0) {
             addToast('Offline and this device has no product list yet — connect once to set it up.', 'error');
           }
           return cached;
         }),
-      loadArticleMatches(),
+      // On the website a failed read of the matches says its line too (ADR 0027).
+      loadArticleMatches({ website }).catch((err) => {
+        setProductsError((shown) => shown || err?.message || 'Failed to load the article matches.');
+        return new Map();
+      }),
       loadEmptySizes(),
       loadEmptiesDeposits(),
     ])
@@ -212,7 +228,7 @@ export default function DeliveryFormModal({
         const name = payload.delivery_no ? `SIV ${payload.delivery_no}` : 'Entry';
         addToast(movedTo
           ? `${name} corrected and moved to the truckload of Load No ${payload.load_no || '—'}.`
-          : `${name} corrected; stock updated.`, 'success');
+          : countsStock(ownDay) || countsStock(day) ? `${name} corrected; stock updated.` : `${name} corrected. Stock not changed.`, 'success');
         onSaved({ movedTo });
         return;
       }
@@ -234,7 +250,7 @@ export default function DeliveryFormModal({
       }
       addToast(
         synced
-          ? `SIV ${payload.delivery_no} confirmed. Stock is up.`
+          ? `SIV ${payload.delivery_no} confirmed. ${countsStock(day) ? 'Stock is up.' : 'Stock not changed.'}`
           : `SIV ${payload.delivery_no} saved on this device (${deliveryRef}) · will sync when connected.`,
         'success'
       );
@@ -301,7 +317,6 @@ export default function DeliveryFormModal({
         ) : (
           <>
             <div className="flex-1 overflow-y-auto">
-
               {/* ── Top of the paper ─────────────────────────────────── */}
               <PaperSection tone="neutral" className={`${BAND} space-y-4`} testId="siv-section-header">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -338,6 +353,9 @@ export default function DeliveryFormModal({
                   </p>
                 )}
               >
+                {productsError && (
+                  <p role="alert" data-testid="siv-products-error" className="text-base text-slate-700 mb-3">{productsError}</p>
+                )}
                 {errors.lines && <p role="alert" className="text-sm text-red-600 font-medium mb-3">{errors.lines}</p>}
 
                 <div className="space-y-4">
@@ -407,6 +425,7 @@ export default function DeliveryFormModal({
           questions={question.questions}
           products={products}
           suggestions={suggestions}
+          listError={productsError}
           title={question.mode === 'change' ? 'Change which product this is' : undefined}
           confirmLabel={question.mode === 'change' ? 'Use this product' : undefined}
           onAnswer={onAnswer}

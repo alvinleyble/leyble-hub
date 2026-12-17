@@ -449,7 +449,7 @@ describe('SIV entry — POST/PATCH/DELETE /incoming', () => {
   it('a pre-SIV body (an un-updated tablet) still works exactly as before', async () => {
     const before = await stock(productIds[1]);
     const { status, body: d } = await post({
-      supplier_name: 'TEST other supplier', received_at: '2026-12-01',
+      supplier_name: 'TEST other supplier', received_at: '2026-12-08',
       items: [{ product_id: productIds[1], quantity_received: 2.5, unit_cost: 90 }],
     });
     assert.equal(status, 201);

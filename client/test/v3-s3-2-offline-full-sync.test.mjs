@@ -413,6 +413,60 @@ test('filterLocalHistory applies the same status, date and search rules the serv
   assert.equal(localOrderRoute({ receipt_number: null, id: 2 }), 2);
 });
 
+// The tablet run of 2026-12-17: offline, a bare number found nothing on page 1 while
+// the footer counted 61 orders. The held-history search matched the digit anywhere in
+// the id or receipt number, so it counted and paged every order whose id held a 7; the
+// list's own filter (ADR 0017 #11) then kept only sequence 7 — which sat on page 2.
+// Sixty orders whose ids all contain a 7, and one older sale numbered 1A-00007.
+const sevensHistory = () => {
+  const history = Array.from({ length: 60 }, (_, i) => serverOrder(7000 + i, {
+    customer_name: 'Mang Juan',
+    receipt_number: `1A-${String(100 + i).padStart(5, '0')}`,
+    receipt_sequence: 100 + i,
+    created_at: new Date(Date.UTC(2026, 10, 1, 2, i)).toISOString(),
+  }));
+  history.push(serverOrder(9001, {
+    customer_name: 'Aling Nena',
+    receipt_number: '1A-00007',
+    receipt_sequence: 7,
+    created_at: '2026-10-01T02:00:00.000Z',
+  }));
+  return history;
+};
+
+test('filterLocalHistory searches by the same rule as the server and the list (ADR 0017 #11)', () => {
+  const history = sevensHistory();
+  const ids = (search) => filterLocalHistory(history, { statusTab: 'all', search }).map((o) => o.id);
+
+  assert.deepEqual(ids('7'), [9001],
+    'bare digits are a sequence, not a substring of the id or receipt number');
+  assert.deepEqual(ids('#7'), [9001], 'a leading # is the same lookup');
+  assert.deepEqual(ids('7007'), [7007], 'a legacy order is still found by its row id, exactly');
+  assert.deepEqual(ids('1A-00007'), [9001], 'a full receipt number');
+  assert.deepEqual(ids('nena'), [9001], "a customer's name, any case");
+  assert.equal(ids('juan').length, 60);
+});
+
+test('OrdersPage offline: a bare number shows its match on page 1 with a count that agrees', async () => {
+  for (const o of sevensHistory()) await putOrderSnapshot(o);
+  api.get = async () => { throw new Error('Failed to fetch'); };
+
+  const r = renderPage(React.createElement(OrdersPage));
+  await settle(60);
+  assert.match(r.text(), /of 61 orders/);
+
+  const input = r.container.querySelector('[data-testid="orders-search-input"]');
+  act(() => { changeInput(input, '7'); });
+  await settle(400);
+
+  assert.doesNotMatch(r.text(), /No orders match the search and filter criteria/);
+  assert.match(r.text(), /1A-00007|Aling Nena/);
+  assert.match(r.text(), /Showing 1–1 of 1 orders/,
+    'the count and the pages describe the rows on screen, not every id holding a 7');
+
+  r.unmount();
+});
+
 test('OrdersPage falls back to the full local history when the server cannot be reached', async () => {
   await putOrderSnapshot(serverOrder(1, { customer_name: 'Aling Nena', status: 'completed' }));
   await putOrderSnapshot(serverOrder(2, { customer_name: 'Mang Juan', status: 'pending' }));

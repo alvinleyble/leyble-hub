@@ -3,6 +3,7 @@ import {
   RECEIPT_PREFIX, receiptKey,
   ORDER_INDEX_PREFIX, orderIndexKey, snapshotIdentifier,
 } from './keys';
+import { WEBSITE } from '../config/website.js';
 
 // The device's own copy of order history — what makes History, reprint and the whole
 // Outgoing Orders directory work while blind.
@@ -16,13 +17,21 @@ import {
 // "Order not found" during an outage. `pruneReceipts` below is kept for explicit,
 // deliberate use (and for the tests that pin its behaviour) but nothing calls it on
 // its own any more — see offline/index.js.
+//
+// ADR 0027 #15 — the website keeps no order history. `putReceipt`, `putOrderSnapshot` and
+// `getReceipt` take `website` (the build's switch by default): on the website a write
+// stores nothing and a read finds nothing, whatever an earlier build left in the browser,
+// so every order screen there shows the server's answer or its error. `listReceipts` has
+// no caller there. The website's start removes what an earlier build left
+// (`removeWebsiteCopies` in nativeStore.js).
 
 export const RETENTION_DAYS = 30;
 
-export async function putReceipt(receipt) {
+export async function putReceipt(receipt, { website = WEBSITE } = {}) {
   if (!receipt?.receipt_number) {
     throw new Error('putReceipt: a locally held receipt needs its receipt_number');
   }
+  if (website) return;
   await nativeStore.setJson(receiptKey(receipt.receipt_number), receipt);
   await indexOrder(receipt);
 }
@@ -37,7 +46,8 @@ export async function putReceipt(receipt) {
  * stored with an empty one rather than an absent one, and the page's own guards read
  * that as "nothing to show" instead of throwing.
  */
-export async function putOrderSnapshot(order) {
+export async function putOrderSnapshot(order, { website = WEBSITE } = {}) {
+  if (website) return null;
   const identifier = snapshotIdentifier(order);
   if (!identifier) return null;
   const snapshot = {
@@ -71,7 +81,8 @@ async function indexOrder(order) {
  *   4. a scan of stored snapshots, matching on `id` — the index is a convenience, so a
  *      missing index entry must never be the reason a held order cannot be opened.
  */
-export async function getReceipt(identifier) {
+export async function getReceipt(identifier, { website = WEBSITE } = {}) {
+  if (website) return null;
   if (identifier === undefined || identifier === null || identifier === '') return null;
   const key = String(identifier);
 

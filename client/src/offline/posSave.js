@@ -271,7 +271,7 @@ export async function queueReceiptPrinted({ order, phase = 'pending', profileKey
   const printedAt = new Date().toISOString();
   let updatedOrder = order;
   if (order.receipt_number) {
-    const local = (await getReceipt(order.receipt_number)) || order;
+    const local = { ...((await getReceipt(order.receipt_number)) || order) };
     if (phase === 'pending') {
       local.pending_receipt_printed_at = printedAt;
     } else {
@@ -431,10 +431,10 @@ export function canTransitionOffline(fromStatus, toStatus) {
  *
  * The transition is a SEPARATE outbox record rather than a mutation of the queued
  * `POST /orders` payload, because `POST /orders` cannot express it: the server creates
- * every non-draft order as `pending` by design, and stock deducts on the dispatch
- * transition, not at save (ADR 0012). Queuing `POST /orders/<receipt>/status` keeps
- * both facts true — the order arrives as it was taken, then moves, and the stock
- * movement lands with the transition exactly as it would have online.
+ * every non-draft order as `pending` by design. Queuing `POST /orders/<receipt>/status`
+ * keeps that true — the order arrives as it was taken (taking its stock out when the
+ * server saves it, ADR 0028), then moves, exactly as it would have online. No status
+ * change moves stock.
  *
  * @returns {Promise<object>} the updated local order
  */

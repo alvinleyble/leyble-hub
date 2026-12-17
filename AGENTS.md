@@ -112,8 +112,9 @@ than treating a passing run as "all correct".
   (`applyDeltaMap` in [server/src/lib/inventory.js](server/src/lib/inventory.js)) are all
   set-based over `unnest(...)` arrays — **never add a loop of `await client.query` over
   items or products to these paths.** `applyDeltaMap` still locks products in ascending id
-  order (`ORDER BY id … FOR UPDATE`, LockRows above Sort) and still computes the new stock
-  in JS, so the deadlock ordering and the audit rows are exactly what the loop wrote.
+  order (`ORDER BY id … FOR NO KEY UPDATE`, LockRows above Sort — NO KEY so it does not
+  conflict with the KEY SHARE the lines' foreign key already holds) and still computes the
+  new stock in JS, so the deadlock ordering and the audit rows are exactly what the loop wrote.
   `server/test/orders-edit-batching.test.js` fails if the shape regresses.
 
 ### Pricing and stock — the two rules that are invisible on screen
@@ -156,10 +157,13 @@ Skip), because that combination means the tag is lying about the account. Pricin
 either way — the prompt only corrects the label — and it deliberately has no dismissal memory, so
 it asks again until someone fixes the tag.
 
-**Stock deducts at dispatch, not at save** ([ADR 0012](docs/adr/0012-stock-deducts-at-dispatch-not-at-save.md)):
-`pending → in_transit` for a delivery, `pending → completed` for a pickup. Creating, finalizing
-and draining an order move nothing, which is what keeps inventory out of the offline path. Every
-stock decision is gated on `isStockOut()` (net audit-log delta), not on the status name — see
+**Stock is taken out when an order is saved** ([ADR 0028](docs/adr/0028-stock-taken-out-when-an-order-is-saved.md),
+superseding ADR 0012's deduction at dispatch): created as Pending, finalized from a draft, or
+drained from a tablet's outbox (once — the request key answers a replay before anything moves).
+Cancel gives it back, an edit moves the difference, no status change moves it, a draft never
+does; `settleOrderStock` works each out from the order's own audit-log deltas. Nothing from
+before 12am Dec 7, 2026 Manila (`lib/stockStart.js`: an order's `created_at`, an SIV's
+`received_at`) moves stock again — see
 [docs/architecture/order-lifecycle.md](docs/architecture/order-lifecycle.md#stock-movement).
 
 ### Persistent delivery fee (see [proposal](docs/product/proposals/persistent-delivery-fee.md))
@@ -708,8 +712,9 @@ settled rules. What a future session most needs to know:
   on an already-set-up device.
 - **The app-wide first-setup gate is a separate, broader question from `setup_complete`**
   ([ADR 0019](docs/adr/0019-order-revision-and-delta-sync.md) — see its Implementation
-  status for the mechanism). Invariant: the app must stay unavailable until
-  `orders_backfill_complete` is true, not just `setup_complete` — a tablet that can take
+  status for the mechanism). Invariant: on a tablet the app must stay unavailable until
+  `orders_backfill_complete` is true, not just `setup_complete` (the website build has no
+  first setup and keeps no order history: ADR 0027 decision 15) — a tablet that can take
   an order against a history it does not yet hold is exactly the "required data missing"
   state ADR 0015 §5 exists to prevent everywhere else.
 - **`GET /orders/sync`** (registered above `GET /:id` — Express would read "sync" as an id)
@@ -731,7 +736,7 @@ settled rules. What a future session most needs to know:
   holds synced orders too. Only a genuinely unsynced order gets ADR 0015 §5's offline
   forward transitions (`transitionLocalOrder` in `posSave.js`, queued as its own
   `POST /orders/:receipt/status` record behind the order's creation — `POST /orders` cannot
-  express a status, and stock deducts on the transition, ADR 0012). Reversals, Cancel and
+  express a status; no status change moves stock, ADR 0028). Reversals, Cancel and
   Close stay online-only in every case.
 - **Content edits (price, quantity, customer, adjustment, notes) follow the same unsynced-local
   boundary as status transitions** — ADR 0015 §5, settled 2026-08-28. A synced order (which
@@ -765,7 +770,7 @@ Every V1 screen now works blind. What a future session most needs to know:
   counted**, and the prompt lives on the Inventory page (flag-independent) rather than
   in `StatusLight` (which returns null without `V25_OFFLINE_CORE`).
 - **A conflict is another HUMAN's edit, not the server's number moving.** Stock moves
-  all day on its own — every dispatch deducts, every delivery adds. `findCompetingEdit`
+  all day on its own — every order saved deducts, every delivery adds. `findCompetingEdit`
   in `productMutations.js` looks for an `inventory_audit_logs` row with `action_type`
   `manual_adjustment` on `current_stock` (or `price_change` on `base_wholesale_price`)
   dated after the record was queued. Widening that to "the value changed" would fire on
@@ -815,7 +820,7 @@ Every V1 screen now works blind. What a future session most needs to know:
 - **Saving a custom price is offline-capable in ONE of its two entry points.** The combined
   "Save as Customer Defaults?" prompt at the end of a sale (`persistDefaultsSave` in
   `OrderCreateModal.jsx`) enqueues; the Customers module's standalone *Add Custom Price*
-  (`handleSetPrice` in `CustomerDetailPanel.jsx`) is a bare `api.post` and fails blind, as
+  (`handleSetPrice` in `CustomerDetailPanel.jsx`) is a bare `api.post` on a tablet and fails blind, as
   do that panel's price list and its product picker. Do not read ADR 0015 §7 as covering
   both — it used to claim that, and the claim was false. Open work, criterion 8.4.
 - **Before filing an offline bug, read the Known Gaps table** at the end of
@@ -1033,10 +1038,12 @@ WHERE op.order_id = $1
 
 ## Deployment — Android app + cloud API
 
-There is no on-prem/Windows computer, and **no web client**. The product ships only as an
-**Android APK** (Capacitor wrap of the React app) talking to a **cloud-hosted** API + DB. The
-backend is **API-only** — it does not serve a website; opening the Northflank URL in a browser
-returns a 404 JSON. The Android APK is the only way in.
+There is no on-prem/Windows computer. The product ships as an **Android APK** (Capacitor wrap
+of the React app) talking to a **cloud-hosted** API + DB, plus a back-office **website** built
+from the same client with `VITE_WEBSITE=on` and served by Cloudflare (`web/`,
+[ADR 0027](docs/adr/0027-website-as-a-back-office-client.md): sign-in only, no new orders, never
+a station), which forwards `/api/*` to the API. The backend is **API-only** — it does not serve a
+website; opening the Northflank URL in a browser returns a 404 JSON.
 - **API:** Express on **Northflank** (production) / **Render** (staging, `leyble-hub-api`,
   repo root, `node server/src/index.js`), API-only (no `client/dist` served) — see
   [server/src/index.js](server/src/index.js).
@@ -1089,8 +1096,8 @@ returns a 404 JSON. The Android APK is the only way in.
 - **Google Play Store (Internal Testing):** Android app builds and deploys automatically via GitHub Actions on push to `main` (modifying `client/**` or `.github/workflows/deploy-play.yml`). Tablet users receive background updates automatically through the Play Store.
 - **V3.0 release sequencing:** Migrations deploy early and alone to production; server code and Android APK land together on release day ([ADR 0014](docs/adr/0014-v3-release-sequencing.md)).
 
-> Because there is no web client, **every UI change requires rebuilding + reinstalling the APK**
-> on each device — there is no web fallback to push fixes instantly.
+> **Every UI change requires rebuilding + reinstalling the APK** on each tablet — the website
+> (ADR 0027) is a separate back-office client, not a fallback for the tablets.
 
 ---
 
@@ -1116,9 +1123,10 @@ returns a 404 JSON. The Android APK is the only way in.
 - **Native Android (production):** the Capacitor app stores the JWT in `@capacitor/preferences`
   (native, app-sandboxed — *not* browser localStorage) and sends it as `Authorization: Bearer`.
   This is how the live app authenticates; see [docs/operations/android.md](docs/operations/android.md).
-- **Local browser dev only:** `npm run dev` runs in a browser, where the JWT is set as an
-  HTTP-only, SameSite=Strict cookie (never localStorage, never log the token). This path exists
-  solely so login works during local dev — production serves no web client.
+- **Browser (local dev and the website):** `npm run dev` and the website (ADR 0027) run in a
+  browser, where the JWT is set as an HTTP-only, SameSite=Strict cookie (never localStorage,
+  never log the token). The website keeps no token in the page at all and rides on the cookie
+  alone; its Cloudflare Worker forwards `/api/*` so the cookie is first-party.
 - `requireAuth` accepts both cookie and Bearer, and **Bearer wins** (ADR 0017 #7).
 - `server/.env` must never be committed or exposed — contains `JWT_SECRET` and `SEED_ADMIN_PASSWORD`
 - All API routes require `requireAuth` middleware except `POST /api/v1/auth/login` and

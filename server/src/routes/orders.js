@@ -2,9 +2,11 @@ const express = require('express');
 const db = require('../db');
 const { requireAuth } = require('../middleware/auth');
 const { logActivity } = require('../lib/activityLog');
-const { applyDeltaMap, isStockOut } = require('../lib/inventory');
+const { orderStockNets, settleOrderStock, stockNetsFromRows } = require('../lib/inventory');
+const { countsStock } = require('../lib/stockStart');
 const { parseReceiptNumber, parseBareSequence } = require('../lib/receiptNumbers');
 const { assertIssuableStation } = require('../lib/personNumbers');
+const { isWebsiteRequest } = require('../lib/websiteClient');
 const {
   normalizeRequestKey, claimRequestKey, findByRequestKey, findByReceiptNumber,
   isDuplicateRequestKey, isDuplicateReceiptNumber,
@@ -473,47 +475,12 @@ async function getFullOrder(orderId, runner = db) {
   return { ...order, items: itemsRes.rows, personnel: personnelRes.rows };
 }
 
-// Deduct stock for a set of order items. Allows current_stock to go negative —
-// orders are never blocked by low inventory.
-async function deductStock(client, items, orderId, userId, reason) {
-  const deltas = {};
-  for (const item of items) {
-    if (!item.product_id) continue;
-    deltas[item.product_id] = (deltas[item.product_id] || 0) - Number(item.quantity);
-  }
-  await applyDeltaMap(client, deltas, { actionType: 'order_fulfillment', reason, userId, orderId });
-}
-
-// Restore stock for a set of order items (cancellation / revert).
-async function restoreStock(client, items, orderId, userId, reason) {
-  const deltas = {};
-  for (const item of items) {
-    if (!item.product_id) continue;
-    deltas[item.product_id] = (deltas[item.product_id] || 0) + Number(item.quantity);
-  }
-  await applyDeltaMap(client, deltas, { actionType: 'order_cancel', reason, userId, orderId });
-}
-
-// Reconcile stock after editing an order with deducted stock.
-// oldItems: DB rows before replacement. newItems: req.body items array.
-// Per-product delta = oldQty − newQty (positive = restore, negative = deduct more).
-async function reconcileStock(client, oldItems, newItems, order, userId) {
-  const orderId = order.id;
-  const deltas = {};
-  for (const item of oldItems) {
-    if (!item.product_id) continue;
-    deltas[item.product_id] = (deltas[item.product_id] || 0) + Number(item.quantity);
-  }
-  for (const item of newItems) {
-    if (!item.product_id) continue;
-    deltas[item.product_id] = (deltas[item.product_id] || 0) - Number(item.quantity);
-  }
-  await applyDeltaMap(client, deltas, {
-    actionType: 'order_edit',
-    reason: `Order ${orderLabel(order)} items edited`,
-    userId,
-    orderId,
-  });
+// ADR 0028 — whether this order's stock is counted at all: a real order (not a draft)
+// saved on or after the start of stock counting (12am Dec 7, 2026, Manila). An order
+// saved before it never moves stock again, whatever history it already has. Stock may go
+// negative — orders are never blocked by low inventory.
+function orderCountsStock(order) {
+  return order.status !== 'draft' && countsStock(order.created_at);
 }
 
 // ─── routes ─────────────────────────────────────────────────────────────────
@@ -809,7 +776,20 @@ router.get('/sync', async (req, res, next) => {
 //   created_at      the device's clock at Save — the sale time printed on the paper
 //                   the customer is holding, not the moment the outbox drained. Same
 //                   pattern as supplier_deliveries.received_at. No clock policing.
+// ADR 0027 #2 — the website makes no orders: not a new one, a new draft, or an order made
+// from a draft. Its client offers none of these; this is the backstop, like the one on
+// POST /stations/register. Editing and deleting an order or a draft stay open to it.
+function refuseWebsiteOrder(req, res) {
+  if (!isWebsiteRequest(req)) return false;
+  res.status(403).json({
+    error: 'Orders are made on the tablets.',
+    code: 'website_no_orders',
+  });
+  return true;
+}
+
 router.post('/', async (req, res, next) => {
+  if (refuseWebsiteOrder(req, res)) return;
   const {
     customer_id, notes, items = [], personnel = [], order_type = 'delivery', status,
     receipt_number, request_key, created_at, adjustment = 0, adjustment_reason,
@@ -935,11 +915,20 @@ router.post('/', async (req, res, next) => {
     await recomputeTotal(client, order.id);
     await syncPersonnel(client, order.id, personnel);
 
+    // ADR 0028 — a real order takes its stock out when the server saves it, including one
+    // arriving hours later from a blind tablet's outbox. Exactly once: a resend carrying the
+    // same request key (or, from a pre-039 build, the same receipt number) was answered
+    // above with the stored order, and two overlapping attempts of one record collide on a
+    // unique index below, which rolls this whole transaction back, stock included. A brand
+    // new order has no history, so its nets are empty.
+    if (orderCountsStock(order)) {
+      await settleOrderStock(client, {
+        orderId: order.id, items, actionType: 'order_fulfillment',
+        reason: `Order ${orderLabel(order)} saved`, userId: req.user.id,
+      });
+    }
+
     // Drafts are ephemeral — the activity log entry is written when the draft is finalized.
-    //
-    // No stock moves here. ADR 0012 puts deduction back on the dispatch transition
-    // (in_transit for deliveries, completed for pickups), so an order that was saved on a
-    // blind tablet at 2pm and drained at 5pm does not silently move inventory at 5pm.
     if (!isDraft) {
       await logActivity(client, {
         entityType: 'order',
@@ -1116,11 +1105,11 @@ router.patch('/:id', async (req, res, next) => {
       );
     } else {
       // ONE read for the three things replacing the lines needs: the items being
-      // replaced (quantity for stock reconciliation, bottles_returned to preserve
-      // returns recorded at close), whether this order's stock is currently out, and
-      // the category/name the packer-order sort runs on. They are all reads of state
-      // that nothing between here and the write touches, so batching them is the same
-      // answer in a third of the round trips.
+      // replaced (bottles_returned to preserve returns recorded at close), what this
+      // order's own stock history adds up to per product, and the category/name the
+      // packer-order sort runs on. They are all reads of state that nothing between here
+      // and the write touches, so batching them is the same answer in a third of the
+      // round trips.
       const productIds = [...new Set(items.map((i) => i.product_id).filter(Boolean))];
       const { rows: [snapshot] } = await client.query(
         `SELECT
@@ -1129,8 +1118,12 @@ router.patch('/:id', async (req, res, next) => {
                      'quantity',         oi.quantity,
                      'bottles_returned', oi.bottles_returned)), '[]'::json)
               FROM order_items oi WHERE oi.order_id = $1)              AS old_items,
-           (SELECT COALESCE(SUM(ial.delta), 0)
-              FROM inventory_audit_logs ial WHERE ial.related_order_id = $1) AS stock_net,
+           (SELECT COALESCE(json_agg(json_build_object(
+                     'product_id', n.product_id, 'net', n.net)), '[]'::json)
+              FROM (SELECT ial.product_id, SUM(ial.delta) AS net
+                      FROM inventory_audit_logs ial
+                     WHERE ial.related_order_id = $1 AND ial.field_changed = 'current_stock'
+                     GROUP BY ial.product_id) n)                        AS stock_nets,
            (SELECT COALESCE(json_agg(json_build_object(
                      'id', p.id, 'category', p.category, 'name', p.name)), '[]'::json)
               FROM products p WHERE p.id = ANY($2::int[]))            AS products`,
@@ -1167,11 +1160,15 @@ router.patch('/:id', async (req, res, next) => {
 
       changeNotes.push(`Items replaced (${items.length} item${items.length === 1 ? '' : 's'})`);
 
-      // Same isStockOut question (net of this order's own append-only audit deltas is
-      // negative ⇒ the goods are out), answered off the batched read above. Nothing
-      // between that read and here writes inventory_audit_logs.
-      if (!isDraft && order.status !== 'cancelled' && Number(snapshot.stock_net) < 0) {
-        await reconcileStock(client, oldItems, items, order, req.user.id);
+      // ADR 0028 — an order whose stock is out moves the difference: its own history is
+      // brought to the new lines taken out, off the batched read above (nothing between
+      // that read and here writes inventory_audit_logs). A draft, a cancelled order and an
+      // order saved before the start of stock counting move nothing.
+      if (orderCountsStock(order) && order.status !== 'cancelled') {
+        await settleOrderStock(client, {
+          orderId: order.id, items, nets: stockNetsFromRows(snapshot.stock_nets), actionType: 'order_edit',
+          reason: `Order ${orderLabel(order)} items edited`, userId: req.user.id,
+        });
       }
     }
 
@@ -1210,6 +1207,7 @@ router.patch('/:id', async (req, res, next) => {
 
 // POST /api/v1/orders/:id/finalize — turn a draft into a real Pending order
 router.post('/:id/finalize', async (req, res, next) => {
+  if (refuseWebsiteOrder(req, res)) return;
   let requestKey;
   try {
     requestKey = orderRequestKey(req);
@@ -1243,11 +1241,13 @@ router.post('/:id/finalize', async (req, res, next) => {
       return res.status(400).json({ error: 'Only draft orders can be finalized' });
     }
 
-    const { rows: [{ count }] } = await client.query(
-      'SELECT COUNT(*)::INT AS count FROM order_items WHERE order_id = $1',
+    // One read for both questions: is there a line at all, and (ADR 0028) what do the lines
+    // add up to, for the stock it takes out below.
+    const { rows: lines } = await client.query(
+      'SELECT product_id, quantity FROM order_items WHERE order_id = $1',
       [order.id]
     );
-    if (count === 0) {
+    if (lines.length === 0) {
       await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Add at least one product before creating the order' });
     }
@@ -1263,7 +1263,16 @@ router.post('/:id/finalize', async (req, res, next) => {
     );
     await recomputeTotal(client, order.id);
 
-    // No stock moves here either — see the note on POST / above (ADR 0012).
+    // ADR 0028 — the draft becomes a real order, so it takes its stock out now, exactly as
+    // POST / does. A replay of this finalize was answered above by its request key; one
+    // without a key finds a 'pending' order and is refused before reaching here. A draft
+    // never has stock history, so this takes exactly its lines.
+    if (countsStock(order.created_at)) {
+      await settleOrderStock(client, {
+        orderId: order.id, items: lines, actionType: 'order_fulfillment',
+        reason: `Order ${orderLabel(order)} saved`, userId: req.user.id,
+      });
+    }
     await logActivity(client, {
       entityType: 'order',
       entityId:   order.id,
@@ -1489,9 +1498,9 @@ router.post('/:id/status', async (req, res, next) => {
       await client.query('ROLLBACK');
       return res.status(err.status).json({ error: err.message });
     }
-    // Ahead of both guards. A replayed transition has already moved the order (and
-    // already moved the stock, ADR 0012), so the state machine would refuse it with a
-    // 422 and strand the outbox record — the very thing the key exists to prevent.
+    // Ahead of both guards. A replayed transition has already moved the order (and, for
+    // a cancel, already given its stock back), so the state machine would refuse it with
+    // a 422 and strand the outbox record — the very thing the key exists to prevent.
     if (await requestKeyAlreadySpent(client, res, requestKey, order.id)) return;
     if (!revisionMatches(order, revision)
         || (expectedStatus !== undefined && expectedStatus !== order.status)) {
@@ -1508,40 +1517,16 @@ router.post('/:id/status', async (req, res, next) => {
       });
     }
 
-    const { rows: items } = await client.query(
-      'SELECT * FROM order_items WHERE order_id = $1',
-      [order.id]
-    );
-
-    // ADR 0012 — stock moves with the goods, not with the paperwork. A delivery deducts
-    // when it is dispatched (in_transit); a pickup when the customer takes it (completed).
-    //
-    // Both directions are guarded by isStockOut rather than by the transition alone,
-    // because the two are not equivalent for every row in the table. Orders created during
-    // the V2 window were deducted at save, so dispatching one now must not deduct it a
-    // second time; orders created before that window were never deducted at all, so
-    // cancelling one must not hand back stock that never left.
-    const stockDeducted = await isStockOut(client, order.id);
-
-    const isDeductTransition =
-      (order.order_type === 'delivery' && newStatus === 'in_transit') ||
-      (order.order_type === 'pickup'   && newStatus === 'completed' && order.status === 'pending');
-
-    if (isDeductTransition && !stockDeducted) {
-      await deductStock(client, items, order.id, req.user.id,
-        `Order ${orderLabel(order)} ${order.order_type === 'pickup' ? 'picked up' : 'dispatched'}`);
-    }
-
-    // Restore on cancellation, and on stepping back behind the deduction boundary.
-    const isRestoreTransition =
-      newStatus === 'cancelled' ||
-      (newStatus === 'pending' && ['in_transit', 'completed'].includes(order.status));
-
-    if (isRestoreTransition && stockDeducted) {
-      await restoreStock(client, items, order.id, req.user.id,
-        newStatus === 'cancelled'
-          ? `Order ${orderLabel(order)} cancelled`
-          : `Order ${orderLabel(order)} status reverted to pending`);
+    // ADR 0028 — no stage moves stock: the order took its stock out when it was saved.
+    // In Transit, Delivered/Completed, Closed and every step back, Pending included, leave
+    // the count alone. Only a cancel moves it: the order gives back exactly what its own
+    // history says it took (nothing, for an order that never took any). An order saved
+    // before the start of stock counting gives nothing back, whatever history it has.
+    if (newStatus === 'cancelled' && orderCountsStock(order)) {
+      await settleOrderStock(client, {
+        orderId: order.id, nets: await orderStockNets(client, order.id),
+        actionType: 'order_cancel', reason: `Order ${orderLabel(order)} cancelled`, userId: req.user.id,
+      });
     }
 
     const STEP_BACK = new Set([

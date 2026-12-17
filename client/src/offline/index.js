@@ -1,7 +1,7 @@
 import { ensureStationRegistered, getReceiptIdentity } from './station.js';
 import { drainOutbox, waitingCount } from './outbox.js';
 import { resetOfflineAdvisory } from './advisory.js';
-import { nativeStore } from './nativeStore.js';
+import { nativeStore, removeWebsiteCopies } from './nativeStore.js';
 import { runSync } from './sync.js';
 import { screenProductMutations } from './productMutations.js';
 import { startForegroundOrderSync, stopForegroundOrderSync } from './foregroundOrderSync.js';
@@ -9,6 +9,7 @@ import { startStuckRecordCleanup } from './stuckRecordCleanup.js';
 import { runSecondReadings } from './secondReadings.js';
 import { runPhotoSets } from './photoSets.js';
 import { runReadAhead } from './readAhead.js';
+import { WEBSITE } from '../config/website.js';
 
 // The V2.5 offline core's entry point. startOfflineCore() itself runs unconditionally
 // (G30); individual UI surfaces (the marker, orderRef's receipt-number display) still
@@ -62,7 +63,7 @@ let lifecycleGeneration = 0;
  * unconditionally too, in production Android builds included — the release switch
  * left gates UI surfaces (the marker, orderRef's display fallback), not the engine.
  */
-export async function startOfflineCore({ label } = {}) {
+export async function startOfflineCore({ label, website = WEBSITE } = {}) {
   const generation = ++lifecycleGeneration;
   // G30 — Android Production Guard. A dev-only label (e.g. "dev — <hostname>") must
   // never reach a real station registration on a native Capacitor tablet — its WebView
@@ -70,11 +71,15 @@ export async function startOfflineCore({ label } = {}) {
   // real store station's name. Labelling is a desktop-dev-only convenience (G2).
   const effectiveLabel = nativeStore.isNative ? undefined : label;
 
-  try {
-    await ensureStationRegistered({ label: effectiveLabel });
-    lastConfirmedAt = Date.now();
-  } catch {
-    // Offline, or the server refused. Retried on the next start and by the drain loop.
+  // ADR 0027 — the website is never a station: it skips registration here and in the
+  // retry loop below, so it never asks POST /stations/register for a device letter.
+  if (!website) {
+    try {
+      await ensureStationRegistered({ label: effectiveLabel });
+      lastConfirmedAt = Date.now();
+    } catch {
+      // Offline, or the server refused. Retried on the next start and by the drain loop.
+    }
   }
   // React StrictMode and logout can stop this async start while registration is in
   // flight. Never let an obsolete continuation resurrect app-wide timers afterwards.
@@ -94,10 +99,20 @@ export async function startOfflineCore({ label } = {}) {
   // Slice 3.2 — sync on login. Fire-and-forget: the app is not held up by it (a first
   // setup gates only its own reference pull, via useSyncGate in App.jsx), and a device
   // with no line yet simply syncs nothing and tries again on the next reconnect.
-  runSync({ trigger: 'login' }).catch(() => {});
-  // ADR 0019 — app-wide, orders-only foreground delta. This starts at the signed-in
-  // shell, so Inventory/Customers/etc. stay just as aware as the Orders screen.
-  startForegroundOrderSync();
+  // On the website runSync refuses (ADR 0027 #15): nothing is downloaded at a start or
+  // on a reconnect, and each screen reads the server when it is opened.
+  runSync({ trigger: 'login', website }).catch(() => {});
+  if (website) {
+    // ADR 0027 — the website keeps no copies: whatever an earlier build kept in this
+    // browser (the order history a first setup stored, the lists, the prices, the parked
+    // drafts, the back-office screens' copies) is removed. Nothing on the website reads
+    // any of it (nativeStore.js), so nothing waits on this.
+    removeWebsiteCopies({ website }).catch(() => {});
+  } else {
+    // ADR 0019 — app-wide, orders-only foreground delta. This starts at the signed-in
+    // shell, so Inventory/Customers/etc. stay just as aware as the Orders screen.
+    startForegroundOrderSync();
+  }
 
   async function runDrainPass() {
     try {
@@ -135,13 +150,13 @@ export async function startOfflineCore({ label } = {}) {
       // Once the letter is held, the slow cadence takes over. There is nothing urgent
       // left to learn from the server — a letter is permanent and no admin action can
       // move it — so this is only the keep-alive described on RECONFIRM_INTERVAL_MS.
-      getReceiptIdentity()
+      (website ? Promise.resolve(null) : getReceiptIdentity()
         .then((identity) => {
           if (!identity) return ensureStationRegistered({ label: effectiveLabel });
           if (Date.now() - lastConfirmedAt < RECONFIRM_INTERVAL_MS) return null;
           return ensureStationRegistered({ label: effectiveLabel })
             .then((station) => { lastConfirmedAt = Date.now(); return station; });
-        })
+        }))
         .catch(() => {})
         .then(runDrainPass)
         .catch(() => {});
@@ -160,7 +175,7 @@ export async function startOfflineCore({ label } = {}) {
     startOfflineCore.listening = true;
     window.addEventListener('online', () => {
       runDrainPass();
-      runSync({ trigger: 'reconnect' }).catch(() => {});
+      runSync({ trigger: 'reconnect', website }).catch(() => {});
     });
   }
 

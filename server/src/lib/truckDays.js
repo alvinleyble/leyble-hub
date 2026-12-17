@@ -16,6 +16,7 @@
 
 const { paperNumberKey } = require('./sivTotals');
 const { ownBillDocDates } = require('./partnerKonnectCheck');
+const { syncTruckloadDay } = require('./truckloads');
 
 /**
  * What a reading says about each guessed truckload. Pure.
@@ -92,12 +93,7 @@ async function applyArDays(client, { documents, userId, byServer = false }) {
   );
   const moved = changed.filter((r) => r.was !== r.day);
   if (moved.length) {
-    await client.query(
-      `UPDATE supplier_deliveries d SET received_at = t.received_at
-         FROM supplier_truckloads t
-        WHERE t.id = ANY($1::int[]) AND d.truckload_id = t.id AND d.received_at IS DISTINCT FROM t.received_at`,
-      [moved.map((r) => r.id)]
-    );
+    await syncTruckloadDay(client, moved.map((r) => r.id), userId);
     await client.query(
       `INSERT INTO activity_logs (entity_type, entity_id, action, summary, performed_by)
        SELECT 'truckload', x.id, 'edited', x.summary, $3

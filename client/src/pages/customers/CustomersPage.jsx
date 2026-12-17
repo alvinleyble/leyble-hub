@@ -18,6 +18,8 @@ import { customerTypeBadge, customerTypeLabel } from '../../utils/customerTypes'
 import { subscribeOutbox, queuedCustomersFromOutbox, pendingCustomerEditIds } from '../../offline/index.js';
 import { getCachedCustomers, getCachedEntity } from '../../offline/catalogue.js';
 import { customerMatches } from '../../utils/customerSearch';
+import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 
 
 // Matches the customer table's columns (Name, Type, Phone, Address, Status) and its
@@ -67,11 +69,14 @@ function CustomersTableSkeleton() {
   );
 }
 
-export default function CustomersPage() {
+export default function CustomersPage({ website = WEBSITE } = {}) {
   const { addToast } = useToast();
 
   const [customers, setCustomers]       = useState([]);
   const [loading, setLoading]           = useState(true);
+  // The website only (ADR 0027 #15): the one line a failed read left when no copy of the
+  // list is held, shown where the list would be.
+  const [loadError, setLoadError]       = useState('');
   const [search, setSearch]             = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [showInactive, setShowInactive] = useState(false);
@@ -83,6 +88,7 @@ export default function CustomersPage() {
   // G7 — an existing customer carrying an undrained offline EDIT, mirroring
   // InventoryPage.jsx's pendingEditIds for products.
   const [pendingEditIds, setPendingEditIds] = useState(() => new Set());
+  const startRead = useLatestRead();
 
   // Debounce search so we don't fire on every keystroke
   useEffect(() => {
@@ -95,26 +101,35 @@ export default function CustomersPage() {
   // from; this page just never asked for it, so a blind tablet showed a blank table.
   const load = useCallback((silent = false) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
     const params = new URLSearchParams();
     if (showInactive) params.set('include_inactive', 'true');
     if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
 
     return api.get(`/customers?${params}`)
-      .then(setCustomers)
-      .catch(async () => {
-        const cached = showInactive ? await getCachedEntity('customers') : await getCachedCustomers();
+      .then((rows) => { setCustomers(rows); setLoadError(''); })
+      .catch(async (err) => {
+        // The website keeps no copy (ADR 0027): a failed read says its line, nothing old.
+        const cached = website ? [] : (showInactive ? await getCachedEntity('customers') : await getCachedCustomers());
+        if (website && !isLatest()) return;
         if (cached.length === 0) {
-          addToast('Offline and this device has no customer directory yet — connect once to set it up.', 'error');
+          if (website) {
+            setCustomers([]);
+            setLoadError(err?.message || 'Failed to load customers.');
+          } else {
+            addToast('Offline and this device has no customer directory yet — connect once to set it up.', 'error');
+          }
           return;
         }
         setCustomers(debouncedSearch.trim()
           ? cached.filter((c) => customerMatches(c, debouncedSearch))
           : cached);
+        setLoadError('');
       })
       .finally(() => {
-        if (!silent) setLoading(false);
+        if (website ? isLatest() : !silent) setLoading(false);
       });
-  }, [showInactive, debouncedSearch, addToast]);
+  }, [showInactive, debouncedSearch, addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -211,6 +226,10 @@ export default function CustomersPage() {
       {/* Table */}
       {loading ? (
         <CustomersTableSkeleton />
+      ) : loadError ? (
+        <p role="alert" data-testid="customers-load-error" className="text-center text-slate-700 text-base py-20">
+          {loadError}
+        </p>
       ) : displayCustomers.length === 0 ? (
         <p className="text-center text-slate-500 text-base py-20">
           {search ? 'No customers match your search.' : 'No customers yet. Add one to get started.'}
@@ -293,6 +312,7 @@ export default function CustomersPage() {
           customerId={selectedId}
           onClose={() => setSelectedId(null)}
           onSaved={() => load(true)}
+          website={website}
         />
       )}
 

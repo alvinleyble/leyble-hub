@@ -23,6 +23,8 @@ import { filterLocalHistory, localOrderRoute } from '../../utils/localOrderHisto
 import { formatCardDateTime } from '../../utils/dateFormat';
 import { handleStaleOrderWrite, orderStatusLabel } from './orderConcurrency.js';
 import { useShowEverything } from '../../config/showEverything';
+import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 import {
   listRecords, subscribeOutbox, getReceipt, listReceipts, putOrderSnapshot,
   loadParkedOrders, discardLocalDraft,
@@ -135,12 +137,15 @@ function OrdersTableSkeleton() {
   );
 }
 
-export default function OrdersPage() {
+export default function OrdersPage({ website = WEBSITE }) {
   const navigate = useNavigate();
   const { addToast } = useToast();
 
   const [orders, setOrders]       = useState([]);
   const [loading, setLoading]     = useState(true);
+  // The website only (ADR 0027 #15): the one line a failed read left, shown where the
+  // list would be. It has no stored history to show instead.
+  const [loadError, setLoadError] = useState('');
   // Slice 3.2 — true when the table below is being served from this device's own
   // synced order history because the server could not be reached.
   const [fromLocalHistory, setFromLocalHistory] = useState(false);
@@ -217,6 +222,8 @@ export default function OrdersPage() {
   // operator happens to switch tabs.
   const loadRef       = useRef(null);
   const statusTabRef  = useRef(null);
+  const startRead       = useLatestRead();
+  const startDraftsRead = useLatestRead();
 
   const loadLocalUnsyncedOrders = useCallback(async () => {
     try {
@@ -226,14 +233,14 @@ export default function OrdersPage() {
       // any other queued order, so no separate check is needed here.
       const queuedOrders = records.filter((r) => r.entity_type === 'order' && r.status === 'queued' && r.receipt_number);
       const withReceipts = await Promise.all(queuedOrders.map(async (r) => {
-        const receipt = await getReceipt(r.receipt_number);
+        const receipt = await getReceipt(r.receipt_number, { website });
         return receipt ? { ...receipt, id: `local-${r.id}`, _unsynced: true } : null;
       }));
       setLocalUnsyncedOrders(withReceipts.filter(Boolean));
     } catch {
       // Best-effort only — a local listing failure here should not block the page.
     }
-  }, []);
+  }, [website]);
 
   useEffect(() => {
     loadLocalUnsyncedOrders();
@@ -248,6 +255,18 @@ export default function OrdersPage() {
 
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
+
+    // ADR 0027 #15 — the website keeps no order history, so there is no copy to show:
+    // a failed read says its one line where the list would be, on a first read and on
+    // a re-read alike.
+    const showReadFailure = (err) => {
+      setFromLocalHistory(false);
+      setOrders([]);
+      setTotalOrders(0);
+      setTotalPages(1);
+      setLoadError(err?.message || 'Failed to load orders');
+    };
 
     // Criteria 5.1/5.6 — the Drafts tab is not a slice of the orders list, it is the
     // parked-drafts list, and it has to load blind. `GET /orders/sync` deliberately
@@ -258,9 +277,12 @@ export default function OrdersPage() {
     // cached copy when it does not, unioned either way with the drafts this device
     // parked itself and still holds.
     if (statusTab === 'draft') {
-      return loadParkedOrders()
-        .then(({ drafts: parked, fromCache }) => {
+      return loadParkedOrders({ website })
+        .then(({ drafts: parked, fromCache, error }) => {
+          if (website && fromCache && !isLatest()) return;
+          if (website && fromCache && parked.length === 0) { showReadFailure(error); return; }
           setFromLocalHistory(fromCache);
+          setLoadError('');
           const matched = filterLocalHistory(parked, {
             statusTab: 'draft', fromDate, toDate, search: debouncedSearch,
           });
@@ -269,7 +291,7 @@ export default function OrdersPage() {
           setTotalOrders(matched.length);
           setTotalPages(Math.max(1, Math.ceil(matched.length / pageSize)));
         })
-        .finally(() => { if (!silent) setLoading(false); });
+        .finally(() => { if (website ? isLatest() : !silent) setLoading(false); });
     }
 
     const params = new URLSearchParams();
@@ -283,6 +305,7 @@ export default function OrdersPage() {
     return api.get(`/orders?${params}`)
       .then((res) => {
         setFromLocalHistory(false);
+        setLoadError('');
         if (res && res.orders && res.pagination) {
           setOrders(res.orders);
           setTotalOrders(res.pagination.total);
@@ -297,7 +320,8 @@ export default function OrdersPage() {
           setTotalPages(1);
         }
       })
-      .catch(async () => {
+      .catch(async (err) => {
+        if (website) { if (isLatest()) showReadFailure(err); return; }
         // Slice 3.2 — the Orders Amnesia fix. This used to be a bare error toast that
         // left the directory empty, so relaunching the tablet during an outage erased
         // every past sale from view. The device now syncs the FULL order history ahead
@@ -319,8 +343,8 @@ export default function OrdersPage() {
           addToast('Failed to load orders', 'error');
         }
       })
-      .finally(() => { if (!silent) setLoading(false); });
-  }, [statusTab, fromDate, toDate, debouncedSearch, page, pageSize, addToast]);
+      .finally(() => { if (website ? isLatest() : !silent) setLoading(false); });
+  }, [statusTab, fromDate, toDate, debouncedSearch, page, pageSize, addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => { loadRef.current = load; }, [load]);
@@ -330,10 +354,14 @@ export default function OrdersPage() {
   // outage instead of silently emptying (criterion 5.1). It used to fall back to this
   // device's synced order history, which by construction never contains a draft.
   const loadDrafts = useCallback(() => {
-    return loadParkedOrders()
-      .then(({ drafts: parked }) => setDrafts(parked))
+    const isLatest = startDraftsRead();
+    return loadParkedOrders({ website })
+      .then(({ drafts: parked, fromCache }) => {
+        if (website && fromCache && !isLatest()) return;
+        setDrafts(parked);
+      })
       .catch(() => setDrafts([]));
-  }, []);
+  }, [website, startDraftsRead]);
 
   useEffect(() => { loadDrafts(); }, [loadDrafts]);
   useEffect(() => { loadDraftsRef.current = loadDrafts; }, [loadDrafts]);
@@ -478,7 +506,7 @@ export default function OrdersPage() {
       // result the moment it displayed — so a later outage had no snapshot to fall back
       // to and a live draft this device had opened moments earlier still failed offline.
       // Write it the same way OrderDetailPage.jsx does for every other order it sees.
-      putOrderSnapshot(full).catch(() => {});
+      putOrderSnapshot(full, { website }).catch(() => {});
       setResumeDraft(full);
     } catch (err) {
       // Captain decision 2026-09-02: a historical (already-synced) draft is locked to
@@ -486,12 +514,12 @@ export default function OrdersPage() {
       // a real order. So the offline fallback here is OrderDetailPage.jsx's read-only
       // view (via its own local-snapshot fallback), never the editable draft form.
       const offlineOrMissing = err.status === 404 || !err.status;
-      if (offlineOrMissing && await getReceipt(o.id).catch(() => null)) {
+      if (offlineOrMissing && await getReceipt(o.id, { website }).catch(() => null)) {
         navigate(`/orders/${o.id}`);
         return;
       }
       addToast(
-        err?.status ? (err.message || 'Failed to open draft.')
+        err?.status || website ? (err.message || 'Failed to open draft.')
                     : 'Offline — this draft is on the server and needs a connection to open.',
         'error'
       );
@@ -516,7 +544,7 @@ export default function OrdersPage() {
       loadDrafts();
     } catch (err) {
       addToast(
-        err?.status ? (err.message || 'Failed to discard draft.')
+        err?.status || website ? (err.message || 'Failed to discard draft.')
                     : 'Offline — this draft is on the server and needs a connection to discard.',
         'error'
       );
@@ -579,6 +607,7 @@ export default function OrdersPage() {
       } catch (err) {
         let current = null;
         const stale = await handleStaleOrderWrite(err, {
+          website,
           onCurrent: (order) => { current = order; },
         });
         failed.push({
@@ -639,13 +668,13 @@ export default function OrdersPage() {
 
   const confirmBulkDispatch = () => setBulkConfirm({
     label: 'Dispatch Selected',
-    message: `Stock will be deducted from inventory for ${selectedIds.size} order(s). This cannot be undone without cancelling each order individually.`,
+    message: `Confirm that ${selectedIds.size} order(s) are leaving the store.`,
     onConfirm: () => runBulkTransition('in_transit', 'dispatched'),
   });
 
   const confirmBulkPickup = () => setBulkConfirm({
     label: 'Mark Picked Up',
-    message: `Stock will be deducted from inventory for ${selectedIds.size} pickup order(s). This cannot be undone without cancelling each order individually.`,
+    message: `Confirm that the customers picked up ${selectedIds.size} pickup order(s).`,
     onConfirm: async () => {
       const succeeded = await runBulkTransition('completed', 'marked as picked up');
       if (succeeded.length > 0) setReviewPrompt({ ids: succeeded, verb: 'marked as picked up' });
@@ -678,9 +707,17 @@ export default function OrdersPage() {
     },
   ].filter(Boolean);
 
+  // While the list's read has failed, nothing beside its one line states a number of
+  // rows or pages: not this banner, the selection bar or the pager.
+  const showParkedDrafts = drafts.length > 0 && statusTab !== 'draft' && !loadError;
+
   return (
     <Page>
-      <PageHeader title="Outgoing Orders" primary={{ label: '+ New Order', onClick: () => setCreating(true) }} />
+      {/* ADR 0027 — the website makes no new orders: they are made on the tablets. */}
+      <PageHeader
+        title="Outgoing Orders"
+        primary={website ? undefined : { label: '+ New Order', onClick: () => setCreating(true) }}
+      />
 
       {/* Slice 3.2 — calm, factual, and never a blocker: the table below IS the real
           directory, just served from this device (ADR 0015 §9's banner tone). */}
@@ -699,7 +736,7 @@ export default function OrdersPage() {
       {/* Parked-drafts banner — visible from any tab so an in-progress order is never
           lost. One line (UI audit F14): the count and the way in; the names are on the
           Drafts tab itself, and ride along here only where there is room. */}
-      {drafts.length > 0 && statusTab !== 'draft' && (
+      {showParkedDrafts && (
         <div className={`${SECTION_GAP} flex items-center justify-between gap-3 rounded-xl border border-violet-300
                         bg-violet-50 py-1.5 pl-4 pr-1.5`}>
           <p className="min-w-0 flex items-center gap-2 text-base font-semibold text-violet-900">
@@ -775,7 +812,7 @@ export default function OrdersPage() {
       />
 
       {/* Bulk action bar */}
-      {showCheckboxes && selectedIds.size > 0 && (
+      {showCheckboxes && selectedIds.size > 0 && !loadError && (
         <div className={`sticky top-0 z-10 rounded-xl px-5 py-3 mb-4 flex items-center justify-between flex-wrap gap-3 border ${
           staleSelections.size > 0 ? 'bg-amber-50 border-amber-300' : 'bg-blue-50 border-blue-200'
         }`}>
@@ -914,6 +951,10 @@ export default function OrdersPage() {
       {/* Table */}
       {loading ? (
         <OrdersTableSkeleton />
+      ) : loadError ? (
+        <p role="alert" data-testid="orders-load-error" className="text-center text-slate-700 text-base py-20">
+          {loadError}
+        </p>
       ) : filteredOrders.length === 0 && visibleLocalUnsyncedOrders.length === 0 ? (
         <p className="text-center text-slate-500 text-base py-20">
           {orders.length === 0
@@ -1135,6 +1176,7 @@ export default function OrdersPage() {
       )}
 
       {/* Bottom Pagination Bar */}
+      {!loadError && (
       <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-3 bg-white p-3 md:p-4 rounded-xl border border-slate-200 shadow-sm">
         <div className="text-sm font-medium text-slate-600">
           Showing {totalOrders === 0 ? 0 : (page - 1) * pageSize + 1}–{totalOrders === 0 ? 0 : Math.min(page * pageSize, totalOrders)} of {totalOrders} orders
@@ -1188,6 +1230,7 @@ export default function OrdersPage() {
           </div>
         </div>
       </div>
+      )}
 
       {creating && (
         <OrderCreateModal

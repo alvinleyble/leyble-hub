@@ -38,8 +38,9 @@
 // Everything above stores the key ON the row the request created, which is only
 // possible because a create's result is a new row. An UPDATE has none: the order
 // already exists and is edited many times, so `claimRequestKey` below stores the key
-// in `request_keys` (migration 050) alongside the entity it was spent on. A product
-// create claims there too, because `products` has no `request_key` column of its own.
+// in `request_keys` (migration 050) alongside the entity it was spent on. A product,
+// customer, personnel or custom-price create claims there too, because those tables have
+// no `request_key` column of its own (`createOnce` below for the last three).
 //
 // It is the same mechanism, not a second one — the same device-minted key, the same
 // `normalizeRequestKey`, the same "a conflict means this already happened, answer with
@@ -53,9 +54,10 @@
 const RECEIPT_TABLES = new Set(['orders', 'supplier_deliveries', 'supplier_load_manifests']);
 
 // The same idea for `request_keys.entity_type`: a closed set, never a request field.
-// `order` mutations, and `product` creates (a products row has no `request_key` column
-// of its own). Another entity is one entry here plus the claim call in its route.
-const MUTATION_ENTITIES = new Set(['order', 'product']);
+// `order` mutations, and the creates whose table has no `request_key` column of its own:
+// `product`, and (through `createOnce` below) `customer`, `personnel` and
+// `customer_price`. Another entity is one entry here plus the claim call in its route.
+const MUTATION_ENTITIES = new Set(['order', 'product', 'customer', 'personnel', 'customer_price']);
 
 const UNIQUE_VIOLATION = '23505';
 
@@ -177,9 +179,54 @@ async function claimRequestKey(runner, { key, entityType, entityId }) {
   };
 }
 
+/**
+ * A create guarded by its retry key, for a table with no `request_key` column: the row
+ * is made and the key claimed in ONE transaction, so the key is spent exactly when the
+ * row is. A key already spent on this kind of row is answered with that row as stored
+ * (`replayed: true`) and nothing new is kept: the website's Save tried again after "No
+ * answer from the server" is the same save, not a second customer. With no key the
+ * create runs as it always did, outside any transaction.
+ *
+ * `create(runner)` makes the row (and anything that goes with it, such as its activity
+ * line) and returns it with its `id`; `stored(runner, id)` reads a spent key's row back.
+ * → { row, replayed } | { reused: true } (the key was spent on some other row: misuse,
+ *   answered 409 by the route).
+ */
+async function createOnce(pool, { key, entityType, create, stored }) {
+  if (!key) return { row: await create(pool), replayed: false };
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const row = await create(client);
+    const claim = await claimRequestKey(client, { key, entityType, entityId: row.id });
+    if (claim.claimed) {
+      await client.query('COMMIT');
+      return { row, replayed: false };
+    }
+    await client.query('ROLLBACK');
+    const spent = claim.entityType === entityType && claim.entityId != null
+      ? await stored(pool, claim.entityId)
+      : null;
+    return spent ? { row: spent, replayed: true } : { reused: true };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+// What a route answers for `{ reused: true }`, worded as products.js already words it.
+const REQUEST_KEY_REUSED = {
+  code: 'request_key_reused',
+  error: 'This request key was already used for a different write. Re-issue the request.',
+};
+
 module.exports = {
   normalizeRequestKey,
   claimRequestKey,
+  createOnce,
+  REQUEST_KEY_REUSED,
   findByRequestKey,
   findByReceiptNumber,
   isDuplicateRequestKey,

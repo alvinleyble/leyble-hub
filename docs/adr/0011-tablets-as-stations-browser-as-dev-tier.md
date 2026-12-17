@@ -1,6 +1,6 @@
 # Only the Android App is a Station; the Browser is a Development Tier
 
-**Status:** Settled (2026-08-25)  
+**Status:** Settled (2026-08-25). Amended by [ADR 0027](0027-website-as-a-back-office-client.md) (2026-12-17): the browser is also a production back-office client — the website — which is never a station.  
 **Origin:** Captain decision G2 (2026-08-25)  
 **See also:** [ADR 0003: Device-Issued Receipt Numbers](0003-device-issued-receipt-numbers.md), [ADR 0007: Native Storage for Device State](0007-native-storage-for-device-state.md), [V3.0 Proposal](../product/proposals/v3-0-pos-order-creation-in-v1.md)
 

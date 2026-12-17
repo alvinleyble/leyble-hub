@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { lineWords, shownLines, showMore, statusLine } from '../../utils/arDashboard';
+import { WEBSITE } from '../../config/website';
+import ArReadNow from './ArReadNow.jsx';
 
 // The Dashboard's AR tab: one list of what is off between the AR and the SIVs, worst
 // first, matches left out. The server works out every line and its order
@@ -10,11 +12,18 @@ import { lineWords, shownLines, showMore, statusLine } from '../../utils/arDashb
 // A reading that cannot be trusted (not read lately, the daily reading failed, never
 // read) says so first, in amber, with Read AR now, and takes the place of the match line:
 // never an all-clear on an old reading.
+//
+// On the website the tab opens with its own bar instead (ArReadNow.jsx, ADR 0027 #10):
+// when the AR was last read and Read now, which has the server read it on the spot.
 
 const CARD = 'bg-white rounded-xl border border-slate-200 overflow-hidden';
 
-/** Incoming › Check AR, where the app signs in to the AR and reads its statement. */
-export function ReadArNow({ className = '' }) {
+/**
+ * Incoming › Check AR, where the app signs in to the AR and reads its statement. Not on
+ * the website: the live AR opens only in the Android app (ADR 0027 #8).
+ */
+export function ReadArNow({ className = '', website = WEBSITE }) {
+  if (website) return null;
   return (
     <Link to="/incoming" state={{ openAr: true }} data-testid="dashboard-ar-read-now"
           className={`inline-flex items-center min-h-[48px] text-base font-semibold text-blue-700 underline
@@ -71,12 +80,16 @@ function Lines({ lines }) {
 
 /**
  * @param {object|null} ar  arForNow(GET /dashboard/ar), or null when none could be had
+ * @param {string} [error]  the website only: the line the AR's read left when it failed
+ * @param {Function} [onRead]  the website only: a reading has ended, load the tab again
  */
-export default function ArPanel({ ar }) {
+export default function ArPanel({ ar, error = '', onRead, website = WEBSITE }) {
   if (!ar) {
     return (
       <section className={CARD} data-testid="dashboard-ar-unavailable">
-        <p className="px-5 py-10 text-center text-slate-600 text-base">The AR check shows when online.</p>
+        <p className="px-5 py-10 text-center text-slate-600 text-base">
+          {website && error ? error : 'The AR check shows when online.'}
+        </p>
       </section>
     );
   }
@@ -84,6 +97,7 @@ export default function ArPanel({ ar }) {
   const lines = ar.lines || [];
   return (
     <div className="max-w-3xl" data-testid="dashboard-ar">
+      {website && <ArReadNow readAt={ar.reading?.read_at || null} onRead={onRead} />}
       {status.tone === 'warn' && <Untrusted text={status.text} />}
       {lines.length > 0 && <Lines lines={lines} />}
       {status.tone === 'ok' && (

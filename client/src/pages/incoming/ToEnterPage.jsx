@@ -31,6 +31,10 @@ import PhotoFillScreen from './photo/PhotoFillScreen.jsx';
 import { makeFindDuplicate } from './findDuplicate.js';
 import { fmtDay } from './TruckloadDialogs.jsx';
 import { plural } from './truckloadStatus.js';
+import { WEBSITE, WEBSITE_NO_CONNECTION_READ_MESSAGE } from '../../config/website.js';
+import useLatestRead from '../../utils/useLatestRead.js';
+import { openWebSet, throwAwayWebSet } from './photo/web/webSets.js';
+import WebSetScreen from './photo/web/WebSetScreen.jsx';
 
 // "To enter": every set of photos of the papers waiting to be entered, on every device
 // (offline/photoSets.js, migration 071). Grouped by the day the photos were taken, the
@@ -99,7 +103,7 @@ function Thumb({ photo }) {
   );
 }
 
-function SetCard({ set, session, keptForYears, busy, online, onOpen, onThrow, onTakeOver }) {
+export function SetCard({ set, session, keptForYears, busy, online, onOpen, onThrow, onTakeOver }) {
   const [throwing, setThrowing] = useState(false);
   const [askTake, setAskTake] = useState(false);
   const n = set.photos.length;
@@ -175,7 +179,7 @@ export function RemovedWaitingLine({ n }) {
 }
 
 /** The truckloads and the AR, for reading and confirming a set here (as Incoming has them). */
-function useEnteringContext() {
+export function useEnteringContext() {
   const [truckloads, setTruckloads] = useState([]);
   const [queued, setQueued] = useState({ sivs: [], manifests: [] });
   const [arCheck, setArCheck] = useState(null);
@@ -194,7 +198,121 @@ function useEnteringContext() {
   return { all, findDuplicate, arCheck, reload: () => Promise.all([load(), loadQueued()]) };
 }
 
-export default function ToEnterPage({ now: nowProp } = {}) {
+/**
+ * "To enter" as the build shows it: the tablet's, or the website's (ADR 0027 piece 3),
+ * which lists the same sets by the same rules and opens one in its own review
+ * (photo/web/WebSetScreen.jsx): no reader and no storage in a browser.
+ */
+export default function ToEnterPage({ website = WEBSITE, ...props } = {}) {
+  return website ? <WebToEnterPage {...props} /> : <TabletToEnterPage {...props} />;
+}
+
+function DayGroups({ groups, now, children }) {
+  return (
+    <div className="space-y-6" data-testid="toenter-list">
+      {groups.map((g) => (
+        <section key={g.day} data-testid="toenter-day" data-day={g.day}>
+          <h2 className="text-sm font-bold text-slate-600 uppercase tracking-widest mb-3">{g.day ? dayLabel(g.day, now) : 'No day'}</h2>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">{g.sets.map(children)}</div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+// The website's list: the server's open sets, as the tablet lists them — a set still
+// arriving does not open, a set another device holds can only be taken over. Opening one
+// holds it under this browser's own id and shows it at once; nothing is downloaded into
+// storage, nothing is read ahead, and a set is thrown away on the server on the spot.
+function WebToEnterPage({ now: nowProp } = {}) {
+  const navigate = useNavigate();
+  const { addToast } = useToast();
+  const [list, setList] = useState(null);
+  const [busy, setBusy] = useState(null);
+  const [opened, setOpened] = useState(null); // the set's session (webSets.js)
+  const { isOnline } = useOfflineStatus();
+  const ctx = useEnteringContext();
+  const startRead = useLatestRead();
+
+  const load = useCallback(async () => {
+    const isLatest = startRead();
+    const out = await loadToEnter().catch(() => null);
+    if (!out || ((out.fromCache || out.error) && !isLatest())) return;
+    setList(out);
+  }, [startRead]);
+  useEffect(() => {
+    load();
+    const timer = setInterval(() => { if (checkIsOnline()) load(); }, LIST_REFRESH_MS);
+    timer?.unref?.(); // never keeps a test run alive
+    window.addEventListener('online', load);
+    return () => { clearInterval(timer); window.removeEventListener('online', load); };
+  }, [load]);
+  useRefreshListener(() => Promise.all([load(), ctx.reload()]));
+
+  const open = async (set, { takeOver = false } = {}) => {
+    setBusy(set.key);
+    try {
+      const out = await openWebSet(set, { takeOver });
+      if (out.session) setOpened(out.session);
+      else if (out.offline) addToast(WEBSITE_NO_CONNECTION_READ_MESSAGE, 'error');
+      else if (out.held) addToast(`Open on ${out.held.by_name || 'another'}'s device.`, 'error');
+      else if (out.closed) addToast('These photos were already entered or thrown away.', 'error');
+      else if (out.arriving) addToast('These photos are still arriving.', 'error');
+      else addToast('That did not work. Try again.', 'error');
+    } finally {
+      setBusy(null);
+      load();
+    }
+  };
+
+  const throwAway = async (set) => {
+    try { await throwAwayWebSet(set); } catch (err) { addToast(err?.message || 'That did not work. Try again.', 'error'); }
+    load();
+  };
+
+  const groups = list ? byDay(list.sets) : [];
+  const n = list?.sets.length || 0;
+  // The one line a failed read left, shown where the list would be (the website keeps no
+  // copy of the list, ADR 0027).
+  const loadError = list?.error ? list.error.message || 'Failed to load the photos.' : '';
+
+  return (
+    <Page>
+      <BackLink onClick={() => navigate('/incoming')} className="mb-1">Incoming Supplies</BackLink>
+      <PageHeader title={`To enter${list && !loadError ? ` (${n})` : ''}`} />
+
+      {!list ? (
+        <div className="flex items-center justify-center h-64"><Spinner size="lg" /></div>
+      ) : loadError ? (
+        <p role="alert" data-testid="toenter-load-error" className="text-center text-slate-700 text-base py-20">{loadError}</p>
+      ) : n === 0 ? (
+        <p className="text-center text-slate-600 text-base py-20" data-testid="toenter-empty">Nothing to enter.</p>
+      ) : (
+        <DayGroups groups={groups} now={nowProp || new Date()}>
+          {(s) => (
+            <SetCard key={s.key} set={s} session={null} keptForYears={list.keptForYears} busy={busy === s.key} online={isOnline}
+                     onOpen={() => open(s)} onThrow={() => throwAway(s)} onTakeOver={() => open(s, { takeOver: true })} />
+          )}
+        </DayGroups>
+      )}
+
+      {opened && (
+        <WebSetScreen
+          key={opened.set.key}
+          session={opened}
+          truckloads={ctx.all}
+          findDuplicate={ctx.findDuplicate}
+          arCheck={ctx.arCheck}
+          keptForYears={Boolean(list?.keptForYears)}
+          onClose={() => { setOpened(null); load(); ctx.reload(); }}
+          onChanged={() => ctx.reload()}
+        />
+      )}
+    </Page>
+  );
+}
+
+function TabletToEnterPage({ now: nowProp } = {}) {
   const navigate = useNavigate();
   const { addToast } = useToast();
   const [list, setList] = useState(null);

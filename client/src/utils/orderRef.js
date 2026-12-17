@@ -1,4 +1,5 @@
 import { V25_OFFLINE_CORE } from '../config/features';
+import { WEBSITE } from '../config/website';
 
 // D1 — how an order is named to a human.
 //
@@ -11,7 +12,16 @@ import { V25_OFFLINE_CORE } from '../config/features';
 // anyway — which is also what the ~1,300 historical orders will always do, since D1
 // accepts the one-time discontinuity and forbids backfilling them.
 export function orderRef(order) {
-  return orderRefWith(order, V25_OFFLINE_CORE);
+  return orderRefWith(order, showsReceiptNumbers());
+}
+
+// Whether this build names orders by their receipt number. The offline core's switch
+// (D18), or the website build (ADR 0027): the website never issues a receipt number, but
+// it shows the ones the tablets issued exactly as a tablet does — and only that: the
+// website switch turns on nothing else of the offline core. The Android build never sets
+// VITE_WEBSITE, so there this reads as the offline core's switch alone, as before.
+export function showsReceiptNumbers({ offlineCore = V25_OFFLINE_CORE, website = WEBSITE } = {}) {
+  return Boolean(offlineCore || website);
 }
 
 // The decision itself, with the switch passed in — the switch is fixed at build time,

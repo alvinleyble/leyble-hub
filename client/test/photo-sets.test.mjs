@@ -374,6 +374,10 @@ test('a photo removed while taking lowers the count', async () => {
   const s = [...server.sets.values()][0];
   const rec = (await listRecords())[0];
   await removeTakenPhoto(set, rec.photos[0].id);
+  const deletes = server.calls.filter((c) => c.method === 'DELETE');
+  assert.equal(deletes.length, 1);
+  assert.equal(new URL(deletes[0].path, 'http://x').searchParams.get('set_count'), null,
+    'the tablet says its own count: its removal never asks the server to lower it');
   await finishTaking(set);
   await runPhotoSets();
   assert.equal(s.photo_count, 2);

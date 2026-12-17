@@ -16,13 +16,15 @@ import { getCachedEntity } from '../../offline/catalogue.js';
 import {
   loadWithCache, AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE,
 } from '../../offline/backOfficeCache.js';
+import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 
 const ACTION_LABELS = {
   manual_adjustment: 'Manual Adjustment',
   restock:           'Restock',
   price_change:      'Price Change',
-  order_fulfillment: 'Order Fulfilled',
-  order_edit:        'Order Edit',
+  order_fulfillment: 'Order Sold',
+  order_edit:        'Order Edited',
   order_cancel:      'Order Cancelled',
   delivery_edit:     'Delivery Edited',
 };
@@ -152,7 +154,9 @@ export function filterActivityRows(rows, { entityType, fromDate, toDate }) {
   );
 }
 
-export default function AuditPage() {
+const NOT_READ = { fromCache: false, cachedAt: null, error: '' };
+
+export default function AuditPage({ website = WEBSITE } = {}) {
   const { addToast } = useToast();
 
   const [tab, setTab] = useState('inventory');
@@ -160,6 +164,9 @@ export default function AuditPage() {
   // ── Inventory tab state ─────────────────────────────────────────────────
   const [entries, setEntries]   = useState([]);
   const [products, setProducts] = useState([]);
+  // The website only (ADR 0027): the line the product list's read left when it failed,
+  // shown in place of the product filter. No copy is kept to name products from.
+  const [productsError, setProductsError] = useState('');
   const [loading, setLoading]   = useState(true);
 
   const [productId, setProductId]     = useState('');
@@ -167,25 +174,37 @@ export default function AuditPage() {
   const [fromDate, setFromDate]       = useState('');
   const [toDate, setToDate]           = useState('');
 
-  const [fromCache, setFromCache] = useState(false);
-  const [cachedAt, setCachedAt]   = useState(null);
+  // What a list's last read left: whether its rows are a held copy and of when, and, on
+  // the website only, the one line of a failed read (no copy is kept), shown where that
+  // list would be. The website keeps one per list; a tablet keeps one for both lists.
+  const [reads, setReads] = useState({ inventory: NOT_READ, activity: NOT_READ });
+  const leaveRead = useCallback((list, read) => {
+    setReads((held) => (website ? { ...held, [list]: read } : { inventory: read, activity: read }));
+  }, [website]);
+  const startInventoryRead = useLatestRead();
+  const startActivityRead  = useLatestRead();
 
   // Load product list once (including inactive — old logs may reference them).
   // Offline this comes from the catalogue the tablet already holds, so the product
   // filter still names things instead of collapsing to "All Products".
-  useEffect(() => {
-    api.get('/products?include_inactive=true')
-      .then((p) => setProducts(p.sort((a, b) => a.name.localeCompare(b.name))))
-      .catch(async () => {
-        const cached = await getCachedEntity('products');
-        setProducts([...cached].sort((a, b) => a.name.localeCompare(b.name)));
-      });
-  }, []);
+  const loadProducts = useCallback(() => api.get('/products?include_inactive=true')
+    .then((p) => { setProducts(p.sort((a, b) => a.name.localeCompare(b.name))); setProductsError(''); })
+    .catch(async (err) => {
+      if (website) {
+        setProducts([]);
+        setProductsError(err?.message || 'Failed to load products.');
+        return;
+      }
+      const cached = await getCachedEntity('products');
+      setProducts([...cached].sort((a, b) => a.name.localeCompare(b.name)));
+    }), [website]);
+  useEffect(() => { loadProducts(); }, [loadProducts]);
 
   const hasFilters = Boolean(productId || actionType || fromDate || toDate);
 
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) setLoading(true);
+    const isLatest = startInventoryRead();
     const params = new URLSearchParams();
     if (productId)  params.set('product_id',  productId);
     if (actionType) params.set('action_type', actionType);
@@ -201,16 +220,19 @@ export default function AuditPage() {
     // quietly-refreshed window rather than a mirror of an append-only table that grows
     // forever. When the live call fails, the held copy is filtered here instead, so
     // the same filter controls keep working on the copy.
-    return loadWithCache(AUDIT_INVENTORY_CACHE, () => api.get(`/audit?${qs}`), { cacheable: !hasFilters })
+    return loadWithCache(AUDIT_INVENTORY_CACHE, () => api.get(`/audit?${qs}`), { cacheable: !hasFilters, website })
       .then(({ data, fromCache: cached, cachedAt: at }) => {
+        if (website && cached && !isLatest()) return;
         const rows = Array.isArray(data) ? data : [];
         setEntries(cached ? filterInventoryRows(rows, { productId, actionType, fromDate, toDate }) : rows);
-        setFromCache(cached);
-        setCachedAt(at);
+        leaveRead('inventory', { fromCache: cached, cachedAt: at, error: '' });
       })
-      .catch(() => addToast('Offline and this device has no audit log saved yet — connect once to set it up.', 'error'))
-      .finally(() => { if (!silent) setLoading(false); });
-  }, [productId, actionType, fromDate, toDate, hasFilters, addToast]);
+      .catch((err) => {
+        if (!website) addToast('Offline and this device has no audit log saved yet — connect once to set it up.', 'error');
+        else if (isLatest()) leaveRead('inventory', { ...NOT_READ, error: err?.message || 'Failed to load the audit log.' });
+      })
+      .finally(() => { if (website ? isLatest() : !silent) setLoading(false); });
+  }, [productId, actionType, fromDate, toDate, hasFilters, addToast, website, startInventoryRead, leaveRead]);
 
   useEffect(() => { if (tab === 'inventory') load(); }, [tab, load]);
 
@@ -226,6 +248,7 @@ export default function AuditPage() {
 
   const loadActivity = useCallback(({ silent = false } = {}) => {
     if (!silent) setActivityLoading(true);
+    const isLatest = startActivityRead();
     const params = new URLSearchParams();
     if (entityType)       params.set('entity_type', entityType);
     if (activityFromDate) params.set('from_date',   activityFromDate);
@@ -233,23 +256,30 @@ export default function AuditPage() {
     params.set('limit', '500');
     const qs = params.toString();
 
-    return loadWithCache(AUDIT_ACTIVITY_CACHE, () => api.get(`/audit/activity?${qs}`), { cacheable: !hasActivityFilters })
+    return loadWithCache(AUDIT_ACTIVITY_CACHE, () => api.get(`/audit/activity?${qs}`), { cacheable: !hasActivityFilters, website })
       .then(({ data, fromCache: cached, cachedAt: at }) => {
+        if (website && cached && !isLatest()) return;
         const rows = Array.isArray(data) ? data : [];
         setActivityEntries(cached
           ? filterActivityRows(rows, { entityType, fromDate: activityFromDate, toDate: activityToDate })
           : rows);
-        setFromCache(cached);
-        setCachedAt(at);
+        leaveRead('activity', { fromCache: cached, cachedAt: at, error: '' });
       })
-      .catch(() => addToast('Offline and this device has no activity log saved yet — connect once to set it up.', 'error'))
-      .finally(() => { if (!silent) setActivityLoading(false); });
-  }, [entityType, activityFromDate, activityToDate, hasActivityFilters, addToast]);
+      .catch((err) => {
+        if (!website) addToast('Offline and this device has no activity log saved yet — connect once to set it up.', 'error');
+        else if (isLatest()) leaveRead('activity', { ...NOT_READ, error: err?.message || 'Failed to load the activity log.' });
+      })
+      .finally(() => { if (website ? isLatest() : !silent) setActivityLoading(false); });
+  }, [entityType, activityFromDate, activityToDate, hasActivityFilters, addToast, website, startActivityRead, leaveRead]);
 
   useEffect(() => { if (tab === 'activity') loadActivity(); }, [tab, loadActivity]);
 
   // Pull-down / re-tapping the menu item reloads whichever tab is open, quietly.
-  useRefreshListener(() => (tab === 'activity' ? loadActivity({ silent: true }) : load({ silent: true })));
+  // On the website a product list that could not be read is read again too.
+  useRefreshListener(() => {
+    if (website && productsError) loadProducts();
+    return tab === 'activity' ? loadActivity({ silent: true }) : load({ silent: true });
+  });
 
   const formatDateTime = (value) => (
     <>
@@ -279,6 +309,7 @@ export default function AuditPage() {
     activityFromDate && { key: 'from', label: `From ${fmtFilterDate(activityFromDate)}`, onRemove: () => setActivityFromDate('') },
     activityToDate && { key: 'to', label: `To ${fmtFilterDate(activityToDate)}`, onRemove: () => setActivityToDate('') },
   ].filter(Boolean);
+  const openRead = reads[tab];
 
   return (
     <Page>
@@ -307,7 +338,7 @@ export default function AuditPage() {
         </Chip>
       </ChipRow>
 
-      {fromCache && <OfflineBanner cachedAt={cachedAt} />}
+      {openRead.fromCache && <OfflineBanner cachedAt={openRead.cachedAt} />}
 
       {tab === 'inventory' ? (
         <>
@@ -318,15 +349,19 @@ export default function AuditPage() {
             panel={(
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <FilterField label="Product">
-                  <select value={productId} onChange={(e) => setProductId(e.target.value)}
-                          className={FILTER_INPUT} aria-label="Filter by product">
-                    <option value="">All Products</option>
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.sku || p.name}{!p.is_active ? ' (inactive)' : ''}
-                      </option>
-                    ))}
-                  </select>
+                  {productsError ? (
+                    <p role="alert" data-testid="audit-products-error" className="text-base text-slate-700 py-3">{productsError}</p>
+                  ) : (
+                    <select value={productId} onChange={(e) => setProductId(e.target.value)}
+                            className={FILTER_INPUT} aria-label="Filter by product">
+                      <option value="">All Products</option>
+                      {products.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.sku || p.name}{!p.is_active ? ' (inactive)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </FilterField>
                 <FilterField label="Action">
                   <select value={actionType} onChange={(e) => setActionType(e.target.value)}
@@ -354,6 +389,8 @@ export default function AuditPage() {
             <div className="flex items-center justify-center h-64">
               <Spinner size="lg" />
             </div>
+          ) : reads.inventory.error ? (
+            <p role="alert" data-testid="audit-load-error" className="text-center text-slate-700 text-base py-20">{reads.inventory.error}</p>
           ) : entries.length === 0 ? (
             <p className="text-center text-slate-500 text-base py-20">
               {hasFilters ? 'No entries match your filters.' : 'No audit entries yet.'}
@@ -499,6 +536,8 @@ export default function AuditPage() {
             <div className="flex items-center justify-center h-64">
               <Spinner size="lg" />
             </div>
+          ) : reads.activity.error ? (
+            <p role="alert" data-testid="audit-activity-load-error" className="text-center text-slate-700 text-base py-20">{reads.activity.error}</p>
           ) : activityEntries.length === 0 ? (
             <p className="text-center text-slate-500 text-base py-20">
               {hasActivityFilters ? 'No entries match your filters.' : 'No activity recorded yet.'}

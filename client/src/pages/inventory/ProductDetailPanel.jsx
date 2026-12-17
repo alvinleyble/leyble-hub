@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { DetailList, SectionHeading } from '../../components/ui/DetailList';
 import { StockBadge, TagBadge } from '../../components/ui/Badge';
 import NavIcon from '../../components/layout/NavIcon';
@@ -17,6 +17,7 @@ import { subscribeOutbox } from '../../offline/outbox.js';
 import { STOCK_FIELD, PRICE_FIELD } from '../../offline/reconcile.js';
 import { checkIsOnline } from '../../offline/status.js';
 import ProductPriceHistory from './ProductPriceHistory.jsx';
+import { WEBSITE } from '../../config/website';
 
 const INPUT = `w-full h-12 px-4 border border-slate-300 rounded-lg text-base text-slate-900
                focus:outline-none focus:ring-2 focus:ring-blue-600`;
@@ -25,7 +26,7 @@ const ACTION_TYPE_LABELS = {
   manual_adjustment: 'Manual Adjustment',
   restock:           'Restock',
   price_change:      'Price Change',
-  order_fulfillment: 'Order Dispatched',
+  order_fulfillment: 'Order Sold',
   order_edit:        'Order Edited',
   order_cancel:      'Order Cancelled',
   delivery_edit:     'Delivery Edited',
@@ -34,7 +35,9 @@ const ACTION_TYPE_LABELS = {
 // `stockShown` false (Settings' "Show everything" off) leaves out everything about
 // stock counts: the Current Stock summary, Adjust Stock, the Current Stock field and the
 // stock-movement entries in the log. Name, prices, deposit and category stay.
-export default function ProductDetailPanel({ productId, onClose, onSaved, cachedProduct = null, stockShown = true }) {
+export default function ProductDetailPanel({
+  productId, onClose, onSaved, cachedProduct = null, stockShown = true, website = WEBSITE,
+}) {
   const { addToast } = useToast();
 
   const [product, setProduct]       = useState(null);
@@ -55,6 +58,9 @@ export default function ProductDetailPanel({ productId, onClose, onSaved, cached
   const [adjErrors, setAdjErrors]   = useState({});
   const [adjSaving, setAdjSaving]   = useState(false);
   const [fromCache, setFromCache]   = useState(false);
+  // The website only (ADR 0027): the line its first read left when it failed.
+  const [loadError, setLoadError]   = useState('');
+  const productRef = useRef(null);
   const [pendingSync, setPendingSync] = useState(false);
   // Read first, edit on request (design standard Q13): the details open as a summary
   // and only the Edit button turns them into the form.
@@ -74,6 +80,7 @@ export default function ProductDetailPanel({ productId, onClose, onSaved, cached
   });
 
   const hydrate = (data) => {
+    productRef.current = data;
     setProduct(data);
     setAuditLog(data.audit_log ?? []);
     setForm(formFrom(data));
@@ -89,8 +96,14 @@ export default function ProductDetailPanel({ productId, onClose, onSaved, cached
   const load = useCallback(() => {
     setLoading(true);
     api.get(`/products/${productId}`)
-      .then((data) => { hydrate(data); setFromCache(false); })
-      .catch(async () => {
+      .then((data) => { hydrate(data); setFromCache(false); setLoadError(''); })
+      .catch(async (err) => {
+        // The website keeps no copy (ADR 0027): a first read that fails says its line,
+        // and a re-read that fails leaves the panel and its form as they are.
+        if (website) {
+          if (!productRef.current) setLoadError(err?.message || 'Failed to load product.');
+          return;
+        }
         const held = cachedProduct
           || (await getCachedEntity('products')).find((p) => String(p.id) === String(productId));
         if (!held) { addToast('Failed to load product.', 'error'); return; }
@@ -98,7 +111,7 @@ export default function ProductDetailPanel({ productId, onClose, onSaved, cached
         setFromCache(true);
       })
       .finally(() => setLoading(false));
-  }, [productId, addToast, cachedProduct]);
+  }, [productId, addToast, cachedProduct, website]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -266,7 +279,11 @@ export default function ProductDetailPanel({ productId, onClose, onSaved, cached
           <div className="flex-1 flex items-center justify-center"><Spinner size="lg" /></div>
         ) : !product ? (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
-            <p className="text-base font-medium text-slate-500">Product details not available offline.</p>
+            {website ? (
+              <p className="text-base font-medium text-slate-700" data-testid="product-load-error">{loadError}</p>
+            ) : (
+              <p className="text-base font-medium text-slate-500">Product details not available offline.</p>
+            )}
             <Button variant="secondary" className="mt-4" onClick={onClose}>
               Close
             </Button>
@@ -546,7 +563,7 @@ export default function ProductDetailPanel({ productId, onClose, onSaved, cached
             )}
 
             {/* ── Price history (Incoming Supplies' Coca-Cola prices) ── */}
-            <ProductPriceHistory productId={productId} listedPrice={product.base_wholesale_price} />
+            <ProductPriceHistory productId={productId} listedPrice={product.base_wholesale_price} website={website} />
 
             {/* ── Audit log (stock movements left out while stock counts are hidden) ── */}
             <div className="px-6 py-5">

@@ -17,7 +17,10 @@ import { CUSTOMER_TYPE_OPTIONS, customerTypeBadge, customerTypeLabel, normalizeC
 import OfflineBanner from '../../components/ui/OfflineBanner';
 import { getCachedEntity } from '../../offline/catalogue.js';
 import { updateCustomerLocalFirst } from '../../offline/queuedCustomers.js';
+import { enqueue } from '../../offline/outbox.js';
 import { checkIsOnline } from '../../offline/status.js';
+import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 
 const PHP = formatPeso;
 
@@ -28,7 +31,7 @@ const DEFAULT_PRICE_FORM = {
   product_id: '', custom_unit_price: '', notes: '',
 };
 
-export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
+export default function CustomerDetailPanel({ customerId, onClose, onSaved, website = WEBSITE }) {
   const navigate = useNavigate();
   const { addToast } = useToast();
 
@@ -46,6 +49,10 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
   const [saving, setSaving]         = useState(false);
   const [mergeOpen, setMergeOpen]   = useState(false);
   const [fromCache, setFromCache]   = useState(false);
+  // The website only: the one line a failed read left. Of the customer (its order history
+  // comes with it), in place of the customer; of the saved prices, in their section.
+  const [loadError, setLoadError]     = useState('');
+  const [pricesError, setPricesError] = useState('');
 
   const [customPrices, setCustomPrices]     = useState([]);
   const [priceTab, setPriceTab]             = useState('delivery');
@@ -58,17 +65,25 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
   const [priceErrors, setPriceErrors]       = useState({});
   const [priceSaving, setPriceSaving]       = useState(false);
 
+  const startRead       = useLatestRead();
+  const startPricesRead = useLatestRead();
+
   const loadCustomPrices = useCallback(async (orderType = priceTabRef.current) => {
+    const isLatest = startPricesRead();
     try {
       const prices = await api.get(`/customers/${customerId}/prices?order_type=${orderType}`);
       setCustomPrices(Array.isArray(prices) ? prices : []);
-    } catch {
+      setPricesError('');
+    } catch (err) {
+      if (website && !isLatest()) return;
       setCustomPrices([]);
+      if (website) setPricesError(err?.message || 'Failed to load prices.');
     }
-  }, [customerId]);
+  }, [customerId, website, startPricesRead]);
 
   const load = useCallback((silent = false) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
     return api.get(`/customers/${customerId}`)
       .then(async (data) => {
         setCustomer(data);
@@ -90,13 +105,23 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
         // Custom Prices panel. Nothing is hidden behind the descriptive tag.
         await loadCustomPrices(priceTabRef.current);
       })
-      .catch(async () => {
+      .catch(async (err) => {
         // ADR 0015 §7 — the directory this device already holds answers "what's her
         // address" during an outage. Order history and saved prices still need the
-        // server; the profile itself does not.
-        const held = (await getCachedEntity('customers'))
+        // server; the profile itself does not. The website keeps no copy (ADR 0027): its
+        // failed read says its line in place of the customer.
+        const held = website ? null : (await getCachedEntity('customers'))
           .find((c) => String(c.id) === String(customerId));
-        if (!held) { addToast('Failed to load customer.', 'error'); return; }
+        if (website && !isLatest()) return;
+        if (!held) {
+          if (website) {
+            setCustomer(null);
+            setLoadError(err?.message || 'Failed to load customer.');
+          } else {
+            addToast('Failed to load customer.', 'error');
+          }
+          return;
+        }
         setCustomer(held);
         setOrders([]);
         setFromCache(true);
@@ -116,9 +141,9 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
         await loadCustomPrices(priceTabRef.current);
       })
       .finally(() => {
-        if (!silent) setLoading(false);
+        if (website ? isLatest() : !silent) setLoading(false);
       });
-  }, [customerId, loadCustomPrices, addToast]);
+  }, [customerId, loadCustomPrices, addToast, website, startRead]);
 
   // §7 — profile edits queue; merges and deletions never do. A merge re-parents order
   // history, unpaid bottle balances and audit rows irreversibly, and a concurrent one
@@ -203,8 +228,9 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
       try {
         const prods = await api.get('/products');
         setProducts(prods);
-      } catch {
-        addToast('Failed to load products.', 'error');
+      } catch (err) {
+        // The website says the read's own line (ADR 0027).
+        addToast(website ? (err?.message || 'Failed to load products.') : 'Failed to load products.', 'error');
         return;
       }
     }
@@ -230,12 +256,24 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
 
     setPriceSaving(true);
     try {
-      await api.post(`/customers/${customerId}/prices`, {
+      const entry = {
         product_id:        Number(priceForm.product_id),
         custom_unit_price: Number(priceForm.custom_unit_price),
         notes:             priceForm.notes.trim() || null,
         order_type:        priceTab,
-      });
+      };
+      if (website) {
+        await enqueue({
+          entityType: 'customer_price',
+          endpoint:   `/customers/${customerId}/prices`,
+          method:     'POST',
+          payload:    entry,
+          profileKey: await api.getActiveProfile(),
+          website:    true,
+        });
+      } else {
+        await api.post(`/customers/${customerId}/prices`, entry);
+      }
       addToast('Custom price set.', 'success');
       setPricingOpen(false);
       setPriceForm(DEFAULT_PRICE_FORM);
@@ -277,7 +315,11 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
           <div className="flex-1 flex items-center justify-center"><Spinner size="lg" /></div>
         ) : !customer ? (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
-            <p className="text-base font-medium text-slate-500">Customer details not available offline.</p>
+            {loadError ? (
+              <p role="alert" data-testid="customer-load-error" className="text-base text-slate-700">{loadError}</p>
+            ) : (
+              <p className="text-base font-medium text-slate-500">Customer details not available offline.</p>
+            )}
             <Button variant="secondary" className="mt-4" onClick={onClose}>
               Close
             </Button>
@@ -506,7 +548,9 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved }) {
                 </div>
               )}
 
-              {customPrices.length === 0 ? (
+              {pricesError ? (
+                <p role="alert" data-testid="customer-prices-error" className="text-sm text-slate-700">{pricesError}</p>
+              ) : customPrices.length === 0 ? (
                 <p className="text-sm text-slate-500">No custom prices set yet.</p>
               ) : (
                 <div className="overflow-x-auto rounded-lg border border-slate-200">

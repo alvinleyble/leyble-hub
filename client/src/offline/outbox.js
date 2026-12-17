@@ -3,9 +3,13 @@ import { nativeStore } from './nativeStore';
 import { NS, OUTBOX_PREFIX, outboxKey } from './keys';
 import { isSimulatedOffline } from '../config/features';
 import { markOffline, probeReachability, checkIsOnline } from './status';
-import { handleDrainCompletion } from './drainNotifier.js';
+import { handleDrainCompletion, handleDrainCompletionWith } from './drainNotifier.js';
 import { newRequestKey } from './requestKeys.js';
+import {
+  websiteSaveSignature, websiteSaveSlot, heldWebsiteSaveKey, holdWebsiteSaveKey, forgetWebsiteSaveKey,
+} from './intentKeys.js';
 import { putOrderSnapshot, getReceipt } from './receiptHistory.js';
+import { WEBSITE, websiteSaveFailure } from '../config/website.js';
 
 // D2/D5/D13/D14 — the outbox: records the device has saved locally and not yet handed
 // to the server. Offline is not a mode; it is an outbox that has not drained yet, so
@@ -66,6 +70,7 @@ async function nextRecordId() {
 export async function enqueue({
   entityType, endpoint, method = 'POST', payload, profileKey,
   receiptNumber = null, dependsOn = [], createdAt = null, endpointParams = null, display = null,
+  website = WEBSITE,
 }) {
   if (!entityType) throw new Error('enqueue: entityType is required');
   if (!endpoint) throw new Error('enqueue: endpoint is required');
@@ -73,6 +78,19 @@ export async function enqueue({
     // D14 has no sensible default. A record with no author would be attributed to
     // whoever drains it, which is the exact bug the rule exists to prevent.
     throw new Error('enqueue: profileKey is required — capture the signed-in account at Save');
+  }
+
+  // ADR 0027 #9 — the website keeps no queue: browser storage can be wiped, so nothing
+  // may wait in it unsent. The write goes to the server now, and either lands or throws
+  // (no connection: "Nothing was saved"; a refusal: the server's own words). Nothing is
+  // stored, so every caller's "still queued?" check reads it as sent.
+  if (website) {
+    return sendNow({
+      id: nextWebsiteId(), entity_type: entityType, endpoint, endpoint_params: endpointParams,
+      method, payload, profile_key: profileKey, receipt_number: receiptNumber,
+      request_key: newRequestKey(), depends_on: dependsOn, status: QUEUED,
+      created_at: createdAt || new Date().toISOString(),
+    });
   }
 
   const id = await nextRecordId();
@@ -179,10 +197,12 @@ function isRef(value) {
   return value && typeof value === 'object' && !Array.isArray(value) && '$ref' in value;
 }
 
-async function resolvePayload(value) {
-  if (Array.isArray(value)) return Promise.all(value.map(resolvePayload));
+const storedRef = (id) => nativeStore.getJson(`${REF_PREFIX}${id}`);
+
+async function resolvePayload(value, lookup = storedRef) {
+  if (Array.isArray(value)) return Promise.all(value.map((v) => resolvePayload(v, lookup)));
   if (isRef(value)) {
-    const resolved = await nativeStore.getJson(`${REF_PREFIX}${value.$ref}`);
+    const resolved = await lookup(value.$ref);
     if (!resolved || resolved[value.field] === undefined) {
       const err = new Error(`Unresolved reference to outbox record ${value.$ref}`);
       err.unresolvedRef = true;
@@ -193,7 +213,7 @@ async function resolvePayload(value) {
   }
   if (value && typeof value === 'object') {
     const out = {};
-    for (const [k, v] of Object.entries(value)) out[k] = await resolvePayload(v);
+    for (const [k, v] of Object.entries(value)) out[k] = await resolvePayload(v, lookup);
     return out;
   }
   return value;
@@ -783,6 +803,81 @@ async function runDrainPass() {
       runDrainPass().catch(() => {});
     }
   }
+}
+
+// ── The website: sent now, never kept (ADR 0027 #9) ──────────────────────────
+//
+// Each write is sent the moment it is made and the answer is all there is: no record is
+// stored, so there is nothing to wait, retry or show as waiting. A `ref()` to an earlier
+// write of the same save (a customer, then her price) resolves from what that write's
+// answer said, held in memory for this page only.
+//
+// A save that got no answer ("No answer from the server. Try again.") may still have
+// landed. Its key is held (intentKeys.js holdWebsiteSaveKey) until the server saves or
+// refuses it, so Save pressed again goes under the same key and the server answers with
+// what the first try made instead of making it twice. Only a success or a refusal (4xx)
+// forgets it: a 5xx says nothing about whether the earlier try landed. A custom price's
+// key is also dropped once a different price for the same customer, product and order
+// type is sent (intentKeys.js websiteSaveSlot): the older one is no longer the price in force.
+
+let websiteNextId = 0;
+const websiteRefs = new Map();
+
+function nextWebsiteId() {
+  websiteNextId += 1;
+  return websiteNextId;
+}
+
+async function sendNow(record) {
+  const lookup = async (id) => websiteRefs.get(id) ?? null;
+  let endpoint = record.endpoint;
+  if (record.endpoint_params) {
+    const params = await resolvePayload(record.endpoint_params, lookup);
+    endpoint = Object.entries(params).reduce(
+      (acc, [key, value]) => acc.split(`:${key}`).join(encodeURIComponent(value)),
+      endpoint,
+    );
+  }
+  const resolved = await resolvePayload(record.payload, lookup);
+  // Only a body that carries the key (withRequestKey: a POST) has one to hold.
+  const signature = withRequestKey(record, resolved) !== resolved
+    ? websiteSaveSignature(record.method, endpoint, resolved)
+    : null;
+  const slot = signature ? websiteSaveSlot(endpoint, resolved) : null;
+  const requestKey = (signature && heldWebsiteSaveKey(signature, slot)) || record.request_key;
+  const keyed = { ...record, request_key: requestKey };
+  const body = withRequestKey(keyed, resolved);
+
+  let response;
+  try {
+    response = await api.request(endpoint, { method: record.method, body: JSON.stringify(body) });
+  } catch (err) {
+    // The drain's two answers that mean "already done" read the same here.
+    const existing = duplicateProduct(record, err);
+    if (existing && isSameProduct(record.payload, existing)) response = existing;
+    else if (record.method === 'DELETE' && err.status === 404) response = null;
+    else {
+      const failure = websiteSaveFailure(err);
+      // A refusal (4xx) settles the save. Anything else (no answer, the site's own "not
+      // reached", a 5xx) may have come after it landed, so its next try keeps this key.
+      if (failure?.status >= 400 && failure.status < 500) forgetWebsiteSaveKey(signature);
+      else holdWebsiteSaveKey(signature, requestKey, slot);
+      throw failure;
+    }
+  }
+  forgetWebsiteSaveKey(signature);
+
+  if (response && typeof response === 'object' && response.id !== undefined) {
+    websiteRefs.set(record.id, { id: response.id });
+  }
+  const sent = { ...keyed, sent: true, response };
+  const snapshot = orderSnapshotFrom(record, response);
+  notifyOutboxListeners({ type: 'drain', sent: 1, failed: 0, waiting: 0 });
+  // The screens that refresh when a drain sends something hear this one too. Only the
+  // event: the toast behind it belongs to the tablets' offline core.
+  handleDrainCompletionWith({ sent: 1, waiting: 0, orders: snapshot ? [snapshot] : [] }, false)
+    .catch(() => {});
+  return sent;
 }
 
 // ── Observers & Re-pointing (D8) ─────────────────────────────────────────────

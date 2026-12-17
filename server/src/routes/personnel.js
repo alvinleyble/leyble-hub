@@ -2,6 +2,7 @@ const express = require('express');
 const db = require('../db');
 const { requireAuth } = require('../middleware/auth');
 const { logActivity, diffFields } = require('../lib/activityLog');
+const { normalizeRequestKey, createOnce, REQUEST_KEY_REUSED } = require('../lib/idempotency');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -37,33 +38,43 @@ router.get('/', async (req, res, next) => {
 });
 
 // POST /api/v1/personnel
+// `request_key` (optional): the retry key. A key already spent on a person is answered
+// with that person (200) and no second one is made (lib/idempotency.js createOnce).
 router.post('/', async (req, res, next) => {
   try {
-    const { full_name, remarks, phone, license_number, id_image_base64, id_image_mime_type } = req.body;
+    const { full_name, remarks, phone, license_number, id_image_base64, id_image_mime_type, request_key } = req.body;
     if (!full_name) return res.status(400).json({ error: 'full_name is required' });
 
     if (id_image_base64 && id_image_base64.length > MAX_IMAGE_B64_LENGTH) {
       return res.status(400).json({ error: 'ID image must be under 2 MB' });
     }
+    const key = normalizeRequestKey(request_key);
 
-    const { rows: [person] } = await db.query(
-      `INSERT INTO personnel
-         (full_name, remarks, phone, license_number, id_image_base64, id_image_mime_type)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING *`,
-      [full_name, remarks || null, phone || null,
-       license_number || null, id_image_base64 || null, id_image_mime_type || null]
-    );
-
-    await logActivity(db, {
+    const out = await createOnce(db, {
+      key,
       entityType: 'personnel',
-      entityId:   person.id,
-      action:     'created',
-      summary:    `Personnel '${person.full_name}' added`,
-      performedBy: req.user.id,
+      create: async (runner) => {
+        const { rows: [person] } = await runner.query(
+          `INSERT INTO personnel
+             (full_name, remarks, phone, license_number, id_image_base64, id_image_mime_type)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           RETURNING *`,
+          [full_name, remarks || null, phone || null,
+           license_number || null, id_image_base64 || null, id_image_mime_type || null]
+        );
+        await logActivity(runner, {
+          entityType: 'personnel',
+          entityId:   person.id,
+          action:     'created',
+          summary:    `Personnel '${person.full_name}' added`,
+          performedBy: req.user.id,
+        });
+        return person;
+      },
+      stored: async (runner, id) => (await runner.query('SELECT * FROM personnel WHERE id = $1', [id])).rows[0],
     });
-
-    res.status(201).json(person);
+    if (out.reused) return res.status(409).json(REQUEST_KEY_REUSED);
+    res.status(out.replayed ? 200 : 201).json(out.row);
   } catch (err) {
     next(err);
   }

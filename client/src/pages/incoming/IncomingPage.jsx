@@ -34,6 +34,8 @@ import { loadToEnter, runPhotoSets, subscribePhotoSets } from '../../offline/pho
 import { useSignedInUser } from '../../context/AuthContext.jsx';
 import { loadPartnerKonnectCheck } from '../../offline/partnerKonnectCheck.js';
 import { fmtDay } from './TruckloadDialogs.jsx';
+import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 
 // Incoming Supplies opens on the sheet: one line per SIV, arranged as the AR's Payment
 // page is (SivSheet.jsx). A line opens its SIV's truckload. There is no step to start a
@@ -49,7 +51,7 @@ import { fmtDay } from './TruckloadDialogs.jsx';
 
 // `now` is the clock the 60 days are counted on (utils/sivArchive.js), and the 14 days a
 // photo is kept (utils/photoDays.js, offline/photoExpiry.js); a test passes one.
-export default function IncomingPage({ now: nowProp } = {}) {
+export default function IncomingPage({ now: nowProp, website = WEBSITE } = {}) {
   const { addToast } = useToast();
   const navigate = useNavigate();
   const user = useSignedInUser();
@@ -76,6 +78,9 @@ export default function IncomingPage({ now: nowProp } = {}) {
   const [page, setPage] = useState(1);
 
   const [fromCache, setFromCache] = useState(false);
+  // The website only: the one line a failed read left (no copy is kept), shown where
+  // the sheet would be.
+  const [loadError, setLoadError] = useState('');
   const [cachedAt, setCachedAt]   = useState(null);
   const [queued, setQueued]       = useState({ sivs: [], manifests: [] });
   // Report taps not yet on the server: this device's outbox, and the ones just made here
@@ -94,38 +99,47 @@ export default function IncomingPage({ now: nowProp } = {}) {
   // The AR itself, inside the app: sign in, and its statement is read and kept.
   // The Dashboard's AR tab opens it straight from its "Read AR now" link.
   const location = useLocation();
-  const [partnerKonnect, setPartnerKonnect] = useState(Boolean(location.state?.openAr));
+  // The live AR opens only in the Android app (ADR 0027 #8): the website never offers it.
+  const [partnerKonnect, setPartnerKonnect] = useState(Boolean(location.state?.openAr) && !website);
   useEffect(() => {
     // Once opened, forget the ask, so going back to Incoming later does not reopen it.
     if (location.state?.openAr) navigate(location.pathname, { replace: true, state: null });
   }, [location, navigate]);
   const [arCheck, setArCheck] = useState(null);
+  const startRead        = useLatestRead();
+  const startToEnterRead = useLatestRead();
 
   // ADR 0015 §9 — both lists read offline from the copy held last. The find box and
   // the filters work on the sheet's lines here, online or not.
   const load = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
+    let truckloadsError = null;
     const [held, sivs, ar] = await Promise.all([
-      loadWithCache(TRUCKLOADS_CACHE, () => api.get('/incoming/truckloads'), { dateField: 'received_at' })
+      loadWithCache(TRUCKLOADS_CACHE, () => api.get('/incoming/truckloads'), { dateField: 'received_at', website })
         .then(async (out) => {
           // The whole list, live: what was deleted for good since leaves the truckloads
           // this device holds opened, too.
           if (!out.fromCache) await forgetDeletedTruckloads(out.data);
           return out;
         })
-        .catch(() => null),
-      loadSivList(),
+        .catch((err) => { truckloadsError = err; return null; }),
+      loadSivList({ website }),
       // An older server, or nothing held offline: no line, nothing else changes.
-      loadPartnerKonnectCheck().catch(() => null),
+      loadPartnerKonnectCheck({ website }).catch(() => null),
     ]);
+    const fromHeld = Boolean(held?.fromCache || sivs.fromCache);
+    if (website && (fromHeld || truckloadsError) && !isLatest()) return;
     setArCheck(ar?.data || null);
     if (held) setTruckloads(Array.isArray(held.data) ? held.data : []);
-    else addToast('Offline and this device has no deliveries saved yet — connect once to set it up.', 'error');
+    else if (!website) addToast('Offline and this device has no deliveries saved yet — connect once to set it up.', 'error');
+    const failed = website ? (sivs.error || truckloadsError) : null;
+    setLoadError(failed ? failed.message || 'Failed to load the SIVs.' : '');
     setSivRows(sivs.rows);
-    setFromCache(Boolean(held?.fromCache || sivs.fromCache));
+    setFromCache(fromHeld);
     setCachedAt(sivs.cachedAt || held?.cachedAt || null);
-    if (!silent) setLoading(false);
-  }, [addToast]);
+    if (website ? isLatest() : !silent) setLoading(false);
+  }, [addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
   // Hold the remembered article matches while the line is up, so an SIV entered here
@@ -165,10 +179,13 @@ export default function IncomingPage({ now: nowProp } = {}) {
     () => expireOldPhotos({ now: nowProp || new Date() }).catch(() => {}),
     [nowProp],
   );
-  const countToEnter = useCallback(
-    () => loadToEnter().then((out) => setToEnter(out.sets.length)).catch(() => {}),
-    [],
-  );
+  const countToEnter = useCallback(() => {
+    const isLatest = startToEnterRead();
+    return loadToEnter().then((out) => {
+      if (website && out.error && !isLatest()) return;
+      setToEnter(website && out.error ? null : out.sets.length);
+    }).catch(() => {});
+  }, [website, startToEnterRead]);
   useEffect(() => {
     expirePhotos().then(countToEnter);
     runPhotoSets().catch(() => {});
@@ -260,10 +277,11 @@ export default function IncomingPage({ now: nowProp } = {}) {
       {/* One main button, "+ New SIV": Camera and Gallery open the photo screen straight
           into taking a photo or choosing photos — they go to "To enter", read nowhere
           yet; Type opens the typing form. */}
+      {/* ADR 0027 — the website takes and adds no photos: Type alone. */}
       <PageHeader title="Incoming Supplies">
         <NewSivButton
-          onCamera={() => setPhotoTake('camera')}
-          onGallery={() => setPhotoTake('pick')}
+          onCamera={website ? undefined : () => setPhotoTake('camera')}
+          onGallery={website ? undefined : () => setPhotoTake('pick')}
           onType={() => setTyping(true)}
         />
       </PageHeader>
@@ -273,18 +291,20 @@ export default function IncomingPage({ now: nowProp } = {}) {
       <div className={`${SECTION_GAP} flex flex-col gap-3 sm:flex-row sm:flex-wrap`}>
         <Button variant={toEnter ? 'primary' : 'secondary'} className="w-full sm:w-auto" onClick={() => navigate('/incoming/to-enter')}
                 data-testid="incoming-to-enter">
-          To enter{toEnter == null ? '' : ` (${toEnter})`}
+          To enter{toEnter == null || loadError ? '' : ` (${toEnter})`}
         </Button>
-        <Button variant="secondary" className="w-full sm:w-auto" onClick={() => setPartnerKonnect(true)} data-testid="partnerkonnect-open">
-          Check AR
-        </Button>
+        {!website && (
+          <Button variant="secondary" className="w-full sm:w-auto" onClick={() => setPartnerKonnect(true)} data-testid="partnerkonnect-open">
+            Check AR
+          </Button>
+        )}
         <Button variant="secondary" className="w-full sm:w-auto" onClick={() => navigate('/incoming/articles')} data-testid="incoming-articles">
           Coca-Cola articles and prices
         </Button>
       </div>
-      <ArNotEnteredLine check={arCheck} />
+      {!loadError && <ArNotEnteredLine check={arCheck} />}
 
-      {fromCache && <OfflineBanner cachedAt={cachedAt} />}
+      {fromCache && !loadError && <OfflineBanner cachedAt={cachedAt} />}
 
       <SearchFilterBar
         className={SECTION_GAP}
@@ -301,7 +321,7 @@ export default function IncomingPage({ now: nowProp } = {}) {
                 <select value={archived ? 'archived' : ''} onChange={(e) => setArchived(e.target.value === 'archived')}
                         className={FILTER_INPUT} data-testid="siv-list-archived-filter">
                   <option value="">Last 60 days</option>
-                  <option value="archived">Archived ({archivedCount})</option>
+                  <option value="archived">Archived{loadError ? '' : ` (${archivedCount})`}</option>
                 </select>
               </FilterField>
             </div>
@@ -326,7 +346,7 @@ export default function IncomingPage({ now: nowProp } = {}) {
             <label className="sm:col-span-2 flex items-center gap-3 min-h-[48px] cursor-pointer select-none">
               <input type="checkbox" checked={showVoided} onChange={(e) => setShowVoided(e.target.checked)}
                      className="w-6 h-6 accent-blue-700" data-testid="siv-list-voided-filter" />
-              <span className="text-base text-slate-800 font-medium">Show voided ({voidedCount})</span>
+              <span className="text-base text-slate-800 font-medium">Show voided{loadError ? '' : ` (${voidedCount})`}</span>
             </label>
             <FilterField label="From">
               <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)}
@@ -342,6 +362,8 @@ export default function IncomingPage({ now: nowProp } = {}) {
 
       {loading ? (
         <div className="flex items-center justify-center h-64"><Spinner size="lg" /></div>
+      ) : loadError ? (
+        <p role="alert" data-testid="siv-list-load-error" className="text-center text-slate-700 text-base py-20">{loadError}</p>
       ) : shown.length === 0 ? (
         <p className="text-center text-slate-600 text-base py-20" data-testid="siv-list-empty">
           {hasFilters ? 'No SIV matches your search.'
@@ -389,12 +411,13 @@ export default function IncomingPage({ now: nowProp } = {}) {
             findDuplicate={findDuplicate}
             onClose={() => { setOpened(null); reloadAll(); }}
             onChanged={reloadAll}
-            onPhotos={partnerKonnect ? undefined : (target) => setPhotoFill({ target })}
+            onPhotos={partnerKonnect || website ? undefined : (target) => setPhotoFill({ target })}
             reloadKey={photosClosed}
             paymentFor={(id) => paymentById.get(String(id)) || null}
             sivRowFor={(id) => sivRowById.get(String(id)) || null}
             reportedFor={(id) => reportedFor(id)}
             onReported={(id, at) => setReportsJustMade((m) => new Map(m).set(String(id), at))}
+            website={website}
           />
         </div>
       )}
@@ -450,7 +473,8 @@ const NEW_SIV_CHOICES = [
 /**
  * "+ New SIV": the page's one main button, opening a menu of three — Camera, Gallery,
  * Type. It sits at the far right of the header, so the menu hangs from its right edge
- * and grows leftwards, never off the screen.
+ * and grows leftwards, never off the screen. A choice with no handler is not listed (the
+ * website has Type alone).
  */
 export function NewSivButton({ onCamera, onGallery, onType }) {
   const [open, setOpen] = useState(false);
@@ -478,7 +502,7 @@ export function NewSivButton({ onCamera, onGallery, onType }) {
       {open && (
         <div role="menu" aria-label="New SIV" data-testid="new-siv-menu"
              className="absolute right-0 top-full z-30 mt-1 w-48 rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
-          {NEW_SIV_CHOICES.map((c) => (
+          {NEW_SIV_CHOICES.filter((c) => run[c.key]).map((c) => (
             <button key={c.key} type="button" role="menuitem" data-testid={c.testId}
                     onClick={() => { setOpen(false); run[c.key]?.(); }}
                     className="flex w-full items-center gap-3 px-4 min-h-[48px] text-left text-base text-slate-800

@@ -17,6 +17,7 @@ import { useSyncGate, runSync } from '../../offline/sync.js';
  *
  * Later login, reconnect and foreground syncs never reach this screen once a device's
  * one first setup has actually finished — see useSyncGate's own doc in offline/sync.js.
+ * The website never shows it: it has no first setup (ADR 0027 #15).
  */
 export default function FirstSetupGateScreen() {
   const sync = useSyncGate();

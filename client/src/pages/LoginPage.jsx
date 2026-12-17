@@ -6,12 +6,13 @@ import Button from '../components/ui/Button';
 import { useToast } from '../components/ui/Toast';
 import FormField from '../components/ui/FormField';
 import { V25_OFFLINE_CORE } from '../config/features';
+import { WEBSITE } from '../config/website';
 import { waitingCount } from '../offline/outbox';
 import { listSwitchableAccounts } from '../offline/accounts';
 import { takeSignedOutReason, SESSION_SUPERSEDED } from '../api/client';
 import { isOfflineError } from '../utils/errors';
 
-export default function LoginPage() {
+export default function LoginPage({ website = WEBSITE }) {
   const { login, resumeOfflineSession, switchAccount } = useAuth();
   const navigate    = useNavigate();
   const { addToast } = useToast();
@@ -37,11 +38,14 @@ export default function LoginPage() {
   // out: on reconnect, at the moment their next request is refused.
   const [signedOutReason] = useState(() => takeSignedOutReason());
 
+  // The website (ADR 0027) offers no passwordless switch: it holds no token for anyone,
+  // so a switch there would only be an offline session it cannot use.
   useEffect(() => {
+    if (website) return;
     listSwitchableAccounts()
       .then(setAccounts)
       .catch(() => {});
-  }, []);
+  }, [website]);
 
   useEffect(() => {
     if (!V25_OFFLINE_CORE) return;
@@ -115,7 +119,7 @@ export default function LoginPage() {
         <h1 className="text-2xl font-bold text-slate-900 mb-1">Leyble Hub</h1>
         <p className="text-slate-500 text-base mb-8">Sign in to your account</p>
 
-        {V25_OFFLINE_CORE && unsentCount > 0 && (
+        {V25_OFFLINE_CORE && !website && unsentCount > 0 && (
           <div
             role="status"
             className="mb-6 p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-sm font-semibold flex items-start gap-2.5 shadow-sm"
@@ -138,10 +142,12 @@ export default function LoginPage() {
             className="mb-6 p-4 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-base"
           >
             <p className="font-semibold">This account was signed in on another device.</p>
-            <p className="mt-0.5 text-sm">
-              Sign in again to keep using it here. Anything this tablet had not sent yet is
-              still saved on it and will sync once you are back in.
-            </p>
+            {!website && (
+              <p className="mt-0.5 text-sm">
+                Sign in again to keep using it here. Anything this tablet had not sent yet is
+                still saved on it and will sync once you are back in.
+              </p>
+            )}
           </div>
         )}
 
@@ -154,7 +160,7 @@ export default function LoginPage() {
           </div>
         )}
 
-        {accounts.length > 0 && (
+        {!website && accounts.length > 0 && (
           <div className="mb-6">
             <p className="text-sm font-semibold text-slate-700 mb-2">Signed in before on this tablet</p>
             <ul className="flex flex-col gap-2">
@@ -227,8 +233,10 @@ export default function LoginPage() {
           </Button>
         </form>
 
-        {/* ADR 0024 — always shown. Whether sign-up is switched on is the server's to say
-            (SIGNUP_CODE), and the form shows its answer; the app never knows the code. */}
+        {/* ADR 0024 — shown in the app. Whether sign-up is switched on is the server's to
+            say (SIGNUP_CODE), and the form shows its answer; the app never knows the code.
+            The website (ADR 0027) is sign-in only: new accounts are made in the app. */}
+        {!website && (
         <div className="mt-6 pt-6 border-t border-slate-200">
           <p className="text-sm text-slate-600 mb-3">New to Leyble Hub?</p>
           <Link
@@ -242,12 +250,13 @@ export default function LoginPage() {
             Create an account
           </Link>
         </div>
+        )}
 
         {/* Pre-ADR-0017 devices have a last-known identity but no remembered-accounts
             list yet (it is only written by a sign-in on this build). The original
             single-identity resume stays for exactly that case and disappears once the
             list has anything in it. */}
-        {V25_OFFLINE_CORE && lastIdentity && accounts.length === 0 && (
+        {V25_OFFLINE_CORE && !website && lastIdentity && accounts.length === 0 && (
           <div className="mt-5 pt-5 border-t border-slate-200 text-center">
             <p className="text-sm text-slate-500 mb-3">
               Signed in before as {lastIdentity.full_name || lastIdentity.email} on this device.

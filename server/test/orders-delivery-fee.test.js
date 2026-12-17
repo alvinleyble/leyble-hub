@@ -82,6 +82,12 @@ describe('Persistent delivery fee — orders.delivery_fee_charged', () => {
         `DELETE FROM order_items WHERE order_id IN (SELECT id FROM orders WHERE customer_id = ANY($1::int[]))`,
         [customerIds]
       );
+      // Orders take their stock out when saved (ADR 0028), so they carry stock history.
+      await db.query(
+        `DELETE FROM inventory_audit_logs
+           WHERE related_order_id IN (SELECT id FROM orders WHERE customer_id = ANY($1::int[]))`,
+        [customerIds]
+      );
       await db.query(
         `DELETE FROM activity_logs WHERE entity_type = 'order'
            AND entity_id IN (SELECT id FROM orders WHERE customer_id = ANY($1::int[]))`,

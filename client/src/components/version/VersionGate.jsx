@@ -4,6 +4,7 @@ import { App } from '@capacitor/app';
 import { api } from '../../api/client';
 import { getAppInfo, isBelowMinVersion } from '../../version/appVersion';
 import RequiredUpdateScreen from './RequiredUpdateScreen';
+import { WEBSITE } from '../../config/website';
 
 // Whether the launch check below has answered yet (either way). Outside a VersionGate
 // (tests, screens mounted alone) there is no check to wait for, so it reads as done.
@@ -21,7 +22,15 @@ export function useVersionChecked() {
  * blocked and RequiredUpdateScreen is rendered.
  * If offline or server unreachable, existing offline operation is preserved.
  */
-export default function VersionGate({ children }) {
+export default function VersionGate({ children, website = WEBSITE }) {
+  // ADR 0027 — the website is rebuilt from its branch on every push, so it has no old
+  // copies to send to an app store, and the server lets it through by its own rule. It
+  // never asks the Android build number question at all.
+  if (website) return <VersionCheckContext.Provider value>{children}</VersionCheckContext.Provider>;
+  return <AppVersionGate>{children}</AppVersionGate>;
+}
+
+function AppVersionGate({ children }) {
   const [blocked, setBlocked] = useState(false);
   const [appId, setAppId] = useState('com.leyble.hub');
   const [checked, setChecked] = useState(false);

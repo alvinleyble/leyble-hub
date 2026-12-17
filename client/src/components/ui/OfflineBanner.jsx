@@ -1,5 +1,10 @@
 import React from 'react';
 import NavIcon from '../layout/NavIcon';
+import { WEBSITE } from '../../config/website';
+
+// ADR 0027 — the website keeps no copies ("just no connection", the owner, 2026-12-17):
+// a website screen whose read failed says its line and shows nothing old, so it never
+// wears this banner. On the website it draws nothing.
 
 // ADR 0015 §9 — the calm amber banner every read-only-offline screen wears.
 //
@@ -26,7 +31,8 @@ function formatCachedAt(value) {
  * @param {string}  [cachedAt]  ISO timestamp of the copy being shown
  * @param {node}    [children]  actions (e.g. a button through to Outgoing Orders)
  */
-export default function OfflineBanner({ message, cachedAt, children, className = '' }) {
+export default function OfflineBanner({ message, cachedAt, children, className = '', website = WEBSITE }) {
+  if (website) return null;
   const stamp = formatCachedAt(cachedAt);
 
   return (

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { getDeviceReceiptSummary } from '../../offline/station';
 import { subscribeOutbox } from '../../offline/outbox';
 import SettingsSection, { SettingRow } from './SettingsSection';
+import { WEBSITE } from '../../config/website';
 
 // Reads who this device numbers receipts as for the signed-in person, and re-reads when
 // a Save issues a number (every issued receipt lands in the outbox) or the account
@@ -22,10 +23,15 @@ export function useDeviceReceiptSummary(userId) {
   return summary;
 }
 
-export default function DeviceSection({ summary }) {
+export default function DeviceSection({ summary, website = WEBSITE }) {
   return (
     <SettingsSection id="device">
-      {!summary ? (
+      {website ? (
+        // ADR 0027 — the website makes no orders, so it is never given a receipt number.
+        <dl>
+          <SettingRow label="Receipt number" testId="settings-device-website">None</SettingRow>
+        </dl>
+      ) : !summary ? (
         <p className="text-base text-slate-500">Loading…</p>
       ) : summary.series ? (
         <>

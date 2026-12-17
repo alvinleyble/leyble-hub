@@ -333,6 +333,9 @@ describe('what went back — routes', () => {
     const glass = await stock(productIds[0]);
     const kasalo = sizeName('Kasalo');
     const { status, body: d } = await send('POST', '/incoming', siv({
+      // A truck on or after the start of stock counting (ADR 0028), so the SIV adds its
+      // stock: its own Load No, so it does not join (and redate) the Dec 3 truck below.
+      load_no: `RL${stamp}S`, received_at: '2026-12-08',
       returned_empties: [{ size_name: kasalo, cases: 30, deposit_per_case: '150.00' }],
     }));
     assert.equal(status, 201, JSON.stringify(d));

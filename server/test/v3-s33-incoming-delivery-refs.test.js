@@ -85,7 +85,7 @@ describe('V3.0 Slice 3.3 — device-issued delivery references (ADR 0015 §8)', 
 
   const body = (over = {}) => ({
     supplier_name: 'TEST_S33 San Miguel Brewery',
-    received_at: '2026-08-29',
+    received_at: '2026-12-08', // on or after the start of stock counting (ADR 0028)
     items: [{ product_id: productId, quantity_received: 5 }],
     ...over,
   });

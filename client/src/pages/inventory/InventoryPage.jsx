@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useRefreshListener } from '../../offline/refresh';
 import { api } from '../../api/client';
 import { useToast } from '../../components/ui/Toast';
@@ -29,6 +29,8 @@ import { queuedProductsFromOutbox, pendingProductEditIds } from '../../offline/p
 import { subscribeOutbox } from '../../offline/outbox.js';
 import { checkIsOnline } from '../../offline/status.js';
 import { useShowEverything } from '../../config/showEverything';
+import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 
 // Reserves the same vertical space the category-chip row and the stock-filter
 // segmented control occupy once categories are known, so their appearance after load
@@ -97,11 +99,14 @@ function InventoryTableSkeleton() {
   );
 }
 
-export default function InventoryPage() {
+export default function InventoryPage({ website = WEBSITE } = {}) {
   const { addToast } = useToast();
 
   const [products, setProducts]         = useState([]);
   const [loading, setLoading]           = useState(true);
+  // The website only (ADR 0027 #15): the one line a failed read left when no copy of the
+  // list is held, shown where the list would be.
+  const [loadError, setLoadError]       = useState('');
   const [search, setSearch]             = useState('');
   const [showInactive, setShowInactive] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -117,6 +122,13 @@ export default function InventoryPage() {
   const [batchMode, setBatchMode]         = useState(false);
   const [selectedIds, setSelectedIds]     = useState(() => new Set());
   const [batchEditOpen, setBatchEditOpen] = useState(false);
+  // The batch form and an open product panel work on the rows on screen. A quiet re-read
+  // that fails on the website while either is open leaves them, and is read again once
+  // it is closed.
+  const batchEditOpenRef = useRef(false);
+  const panelOpenRef = useRef(false);
+  const [pendingReload, setPendingReload] = useState(false);
+  const startRead = useLatestRead();
 
   const [fromCache, setFromCache]       = useState(false);
   const [queuedProducts, setQueued]     = useState([]);
@@ -129,23 +141,42 @@ export default function InventoryPage() {
   // from; this page just never asked for it, so a blind tablet showed a blank grid.
   const load = useCallback((silent = false) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
     return api.get(`/products${showInactive ? '?include_inactive=true' : ''}`)
-      .then((rows) => { setProducts(rows); setFromCache(false); })
-      .catch(async () => {
-        const cached = showInactive ? await getCachedEntity('products') : await getCachedProducts();
+      .then((rows) => { setProducts(rows); setFromCache(false); setLoadError(''); })
+      .catch(async (err) => {
+        // The website keeps no copy (ADR 0027): a failed read says its line, nothing old.
+        const cached = website ? [] : (showInactive ? await getCachedEntity('products') : await getCachedProducts());
+        if (website && !isLatest()) return;
         if (cached.length === 0) {
-          addToast('Offline and this device has no product catalogue yet — connect once to set it up.', 'error');
+          if (website) {
+            if (silent && (batchEditOpenRef.current || panelOpenRef.current)) { setPendingReload(true); return; }
+            setProducts([]);
+            setFromCache(false);
+            setLoadError(err?.message || 'Failed to load products.');
+          } else {
+            addToast('Offline and this device has no product catalogue yet — connect once to set it up.', 'error');
+          }
           return;
         }
         setProducts(cached);
         setFromCache(true);
+        setLoadError('');
       })
       .finally(() => {
-        if (!silent) setLoading(false);
+        if (website ? isLatest() : !silent) setLoading(false);
       });
-  }, [showInactive, addToast]);
+  }, [showInactive, addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { batchEditOpenRef.current = batchEditOpen; }, [batchEditOpen]);
+  const panelOpen = selectedId !== null;
+  useEffect(() => { panelOpenRef.current = panelOpen; }, [panelOpen]);
+  useEffect(() => {
+    if (!pendingReload || batchEditOpen || panelOpen) return;
+    setPendingReload(false);
+    load(true);
+  }, [pendingReload, batchEditOpen, panelOpen, load]);
 
   // 7.7 — coming back online has to put the live list back on screen. Without this the
   // page kept the held copy, and its amber "Viewing offline data" banner, until someone
@@ -320,7 +351,7 @@ export default function InventoryPage() {
         </div>
       )}
 
-      {fromCache && <OfflineBanner />}
+      {fromCache && <OfflineBanner website={website} />}
 
       {/* ── Search + Filters (Q3): search gets the whole row; "Show inactive" lives in
           the Filters panel instead of squeezing it (UI audit F6). */}
@@ -350,9 +381,10 @@ export default function InventoryPage() {
       ) : (
         <>
           {/* ── Category chips (Q4): one row that scrolls, with a faded edge while
-              more categories sit off-screen. */}
+              more categories sit off-screen. On the website a mouse cannot swipe it,
+              so it carries left and right buttons as well (ADR 0027). */}
           {allCategories.length > 1 && (
-            <ChipRow label="Category" className={stockShown ? 'mb-3' : SECTION_GAP}>
+            <ChipRow label="Category" arrows={website} className={stockShown ? 'mb-3' : SECTION_GAP}>
               {['all', ...allCategories].map((cat) => (
                 <Chip key={cat} selected={categoryFilter === cat} onClick={() => setCategoryFilter(cat)}>
                   {cat === 'all' ? 'All Categories' : cat}
@@ -377,7 +409,7 @@ export default function InventoryPage() {
       )}
 
       {/* ── Bulk action bar ─────────────────────────────────────── */}
-      {batchMode && selectedIds.size > 0 && (
+      {batchMode && selectedIds.size > 0 && !loadError && (
         <div className="sticky top-0 z-10 bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 mb-4
                         flex items-center justify-between flex-wrap gap-3">
           <p className="text-base font-semibold text-blue-900">
@@ -397,6 +429,10 @@ export default function InventoryPage() {
       {/* ── List ─────────────────────────────────────────────────── */}
       {loading ? (
         <InventoryTableSkeleton />
+      ) : loadError ? (
+        <p role="alert" data-testid="inventory-load-error" className="text-center text-slate-700 text-base py-20">
+          {loadError}
+        </p>
       ) : filtered.length === 0 ? (
         <p className="text-center text-slate-500 text-base py-20">
           {search ? 'No products match your search.' : 'No products yet. Add one to get started.'}
@@ -559,6 +595,7 @@ export default function InventoryPage() {
         <ProductDetailPanel
           productId={selectedId}
           cachedProduct={products.find((p) => String(p.id) === String(selectedId)) || null}
+          website={website}
           stockShown={stockShown}
           onClose={() => setSelectedId(null)}
           onSaved={() => load(true)}

@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { api } from '../api/client.js';
 import { loadWithCache, AR_DAILY_CACHE } from './backOfficeCache.js';
+import { WEBSITE } from '../config/website.js';
 
 // The daily reading (ADR 0021): the server's own reading of the AR each weekday. This
 // module holds the server's last answer about it — on or off, whether a login is saved
@@ -38,12 +39,17 @@ async function fetchStatus() {
   }
 }
 
-/** Ask the server again; offline, the held copy. Never throws. */
-export function refreshArDaily() {
+/**
+ * Ask the server again; offline, the held copy. Never throws. On the website (ADR 0027)
+ * nothing is held: a read that fails leaves no status, only its line in `error`.
+ */
+export function refreshArDaily({ website = WEBSITE } = {}) {
   if (!inFlight) {
-    inFlight = loadWithCache(AR_DAILY_CACHE, fetchStatus)
+    inFlight = loadWithCache(AR_DAILY_CACHE, fetchStatus, { website })
       .then(({ data, fromCache }) => publish({ status: data || null, fromCache, loaded: true }))
-      .catch(() => publish({ ...state, loaded: true }))
+      .catch((err) => publish(website
+        ? { status: null, fromCache: false, loaded: true, error: err?.message || 'Failed to load the AR reading.' }
+        : { ...state, loaded: true }))
       .finally(() => { inFlight = null; });
   }
   return inFlight;
@@ -59,9 +65,33 @@ export function setArDailyStatus(status) {
  * values from its own state; nothing here keeps them.
  */
 export async function saveArLogin(user, password) {
-  const status = await api.put('/partnerkonnect/daily/login', { user, password });
+  let status;
+  try {
+    status = await api.put('/partnerkonnect/daily/login', { user, password });
+  } catch (err) {
+    // Refused because a reading is running (one at a time): show that reading.
+    if (err?.data?.code === 'reading_running') refreshArDaily();
+    throw err;
+  }
   setArDailyStatus(status);
   return status;
+}
+
+/**
+ * The website's "Read now" (ADR 0027 #10): ask the server to sign in to the AR and read
+ * on the spot. The answer is the status with the reading already running; a request that
+ * starts nothing (one is running, no login is kept, readings have stopped) carries the
+ * status too, which is put in place before the error is thrown on.
+ */
+export async function readArNow() {
+  try {
+    const status = await api.post('/partnerkonnect/daily/read', {});
+    setArDailyStatus(status);
+    return status;
+  } catch (err) {
+    if (err?.data?.status) setArDailyStatus(err.data.status);
+    throw err;
+  }
 }
 
 export async function removeArLogin() {

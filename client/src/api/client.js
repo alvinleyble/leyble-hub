@@ -6,8 +6,16 @@ import {
 } from '../offline/intentKeys.js';
 import { formatConnectionError } from '../utils/errors.js';
 import { getAppVersion, getAppBuild } from '../version/appVersion.js';
+import { WEBSITE, websiteNetworkFailure } from '../config/website.js';
 
-const BASE = (import.meta.env.VITE_API_URL || '') + '/api/v1';
+// Where requests go. The website (ADR 0027) always asks its own address: the site
+// forwards /api/* to the Hub's server, so the browser sees one origin and the server's
+// cookie sign-in works unchanged. Every other build keeps VITE_API_URL as before.
+export function apiBase({ website = WEBSITE, apiUrl = import.meta.env.VITE_API_URL } = {}) {
+  return (website ? '' : (apiUrl || '')) + '/api/v1';
+}
+
+const BASE = apiBase();
 
 // Lie-Fi detection — a request that never even fails, just hangs (a captive portal, a
 // dead upstream link that still accepts the TCP connection), used to cost every caller
@@ -92,8 +100,16 @@ async function getToken() {
   return value || null;
 }
 
+// Whether this page keeps a sign-in token in memory at all. The website (ADR 0027)
+// never does: it signs in on the server's HTTP-only cookie alone, so no token sits where
+// page script can read it, and the server's website rule (a cookie, never a Bearer
+// header) holds for every request it sends.
+export function holdsTokenInPage({ native = isNative, website = WEBSITE } = {}) {
+  return !native && !website;
+}
+
 async function setToken(token) {
-  if (!isNative) { memoryToken = token || null; return; }
+  if (!isNative) { memoryToken = holdsTokenInPage() ? (token || null) : null; return; }
   if (token) await Preferences.set({ key: TOKEN_KEY, value: token });
   else await Preferences.remove({ key: TOKEN_KEY });
 }
@@ -132,7 +148,7 @@ function accountTokenKey(accountKey) {
 
 async function rememberAccountToken(accountKey, token) {
   if (!accountKey || !token) return;
-  if (!isNative) { memoryAccountTokens.set(accountKey, token); return; }
+  if (!isNative) { if (holdsTokenInPage()) memoryAccountTokens.set(accountKey, token); return; }
   await Preferences.set({ key: accountTokenKey(accountKey), value: token });
 }
 
@@ -282,6 +298,9 @@ async function request(path, options = {}) {
     try {
       res = await fetch(`${BASE}${path}`, {
         credentials: useCookie ? 'include' : 'omit',
+        // The website keeps no photo in the browser, its own cache of answers included
+        // (ADR 0027 piece 3): a photo is fetched from the server each time it is shown.
+        ...(WEBSITE && binary ? { cache: 'no-store' } : {}),
         ...fetchOptions,
         headers,
         signal: controller.signal,
@@ -320,6 +339,9 @@ async function request(path, options = {}) {
           // Fallback if property definition fails
         }
       }
+      // ADR 0027 #9 — the website words it as the website: it keeps nothing to send
+      // later, so a save that did not get through says nothing was saved.
+      if (WEBSITE) websiteNetworkFailure(err, { write: !isSafeIdempotent });
       throw err;
     } finally {
       clearTimeout(timeoutId);
@@ -390,6 +412,8 @@ async function request(path, options = {}) {
     err.status = res.status;
     err.data = data;
     err.friendlyMessage = formatConnectionError(err);
+    // The site's forwarder saying the Hub's server could not be reached (ADR 0027 #9).
+    if (WEBSITE) websiteNetworkFailure(err, { write: !isSafeIdempotent });
     throw err;
   }
 
