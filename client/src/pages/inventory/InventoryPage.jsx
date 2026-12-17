@@ -381,9 +381,10 @@ export default function InventoryPage({ website = WEBSITE } = {}) {
       ) : (
         <>
           {/* ── Category chips (Q4): one row that scrolls, with a faded edge while
-              more categories sit off-screen. */}
+              more categories sit off-screen. On the website a mouse cannot swipe it,
+              so it carries left and right buttons as well (ADR 0027). */}
           {allCategories.length > 1 && (
-            <ChipRow label="Category" className={stockShown ? 'mb-3' : SECTION_GAP}>
+            <ChipRow label="Category" arrows={website} className={stockShown ? 'mb-3' : SECTION_GAP}>
               {['all', ...allCategories].map((cat) => (
                 <Chip key={cat} selected={categoryFilter === cat} onClick={() => setCategoryFilter(cat)}>
                   {cat === 'all' ? 'All Categories' : cat}

@@ -16,8 +16,9 @@
 //     Hub's server, whatever VITE_API_URL a .env file holds;
 //   - the browser holds no token: the sign-in rides on the server's HTTP-only cookie;
 //   - no sign-up (sign-in only);
-//   - never a station: no POST /stations/register, no device letter, no receipt number,
-//     and no "+ New Order";
+//   - never a station: no POST /stations/register, no device letter, no receipt number
+//     issued, and no "+ New Order" — yet orders are named by the receipt number a tablet
+//     gave them, as on a tablet (showsReceiptNumbers in utils/orderRef.js);
 //   - the version check is the server's website rule, not the Android build number;
 //   - Settings' printer part chooses the printer and test-prints over the browser's
 //     serial port;
@@ -33,6 +34,10 @@
 //     browser's print window (usePrintReceipt.js, usePrintList.js, utils/webSerialPrinter.js).
 //   - (decision 15) no first setup and no order history: the website opens at once,
 //     never asks for or stores the history, and its order screens read the server.
+//   - (decision 16) no copies kept: the store writes only the kept keys, and clears what
+//     an earlier build left before it first uses the browser's storage (nativeStore.js);
+//   - Inventory's category row has left and right buttons, for a mouse
+//     (components/ui/ChipRow.jsx's `arrows`).
 //
 // Functions that branch on it take an explicit `website` argument defaulting to this
 // value, because the test loader stubs import.meta.env to {} (the switch reads off there)
