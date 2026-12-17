@@ -139,7 +139,21 @@ function fakeServer() {
         return { photo_id: ph.id, reading };
       }
       m = /^\/incoming\/photos\/(\d+)$/.exec(p);
-      if (m && method === 'DELETE') { photos.delete(Number(m[1])); return { discarded: true }; }
+      if (m && method === 'DELETE') {
+        // As the server does (lib/paperPhotos.js discardUnlinked): asked with
+        // set_count=lower, the photo and its open sets' count come down in one call; a
+        // photo already gone changes nothing. Not asked, the count is left alone.
+        const id = Number(m[1]);
+        const ph = photos.get(id);
+        if (!ph || ph.delivery_id) return { discarded: false };
+        photos.delete(id);
+        if (url.searchParams.get('set_count') === 'lower') {
+          for (const x of sets.values()) {
+            if (!x.closed_at && x.photo_count != null && x.pages.includes(id)) x.photo_count = Math.max(x.photo_count - 1, 0);
+          }
+        }
+        return { discarded: true };
+      }
       if (p === '/incoming/photo-sets' && method === 'POST') {
         const s = [...sets.values()].find((x) => x.client_key === body.client_key);
         if (s && body.photo_count != null) s.photo_count = body.photo_count;
@@ -440,10 +454,32 @@ test('the photo comes from the server and is kept nowhere in the browser', async
 test('a photo removed goes from the server now, and the set\'s count comes down with it', async () => {
   const s = server.addSet([{ kind: 'siv', reading: SIV_B() }, { kind: 'siv', reading: SIV_A()[0] }]);
   const { session } = await openAndRead(s);
+  const callsBefore = server.calls.length;
   const next = await removeWebPage(session, session.pages[1].id);
   assert.equal(server.photos.has(101), false);
   assert.equal(server.sets.get(s.id).photo_count, 1);
   assert.equal(next.pages.length, 1);
+  assert.equal(server.list().sets[0].arriving, false);
+  // One call: the server lowers the count with the photo, so the two never come apart.
+  assert.deepEqual(server.calls.slice(callsBefore).map((c) => `${c.method} ${c.path}`), ['DELETE /incoming/photos/101?set_count=lower']);
+});
+
+test('a photo removal with no answer, tried again: the count still matches the photos', async () => {
+  const s = server.addSet([{ kind: 'siv', reading: SIV_B() }, { kind: 'siv', reading: SIV_A()[0] }]);
+  const { session } = await openAndRead(s);
+  // The server removed the photo but the answer never came back.
+  const realRequest = server.request;
+  let lost = true;
+  server.request = async (path, opts = {}) => {
+    const out = await realRequest(path, opts);
+    if (lost && opts.method === 'DELETE') { lost = false; throw Object.assign(new Error('aborted'), { name: 'AbortError', timedOut: true }); }
+    return out;
+  };
+  await assert.rejects(() => removeWebPage(session, session.pages[1].id));
+  server.request = realRequest;
+  const next = await removeWebPage(session, session.pages[1].id);
+  assert.equal(next.pages.length, 1);
+  assert.equal(server.sets.get(s.id).photo_count, 1, 'lowered once, not twice');
   assert.equal(server.list().sets[0].arriving, false);
 });
 

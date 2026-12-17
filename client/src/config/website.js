@@ -58,7 +58,9 @@ export const WEBSITE_NO_ORDERS_MESSAGE =
 // ADR 0027 #9 — what the website says when a request did not reach the server. A save
 // never waits to be sent later, so "Nothing was saved" is the whole truth. A request
 // that went out and got no answer in time may still have landed: that one says so
-// differently, and trying again is safe (the same retry key rides on it).
+// differently, and trying again is safe: the save is tried again under the same retry
+// key (offline/outbox.js sendNow, intentKeys.js), so the server answers with what the
+// first try made instead of making it twice.
 export const WEBSITE_NO_CONNECTION_MESSAGE = 'No connection. Nothing was saved.';
 export const WEBSITE_NO_CONNECTION_READ_MESSAGE = 'No connection.';
 export const WEBSITE_NO_ANSWER_MESSAGE = 'No answer from the server. Try again.';

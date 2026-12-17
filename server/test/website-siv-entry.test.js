@@ -337,16 +337,20 @@ describe('ADR 0027 piece 3 — the website enters SIVs from "To enter"', () => {
     assert.equal((await row(id)).kind, 'siv');
   });
 
-  it('a photo removed on the website leaves its set, and the count said again keeps the set from reading as still arriving', async () => {
+  it('a photo removed on the website leaves its set, and the count comes down in the same call', async () => {
     const { set, key, ids } = await takenSet(2);
     const browser = `dev-${crypto.randomUUID()}`;
     await call(`/incoming/photo-sets/${set.id}/hold`, { method: 'POST', body: { device_key: browser } });
-    const gone = await call(`/incoming/photos/${ids[1]}`, { method: 'DELETE' });
+    const gone = await call(`/incoming/photos/${ids[1]}?set_count=lower`, { method: 'DELETE' });
     assert.equal(gone.body.discarded, true);
     let listed = (await call('/incoming/photo-sets', { as: 'tablet' })).body.sets.find((s) => s.id === set.id);
-    assert.equal(listed.arriving, true, 'one photo short of the count the tablet said');
+    assert.equal(listed.photo_count, 1, 'one photo fewer, with nothing else sent');
+    assert.equal(listed.arriving, false, 'never read as still arriving for want of it');
+    assert.equal(listed.holder.device, browser, 'removing a photo never moves the hold');
+    // An older website build still says the count after: it says what is already there.
     await call('/incoming/photo-sets', { method: 'POST', body: { client_key: key, photo_count: 1 } });
     listed = (await call('/incoming/photo-sets', { as: 'tablet' })).body.sets.find((s) => s.id === set.id);
+    assert.equal(listed.photo_count, 1);
     assert.equal(listed.arriving, false);
     assert.equal(listed.holder.device, browser, 'saying the count never moves the hold');
   });

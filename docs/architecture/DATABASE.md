@@ -232,11 +232,11 @@ System configuration key-value store. Primary use: minimum Android app version e
 Seeded dormant with `('min_version', NULL)`. The captain can raise or adjust the required version directly in the Supabase SQL Editor (`UPDATE app_settings SET value = '1.3.0' WHERE key = 'min_version';` or `UPDATE app_settings SET value = '14' WHERE key = 'min_version';`) without publishing another build. RLS is enabled with zero public policies.
 
 ### 18. `request_keys` (050)
-Retry keys for order **mutations** and for product **creates**. Migration 039's `orders.request_key` covers order and delivery creates, where the key can ride the row the request made; an UPDATE has no such row, and `products` has no `request_key` column, so the key is claimed here inside the same transaction as the write it guards.
+Retry keys for order **mutations** and for product, customer, personnel and custom-price **creates**. Migration 039's `orders.request_key` covers order and delivery creates, where the key can ride the row the request made; an UPDATE has no such row, and `products`, `customers`, `personnel` and `customer_product_prices` have no `request_key` column, so the key is claimed here inside the same transaction as the write it guards (`createOnce` for the last three).
 | Column | Type | Notes |
 |---|---|---|
 | `request_key` | VARCHAR(64) PRIMARY KEY | The device-minted key, same shape and same `normalizeRequestKey` validation as `orders.request_key` |
-| `entity_type` | VARCHAR(32) NOT NULL | Closed set in `server/src/lib/idempotency.js` (`MUTATION_ENTITIES`), never taken from a request body: `'order'` and `'product'` |
+| `entity_type` | VARCHAR(32) NOT NULL | Closed set in `server/src/lib/idempotency.js` (`MUTATION_ENTITIES`), never taken from a request body: `'order'`, `'product'`, `'customer'`, `'personnel'` and `'customer_price'` |
 | `entity_id` | BIGINT NOT NULL | The row the key was spent on. Returned rather than assumed, so a key replayed against a *different* order is answered `409 request_key_reused` instead of with the wrong order |
 | `created_at` | TIMESTAMPTZ NOT NULL DEFAULT NOW() | |
 
@@ -279,7 +279,9 @@ it); `closed_at`/`closed_how` (`entered`/`thrown`)/`closed_by` — an open set h
 `photo_count` (072, nullable, 0–10000) — how many photos its device said it has; while fewer are
 in it the set is still arriving and opens on no other device. `NULL` (an older app) opens as before.
 It comes down by each photo taken out as already entered (below); nothing is taken out while the set
-is still arriving, or of a set where it is `NULL`.
+is still arriving, or of a set where it is `NULL`. It also comes down by one, in the same transaction,
+when the website throws a photo of the open set away (`DELETE /incoming/photos/:id?set_count=lower`);
+a tablet's own removal leaves it to the count that tablet says.
 `entered_removed` (075, `INT NOT NULL DEFAULT 0`, `>= 0`) — how many papers already entered, nothing in
 doubt, were taken out of the set without asking (ADR 0026 #9); their photos left the set with them.
 `paper_photo_set_pages (set_id, photo_id, page_order, added_at)`, primary key `(set_id, photo_id)`,
@@ -312,6 +314,7 @@ A create can store its key on the row it made. An **update** has no such row —
 - Covered routes: `PATCH /orders/:id`, `PATCH /orders/:id/adjustment`, `POST /orders/:id/status`, `/close`, `/finalize`, `/receipt-printed`. `DELETE /orders/:id` is excluded (a replayed delete 404s, which the outbox already reads as success).
 - The key is claimed **before** the revision compare-and-swap and before the status/state-machine checks: a replay is stale and out-of-state *because of its own first attempt*, so asking those questions first would answer it with a 409 or 422 describing a conflict with itself.
 - `POST /products` claims its key here too (`entity_type = 'product'`): a resent create whose first attempt committed is answered `200` with that product, never as a SKU clash with itself.
+- `POST /customers`, `POST /personnel` and `POST /customers/:id/prices` claim theirs here too (`createOnce`, `entity_type` `customer`/`personnel`/`customer_price`): the row is made and the key claimed in one transaction, and a key already spent is answered `200` with the row it made. The website, which keeps no outbox, holds a save's key while the save has no answer, so Save pressed again after "No answer from the server" is answered this way instead of making a second row.
 - The claim is one `INSERT … ON CONFLICT DO NOTHING` inside the caller's transaction — one extra round trip, flat, and only when a key is sent. A request carrying no key behaves exactly as it did before.
 
 ---

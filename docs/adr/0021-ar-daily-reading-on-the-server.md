@@ -27,7 +27,10 @@ sign-in is unchanged.
 - **When.** Once per Manila day, Monday to Friday, at a moment between 16:00 and 18:00
   Asia/Manila that is not the same minute every day. The day is claimed in the database
   before anything is sent, so a restart or a second server never signs in twice. Saving
-  a login reads once straight away and counts as that day's sign-in.
+  a login reads once straight away and counts as that day's sign-in. While any reading is
+  unfinished a save is refused (`409 reading_running`, "A reading is running.") and the
+  login stays as it was, so its reading never signs in beside another (see "One reading
+  at a time" below).
 - **How.** Plain page requests with cookies, no browser: the sign-in page, the sign-in,
   the portal home, its link into the statement's part of the site, the statement, the
   Offsetting Summary once, and sign-out. The sign-in form is the only form the server
@@ -75,9 +78,11 @@ with one more way to start it (`POST /partnerkonnect/daily/read`, `readNow` in `
   the day's own reading, a save's — starts nothing and answers `409 reading_running`. The
   other way round, the day's own reading waits: while a reading started on request is
   running it leaves its day unclaimed, and claims it at the next look at the clock, a
-  minute later. Both claims are made under one database lock, so neither slips past the
-  other. An attempt whose server stopped counts as running until the clock settles it (an
-  hour, as before).
+  minute later. Saving a login is refused while any attempt is unfinished, with the same
+  `409 reading_running`, and changes nothing (fixed 2026-12-17: the save used to claim its
+  reading outside the lock, so it could sign in while a Read now was still signing in). All
+  three claims are made under one database lock, so none slips past another. An attempt
+  whose server stopped counts as running until the clock settles it (an hour, as before).
 - **Recorded as its own.** The attempt's `started_by` is `read_now` and `requested_by` is
   the account that asked (migration 076). Everything else in the record is as above.
 - **Never the day's reading.** It does not claim its Manila day, so the daily reading

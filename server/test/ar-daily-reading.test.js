@@ -790,17 +790,25 @@ describe('the daily reading job', () => {
     });
   });
 
-  it('a login saved again after a removal is never stopped or forgotten by a reading of the removed one', async () => {
+  it('a login saved again after a removal waits for the removed one\'s reading, and is never stopped or forgotten by it', async () => {
     ar.configure({ signInDelayMs: 1500 });
     const first = await job.saveLogin(db, { user: TEST_USER, password: 'not-the-password', userId: null, env: ENV, now: at(MONDAY, '10:00') });
     for (let i = 0; i < 100 && ar.state.signIns.length < 1; i += 1) await new Promise((r) => setTimeout(r, 20));
     assert.equal(ar.state.signIns.length, 1, 'the first reading is waiting on its sign-in');
     const before = (await loginRow()).generation;
     await job.removeLogin(db);
-    const second = await job.saveLogin(db, { user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '10:01') });
-    assert.ok((await loginRow()).generation > before, 'a new generation, above the removed one');
+    // One reading at a time: saved while the removed login's reading is still signing in,
+    // the new login is refused and nothing changes; no second sign-in is made.
+    await assert.rejects(
+      job.saveLogin(db, { user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '10:01') }),
+      { status: 409, code: 'reading_running', message: 'A reading is running.' },
+    );
+    assert.equal(await loginRow(), undefined, 'the refused save kept nothing');
     assert.equal((await first.done).result, 'refused');
+    const second = await job.saveLogin(db, { user: TEST_USER, password: TEST_PASSWORD, userId: null, env: ENV, now: at(MONDAY, '10:02') });
+    assert.ok((await loginRow()).generation > before, 'a new generation, above the removed one');
     assert.equal((await second.done).result, 'read');
+    assert.equal(ar.state.signIns.length, 2, 'one sign-in each, never two at once');
     const row = await loginRow();
     assert.equal(row.stop_reason, null, 'the removed login\'s refusal did not stop the new one');
     assert.ok(row.sealed, 'nor forget it');
