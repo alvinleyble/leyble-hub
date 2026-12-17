@@ -90,7 +90,8 @@ are not affected.
      tablet to ask for a sign-in again.
    - The staging server sleeps when nobody has used it for a while. If the first sign-in says it
      could not reach the server, wait half a minute and try again.
-4. Outgoing Orders opens. It has no "+ New Order": orders are made on the tablets.
+4. The Dashboard opens at once; nothing is downloaded first. Outgoing has no "+ New Order":
+   orders are made on the tablets.
 
 ## 5. Printing, with the store's printer
 
