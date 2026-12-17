@@ -110,30 +110,6 @@ async function applyDeltaMap(client, deltaMap, opts) {
   );
 }
 
-// Is this order's stock currently OUT of the warehouse?
-//
-// Not "was it ever deducted" — under ADR 0012 an order could cross the deduction boundary
-// more than once (dispatch → step back to pending → dispatch again), and "ever" answers
-// yes forever after the first crossing. The order routes no longer ask this since ADR 0028
-// (they settle the order's history with settleOrderStock below); it stays as the plain
-// question for anything that only needs a yes or no.
-//
-// Every stock movement an order causes is logged against it (deduct negative, restore
-// positive, edit-reconcile either way), and inventory_audit_logs is append-only, so the
-// running sum of an order's own deltas IS its current state: negative while the goods are
-// out, zero once they are back. That also reads the ~V2-window orders correctly — they
-// were deducted at save, so they sum negative while still `pending`, and this refuses to
-// deduct them a second time on dispatch.
-async function isStockOut(client, orderId) {
-  const { rows: [row] } = await client.query(
-    `SELECT COALESCE(SUM(delta), 0) AS net
-     FROM inventory_audit_logs
-     WHERE related_order_id = $1`,
-    [orderId]
-  );
-  return Number(row.net) < 0;
-}
-
 // ── ADR 0028: an order's stock follows the order, from its own history ──────────
 //
 // An order takes its stock out when it is saved, gives it back when it is cancelled, and
@@ -192,6 +168,6 @@ async function settleOrderStock(client, { orderId, items = [], nets = new Map(),
 }
 
 module.exports = {
-  applyStockDelta, applyDeltaMap, isStockOut, orderStockNets, settleDeltas, settleOrderStock,
+  applyStockDelta, applyDeltaMap, orderStockNets, settleDeltas, settleOrderStock,
   stockNetsFromRows,
 };

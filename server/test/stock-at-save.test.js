@@ -11,7 +11,7 @@ process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgresql://localhost/l
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret-key-32-chars-minimum!!';
 
 const db = require('../src/db');
-const { isStockOut, settleDeltas } = require('../src/lib/inventory');
+const { orderStockNets, settleDeltas } = require('../src/lib/inventory');
 const { STOCK_START, countsStock } = require('../src/lib/stockStart');
 const orderRoutes = require('../src/routes/orders');
 const incomingRoutes = require('../src/routes/incoming');
@@ -159,7 +159,22 @@ describe('Stock is taken out when an order is saved (ADR 0028)', () => {
       assert.ok(rows.every((r) => r.action_type === 'order_fulfillment' && r.performed_by === testUserId));
       assert.equal(Number(rows.find((r) => r.product_id === a.id).delta), -12);
       assert.equal(Number(rows.find((r) => r.product_id === b.id).delta), -2.5);
-      assert.equal(await isStockOut(db, order.id), true);
+      assert.deepEqual([...(await orderStockNets(db, order.id))].sort((x, y) => x[0] - y[0]),
+        [[a.id, -1200], [b.id, -250]].sort((x, y) => x[0] - y[0]),
+        'its own history nets 12 of A and 2.5 of B out, in hundredths');
+    });
+
+    it('a saved Pending order cannot be deleted: its stock stays out, to be given back only by a cancel', async () => {
+      const p = await createProduct(20);
+      const { body: order } = await save([{ product_id: p.id, quantity: 5, unit_price: 100 }]);
+      assert.equal(await stockOf(p.id), 15);
+      const before = await auditOf(order.id);
+      const res = await api(`/orders/${order.id}`, { method: 'DELETE' });
+      assert.equal(res.status, 400);
+      assert.equal(await stockOf(p.id), 15);
+      assert.deepEqual((await auditOf(order.id)).map((r) => r.id), before.map((r) => r.id));
+      const { rows: [still] } = await db.query('SELECT status FROM orders WHERE id = $1', [order.id]);
+      assert.equal(still.status, 'pending');
     });
 
     it('a draft moves nothing while parked or edited; finalizing takes its stock out', async () => {
