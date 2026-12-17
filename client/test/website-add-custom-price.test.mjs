@@ -61,7 +61,7 @@ beforeEach(async () => {
   await __resetMemoryBackend();
   await __clearOutbox();
   __resetMutationKeys();
-  localStorage.setItem('activeProfile', 'josie@leyblestore.com');
+  localStorage.setItem('activeProfile', 'owner@example.test');
   hub = fakeHub();
   api.get = async (path) => {
     if (path === '/customers/5') return CUSTOMER;
