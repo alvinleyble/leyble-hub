@@ -3,9 +3,10 @@
 // The website sends each save at once with a retry key and keeps nothing. A save that
 // gets no answer may still have landed, so its key is held until the server answers:
 // Save pressed again goes under the same key, and the server (which answers a spent key
-// with what it made, server/test/website-save-retry-key.test.js) saves it once. Any
-// answer forgets the key. The tablets' outbox is untouched: each record keeps the key it
-// was given, and nothing held for the website reaches it.
+// with what it made, server/test/website-save-retry-key.test.js) saves it once. A success
+// or a refusal (4xx) forgets the key; a 5xx says nothing about the earlier try, so it keeps
+// it. The tablets' outbox is untouched: each record keeps the key it was given, and nothing
+// held for the website reaches it.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { api } from '../src/api/client.js';
@@ -113,6 +114,17 @@ test('a refusal is an answer: the key is forgotten, and the next try is a new sa
   const keys = hub.calls.map((c) => c.body.request_key);
   assert.equal(keys[1], keys[0], 'the try after no answer kept the key');
   assert.notEqual(keys[2], keys[1], 'the try after the refusal did not');
+});
+
+test('a 5xx is no proof the first try did not land: the key is kept, and the next try still answers with it', async () => {
+  hub.lose = 1;
+  await assert.rejects(addCustomer, { message: WEBSITE_NO_ANSWER_MESSAGE });
+  hub.refuse = { status: 500, error: 'Database busy', data: { error: 'Database busy' } };
+  await assert.rejects(addCustomer, { message: 'Database busy', status: 500 });
+  const rec = await addCustomer();
+  assert.equal(new Set(hub.calls.map((c) => c.body.request_key)).size, 1, 'every try under the first key');
+  assert.equal(hub.rows.length, 1, 'one customer, not two');
+  assert.equal(rec.response.id, hub.rows[0].id);
 });
 
 test('a different save made after no answer is not mistaken for the first', async () => {

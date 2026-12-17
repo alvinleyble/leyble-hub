@@ -813,9 +813,10 @@ async function runDrainPass() {
 // answer said, held in memory for this page only.
 //
 // A save that got no answer ("No answer from the server. Try again.") may still have
-// landed. Its key is held (intentKeys.js holdWebsiteSaveKey) until the server answers, so
-// Save pressed again goes under the same key and the server answers with what the first
-// try made instead of making it twice. Any answer, a refusal included, forgets it.
+// landed. Its key is held (intentKeys.js holdWebsiteSaveKey) until the server saves or
+// refuses it, so Save pressed again goes under the same key and the server answers with
+// what the first try made instead of making it twice. Only a success or a refusal (4xx)
+// forgets it: a 5xx says nothing about whether the earlier try landed.
 
 let websiteNextId = 0;
 const websiteRefs = new Map();
@@ -854,10 +855,10 @@ async function sendNow(record) {
     else if (record.method === 'DELETE' && err.status === 404) response = null;
     else {
       const failure = websiteSaveFailure(err);
-      // No answer from the Hub (no status, or the site's own "not reached"): the save may
-      // have landed, so its next try keeps this key. An answer settles it.
-      if (!failure?.status || failure.websiteNotSaved) holdWebsiteSaveKey(signature, requestKey);
-      else forgetWebsiteSaveKey(signature);
+      // A refusal (4xx) settles the save. Anything else (no answer, the site's own "not
+      // reached", a 5xx) may have come after it landed, so its next try keeps this key.
+      if (failure?.status >= 400 && failure.status < 500) forgetWebsiteSaveKey(signature);
+      else holdWebsiteSaveKey(signature, requestKey);
       throw failure;
     }
   }

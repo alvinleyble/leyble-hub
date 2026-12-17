@@ -180,8 +180,9 @@ export function forgetMutationKey(signature, order) {
 // The website keeps no outbox: each save goes straight to the server under a key minted
 // for it (offline/outbox.js sendNow). That key is a record's key with no record to keep
 // it, so a timed-out save tried again would go under a NEW key and the server would make
-// a second customer, person or price row. These hold the key by the same rule as above:
-// remembered while the save's outcome is unknown, forgotten at any answer, in memory.
+// a second customer, person or price row. These hold the key while the save's outcome is
+// unknown, in memory: no answer, or a 5xx, which says nothing about an earlier try. Only
+// a success or a refusal (4xx) forgets it.
 //
 // The signature leaves out what can change between two tries of one save without making
 // it a different save: `revision` and `request_key` as above, and where an SIV goes
@@ -226,7 +227,7 @@ export function holdWebsiteSaveKey(signature, key) {
   pruneWebsite();
 }
 
-/** The server answered the save, whatever it said: the next one is a new save. */
+/** The server saved or refused the save: the next one is a new save. */
 export function forgetWebsiteSaveKey(signature) {
   if (signature) websiteKeys.delete(signature);
 }

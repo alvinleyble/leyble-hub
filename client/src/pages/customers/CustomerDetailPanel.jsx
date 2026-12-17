@@ -17,6 +17,7 @@ import { CUSTOMER_TYPE_OPTIONS, customerTypeBadge, customerTypeLabel, normalizeC
 import OfflineBanner from '../../components/ui/OfflineBanner';
 import { getCachedEntity } from '../../offline/catalogue.js';
 import { updateCustomerLocalFirst } from '../../offline/queuedCustomers.js';
+import { enqueue } from '../../offline/outbox.js';
 import { checkIsOnline } from '../../offline/status.js';
 import { WEBSITE } from '../../config/website';
 import useLatestRead from '../../utils/useLatestRead';
@@ -255,12 +256,24 @@ export default function CustomerDetailPanel({ customerId, onClose, onSaved, webs
 
     setPriceSaving(true);
     try {
-      await api.post(`/customers/${customerId}/prices`, {
+      const entry = {
         product_id:        Number(priceForm.product_id),
         custom_unit_price: Number(priceForm.custom_unit_price),
         notes:             priceForm.notes.trim() || null,
         order_type:        priceTab,
-      });
+      };
+      if (website) {
+        await enqueue({
+          entityType: 'customer_price',
+          endpoint:   `/customers/${customerId}/prices`,
+          method:     'POST',
+          payload:    entry,
+          profileKey: await api.getActiveProfile(),
+          website:    true,
+        });
+      } else {
+        await api.post(`/customers/${customerId}/prices`, entry);
+      }
       addToast('Custom price set.', 'success');
       setPricingOpen(false);
       setPriceForm(DEFAULT_PRICE_FORM);

@@ -114,11 +114,13 @@ the rest is recorded so later pieces start from it.
    prices) resolves from the answer just received. A save that does not reach the server
    fails on the spot with **"No connection. Nothing was saved."**; one that timed out, which
    may have landed, says **"No answer from the server. Try again."**; a refusal shows the
-   server's own reason. Trying again is safe: a save with no answer keeps its retry key
-   until the server answers (`sendNow` in `offline/outbox.js`, `holdWebsiteSaveKey` in
-   `offline/intentKeys.js`), so Save pressed again goes under the same key and the server
-   answers with what the first try made — one customer, person, price row or SIV, never
-   two (fixed 2026-12-17: each try used to get a new key). `POST /customers`, `/personnel`
+   server's own reason. Trying again is safe: a save with no answer, or answered with a
+   5xx, keeps its retry key until the server saves or refuses it (`sendNow` in
+   `offline/outbox.js`, `holdWebsiteSaveKey` in `offline/intentKeys.js`), so Save pressed
+   again goes under the same key and the server answers with what the first try made — one
+   customer, person, price row or SIV, never two (fixed 2026-12-17: each try used to get a
+   new key). The Customers panel's Add Custom Price goes the same way on the website only;
+   on a tablet it is still the bare post it was. `POST /customers`, `/personnel`
    and `/customers/:id/prices` recognise a spent key for this (`createOnce` in
    `server/src/lib/idempotency.js`), as `/products`, `/incoming` and the order routes
    already did. "Not reached" is the browser's own network failure, or the
