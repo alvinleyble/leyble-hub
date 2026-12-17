@@ -1,6 +1,6 @@
 # The Website: a Back-office Client on Cloudflare, Never a Station
 
-**Status:** Settled (2026-12-17). Pieces 1 to 5 of 6 built, decision 15 (no first setup, no order history) and decision 16 (no copies kept); piece 6 is to come, on the owner's word.  
+**Status:** Settled (2026-12-17). Pieces 1 to 5 of 6 built, decision 15 (no first setup, no order history) and decision 16 (no copies kept), and three fixes after staging (receipt numbers shown, "What's new" once, the category row's buttons); piece 6 is to come, on the owner's word.  
 **Origin:** The owner, 2026-12-17: "i want to start a website client for leyble-hub, currently we only have android. i have a domain leyblestore.com, we can have hub.leyblestore.com subdomain for it." The plan was settled question by question; the answers are quoted below.  
 **Amends:** [ADR 0011](0011-tablets-as-stations-browser-as-dev-tier.md) — the browser is no longer only a development tier: the website is a second production client. What ADR 0011 settled about stations stands, and is made stricter for the website: it is never a station.  
 **Code (piece 1):** the switch [`client/src/config/website.js`](../../client/src/config/website.js); the site [`web/worker.js`](../../web/worker.js), [`web/forwarder.js`](../../web/forwarder.js) and [`web/wrangler.jsonc`](../../web/wrangler.jsonc); the server's side [`server/src/lib/websiteClient.js`](../../server/src/lib/websiteClient.js), [`server/src/lib/allowedOrigins.js`](../../server/src/lib/allowedOrigins.js), the version rule in [`server/src/middleware/version.js`](../../server/src/middleware/version.js) and the backstop in `POST /stations/register` ([`server/src/routes/stations.js`](../../server/src/routes/stations.js)); the test print [`client/src/utils/webSerialPrinter.js`](../../client/src/utils/webSerialPrinter.js) and [`client/src/pages/settings/PrinterSection.jsx`](../../client/src/pages/settings/PrinterSection.jsx). Tests: [`client/test/website-client.test.mjs`](../../client/test/website-client.test.mjs), [`server/test/website-client.test.js`](../../server/test/website-client.test.js), [`web/test/worker.test.mjs`](../../web/test/worker.test.mjs).  
@@ -11,6 +11,7 @@
 **Code (piece 5, the WhatsApp Report):** the link and the saved photos in [`client/src/pages/incoming/whatsAppShare.js`](../../client/src/pages/incoming/whatsAppShare.js) (`whatsAppLink`, `serverPhotosOf`, `photoFileName`, `savePhotosToComputer`), the two buttons in [`SivDetail.jsx`](../../client/src/pages/incoming/SivDetail.jsx). Tests: [`client/test/website-whatsapp-report.test.mjs`](../../client/test/website-whatsapp-report.test.mjs).  
 **Code (decision 15):** the website's refusals in [`client/src/offline/sync.js`](../../client/src/offline/sync.js) (`runSync`, `isFirstSetup`) and in the order store [`client/src/offline/receiptHistory.js`](../../client/src/offline/receiptHistory.js) (`putReceipt`, `putOrderSnapshot`, `getReceipt`); the start in [`client/src/offline/index.js`](../../client/src/offline/index.js), which starts no order poller; the two order screens' one-line errors in [`client/src/pages/orders/OrdersPage.jsx`](../../client/src/pages/orders/OrdersPage.jsx) and [`client/src/pages/orders/OrderDetailPage.jsx`](../../client/src/pages/orders/OrderDetailPage.jsx); the same line for every other screen's failed read in [`InventoryPage.jsx`](../../client/src/pages/inventory/InventoryPage.jsx), [`CustomersPage.jsx`](../../client/src/pages/customers/CustomersPage.jsx) and [`CustomerDetailPanel.jsx`](../../client/src/pages/customers/CustomerDetailPanel.jsx), [`OrderCreateModal.jsx`](../../client/src/pages/orders/OrderCreateModal.jsx), [`DeliveryFormModal.jsx`](../../client/src/pages/incoming/DeliveryFormModal.jsx), [`IncomingPage.jsx`](../../client/src/pages/incoming/IncomingPage.jsx), [`ToEnterPage.jsx`](../../client/src/pages/incoming/ToEnterPage.jsx), [`ArticlesPage.jsx`](../../client/src/pages/incoming/ArticlesPage.jsx), [`TicketsPage.jsx`](../../client/src/pages/tickets/TicketsPage.jsx) and [`AuditPage.jsx`](../../client/src/pages/audit/AuditPage.jsx); the latest-read rule those screens share in [`useLatestRead.js`](../../client/src/utils/useLatestRead.js); the refresh in [`useAppRefresh.js`](../../client/src/components/layout/useAppRefresh.js). Tests: [`client/test/website-no-history.test.mjs`](../../client/test/website-no-history.test.mjs), [`client/test/website-read-failures.test.mjs`](../../client/test/website-read-failures.test.mjs).  
 **Code (decision 16):** the store's guard, `WEBSITE_KEPT_KEYS` and `removeWebsiteCopies` in [`client/src/offline/nativeStore.js`](../../client/src/offline/nativeStore.js), run at the start in [`client/src/offline/index.js`](../../client/src/offline/index.js); the `website` branch of each read helper in [`catalogue.js`](../../client/src/offline/catalogue.js), [`backOfficeCache.js`](../../client/src/offline/backOfficeCache.js), [`parkedOrders.js`](../../client/src/offline/parkedOrders.js), [`priceHistory.js`](../../client/src/offline/priceHistory.js), [`articleMatches.js`](../../client/src/offline/articleMatches.js) and [`arDaily.js`](../../client/src/offline/arDaily.js); the banner that draws nothing on the website, [`OfflineBanner.jsx`](../../client/src/components/ui/OfflineBanner.jsx); the line on the Dashboard, a product's panel, a ticket, a truckload, the pair dialog in [`ArticlesPage.jsx`](../../client/src/pages/incoming/ArticlesPage.jsx), the product question in [`ArticleMatchModal.jsx`](../../client/src/pages/incoming/ArticleMatchModal.jsx) and the Audit Log's product filter; the product panel's wait in [`InventoryPage.jsx`](../../client/src/pages/inventory/InventoryPage.jsx). Tests: [`client/test/website-no-held-copies.test.mjs`](../../client/test/website-no-held-copies.test.mjs), and decision 16's part of the two decision-15 files.  
+**Code (fixes after staging, 2026-12-17):** orders named by receipt number, `showsReceiptNumbers` in [`client/src/utils/orderRef.js`](../../client/src/utils/orderRef.js); the old copies cleared from the browser's storage before the store first uses it, `freeWebsiteStorage` and `detectLocalStorageBackend` in [`client/src/offline/nativeStore.js`](../../client/src/offline/nativeStore.js); the row's buttons, `arrows` on [`client/src/components/ui/ChipRow.jsx`](../../client/src/components/ui/ChipRow.jsx), set by [`InventoryPage.jsx`](../../client/src/pages/inventory/InventoryPage.jsx). Tests: [`client/test/website-names-showcase-arrows.test.mjs`](../../client/test/website-names-showcase-arrows.test.mjs).  
 **Owner's steps:** [docs/operations/website.md](../operations/website.md).
 
 ## Context
@@ -156,7 +157,12 @@ the rest is recorded so later pieces start from it.
     **Built:** nothing read from the server is written to browser storage. The store
     (`nativeStore.js`) writes, reads and lists only the kept keys below, and each read
     helper and screen reads live only. At each start the website removes every `v25.` key
-    an earlier build left. Every screen and picker reads from the server when it is
+    an earlier build left, straight from the browser's storage and before the store first
+    uses it (`freeWebsiteStorage`). **Fixed after staging (2026-12-17):** this ran later at
+    first, through the store; a browser that an earlier build's first setup had filled to
+    its limit refused the store's opening check, so the store fell back to memory, nothing
+    it wrote lasted past a refresh, and the clean-up emptied memory instead of the browser.
+    "What's new" then showed again on every refresh. Every screen and picker reads from the server when it is
     opened; a read that fails says its one line where the data would be ("No
     connection.", the server's own reason, or "No answer from the server. Try again."),
     with no count, no "empty" wording and no tablet wording beside it. "Showing the last
@@ -195,6 +201,11 @@ the rest is recorded so later pieces start from it.
     **Built in piece 1:** the steps, and no workers.dev or preview address that could go
     around the gate.
 14. **Layout: the tablet layout as it is,** fixing only what looks broken at computer width.
+    **Fixed after staging (2026-12-17):** Inventory's category row scrolls sideways by touch,
+    which a mouse cannot do ("i cannot scroll to the right for the categories in inventory,
+    can we have a button left or right"). On the website it has a left and a right button
+    beside it, icons only, each shown only while more of the row lies that way. The tablet's
+    row is unchanged and has no buttons.
 
 ### Photos and words (piece 2)
 
@@ -311,6 +322,14 @@ the rest is recorded so later pieces start from it.
   `POST /stations/register` from a website request (`403 website_not_a_station`) as a backstop,
   because a letter is permanent and a browser's would be burnt for good. Settings > This device
   says the website has no receipt number.
+- **Orders by their receipt number, as on a tablet** (fixed after staging, 2026-12-17: "where's
+  the actual receipt number, device number + receipt number 2c-00001?"). The website issues
+  none, but it names every order by the number a tablet gave it (`2C-00001`), in lists, an
+  order and its Edit, toasts, tickets and audit entries, and `#<id>` only for an old order that
+  has none, exactly as a tablet does. That naming (`orderRef`) was behind the offline core's
+  switch, which the website build does not set; `showsReceiptNumbers` now also reads the
+  website switch, and nothing else of the offline core is turned on. Printed receipts already
+  carried the receipt number on both.
 - **The test print.** On the website, Settings > Printer has **Test print**: the test page the
   tablets print (`printerTestPageEscPos`), sent from Chrome or Edge to the printer's paired
   Bluetooth serial port through the browser's serial port access (Web Serial). Chrome lists a
