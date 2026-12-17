@@ -2,6 +2,7 @@ const express = require('express');
 const db = require('../db');
 const { requireAuth } = require('../middleware/auth');
 const { applyDeltaMap } = require('../lib/inventory');
+const { countsStock } = require('../lib/stockStart');
 const { parseDeliveryRef } = require('../lib/receiptNumbers');
 const { assertIssuableStation } = require('../lib/personNumbers');
 const { logActivity } = require('../lib/activityLog');
@@ -906,16 +907,20 @@ router.post('/', async (req, res, next) => {
     await rememberSizes(client, returned, req.user.id);
     await rememberEmptiesDeposits(client, empties, req.user.id);
 
-    const deltas = {};
-    for (const r of rows) {
-      deltas[r.product_id] = (deltas[r.product_id] || 0) + Number(r.quantity_received);
+    // ADR 0028 — an SIV delivered before the start of stock counting (its truck's day,
+    // received_at) adds nothing: the count at the start already stands for it.
+    if (countsStock(delivery.received_at)) {
+      const deltas = {};
+      for (const r of rows) {
+        deltas[r.product_id] = (deltas[r.product_id] || 0) + Number(r.quantity_received);
+      }
+      await applyDeltaMap(client, deltas, {
+        actionType: 'restock',
+        reason:     siv ? `${deliveryName(delivery)} (${supplier_name})` : `Supplier delivery: ${supplier_name}`,
+        userId:     req.user.id,
+        deliveryId: delivery.id,
+      });
     }
-    await applyDeltaMap(client, deltas, {
-      actionType: 'restock',
-      reason:     siv ? `${deliveryName(delivery)} (${supplier_name})` : `Supplier delivery: ${supplier_name}`,
-      userId:     req.user.id,
-      deliveryId: delivery.id,
-    });
 
     const names = await productNameMap(client, rows.map((r) => r.product_id));
     await logActivity(client, {
@@ -1131,8 +1136,11 @@ router.patch('/:id', async (req, res, next) => {
       const after = describeLines(newRows, names);
       if (before !== after) changes.push(`Lines were: ${before}. Now: ${after}`);
 
-      await reconcileDeliveryStock(client, oldItems, newRows, delivery.id, req.user.id,
-        `${deliveryName(next_.delivery_no ? next_ : delivery)} corrected`);
+      // ADR 0028 — a correction of an SIV delivered before the start moves no stock.
+      if (countsStock(delivery.received_at)) {
+        await reconcileDeliveryStock(client, oldItems, newRows, delivery.id, req.user.id,
+          `${deliveryName(next_.delivery_no ? next_ : delivery)} corrected`);
+      }
     }
 
     if (newEmpties) {
@@ -1217,8 +1225,13 @@ router.delete('/:id', async (req, res, next) => {
       [delivery.id]
     );
 
-    await reconcileDeliveryStock(client, items, [], delivery.id, req.user.id,
-      `${deliveryName(delivery)} voided`);
+    // ADR 0028 — voiding an SIV delivered before the start of stock counting takes
+    // nothing back, whatever stock history it has: the count at the start stands for it.
+    const movesStock = countsStock(delivery.received_at);
+    if (movesStock) {
+      await reconcileDeliveryStock(client, items, [], delivery.id, req.user.id,
+        `${deliveryName(delivery)} voided`);
+    }
 
     await client.query(
       'UPDATE supplier_deliveries SET voided_at = NOW(), voided_by = $1 WHERE id = $2',
@@ -1227,7 +1240,9 @@ router.delete('/:id', async (req, res, next) => {
 
     await logActivity(client, {
       entityType: 'delivery', entityId: delivery.id, action: 'voided',
-      summary: `${deliveryName(delivery)} voided; the stock it added was taken back`,
+      summary: movesStock
+        ? `${deliveryName(delivery)} voided; the stock it added was taken back`
+        : `${deliveryName(delivery)} voided; stock not changed (delivered before stock counting started on Dec 7, 2026)`,
       performedBy: req.user.id,
     });
     await logTruckload(client, delivery.truckload_id, 'siv_voided', `${deliveryName(delivery)} voided`, req.user.id);

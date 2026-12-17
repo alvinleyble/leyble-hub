@@ -22,7 +22,7 @@ import { NS, RECONCILE_PREFIX, reconcileKey } from './keys.js';
 //
 // ── What counts as a conflict (see stockGuard in productMutations.js) ───────
 //
-// NOT "the server's number moved". It moves all day on its own: every dispatched
+// NOT "the server's number moved". It moves all day on its own: every saved
 // order deducts stock, every logged delivery adds it. Flagging those would bury the
 // signal in noise and teach the owners to tap through the modal without reading it.
 //

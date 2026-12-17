@@ -59,7 +59,7 @@ Authentication is a single shared-style login per account (JWT); see
 - **Order types.** An order is either **delivery** or **pickup**; this affects the status flow
   and which custom price applies.
 - **Order lifecycle.** draft → pending → (in_transit, delivery only) → completed → done, or
-  cancelled. Stock is deducted when goods leave and restored on cancel. Full rules:
+  cancelled. Stock is taken out when an order is saved and given back on cancel. Full rules:
   [Order Lifecycle](../architecture/order-lifecycle.md).
 - **Drafts.** A draft is a parked, possibly-incomplete order. It reserves no stock and is hidden
   everywhere except the Drafts tab until finalized.

@@ -112,10 +112,11 @@ async function applyDeltaMap(client, deltaMap, opts) {
 
 // Is this order's stock currently OUT of the warehouse?
 //
-// Not "was it ever deducted" — under ADR 0012 an order can cross the deduction boundary
+// Not "was it ever deducted" — under ADR 0012 an order could cross the deduction boundary
 // more than once (dispatch → step back to pending → dispatch again), and "ever" answers
-// yes forever after the first crossing, which would make the second dispatch a no-op and
-// leave the stock permanently overstated.
+// yes forever after the first crossing. The order routes no longer ask this since ADR 0028
+// (they settle the order's history with settleOrderStock below); it stays as the plain
+// question for anything that only needs a yes or no.
 //
 // Every stock movement an order causes is logged against it (deduct negative, restore
 // positive, edit-reconcile either way), and inventory_audit_logs is append-only, so the
@@ -133,4 +134,58 @@ async function isStockOut(client, orderId) {
   return Number(row.net) < 0;
 }
 
-module.exports = { applyStockDelta, applyDeltaMap, isStockOut };
+// ── ADR 0028: an order's stock follows the order, from its own history ──────────
+//
+// An order takes its stock out when it is saved, gives it back when it is cancelled, and
+// an edit moves the difference. All three are one question: what should this order's own
+// movements add up to now, per product, and how far is its history from that? The answer
+// is the delta to apply. Asking it this way (rather than "deduct the new lines", "restore
+// the old lines") keeps a cancel from ever giving back more than the order actually took,
+// whatever the order went through before — an order dispatched under ADR 0012, an order the
+// recount topped up (server/scripts/recount-stock.js), an order emptied and refilled.
+
+// Quantities are NUMERIC(10,2); work in whole hundredths so float dust (0.1 + 0.2) never
+// becomes a movement of its own.
+const hundredths = (v) => Math.round(Number(v) * 100);
+
+/** Net movement per product already logged against this order: Map(productId → hundredths). */
+async function orderStockNets(client, orderId) {
+  const { rows } = await client.query(
+    `SELECT product_id, COALESCE(SUM(delta), 0) AS net
+       FROM inventory_audit_logs
+      WHERE related_order_id = $1 AND field_changed = 'current_stock'
+      GROUP BY product_id`,
+    [orderId]
+  );
+  return new Map(rows.map((r) => [Number(r.product_id), hundredths(r.net)]));
+}
+
+/**
+ * The delta map that takes an order's history (`nets`, from orderStockNets) to `items`'
+ * quantities taken out. Pass no items to bring it back to nothing (a cancel).
+ */
+function settleDeltas(nets, items = []) {
+  const target = new Map();
+  for (const item of items) {
+    if (!item.product_id) continue;
+    const pid = Number(item.product_id);
+    target.set(pid, (target.get(pid) || 0) - hundredths(item.quantity));
+  }
+  const deltas = {};
+  for (const pid of new Set([...nets.keys(), ...target.keys()])) {
+    const delta = (target.get(pid) || 0) - (nets.get(pid) || 0);
+    if (delta !== 0) deltas[pid] = delta / 100;
+  }
+  return deltas;
+}
+
+/** Bring the order's stock to `items` taken out (or to nothing): three round trips at most. */
+async function settleOrderStock(client, { orderId, items = [], nets = new Map(), actionType, reason, userId }) {
+  const deltas = settleDeltas(nets, items);
+  await applyDeltaMap(client, deltas, { actionType, reason, userId, orderId });
+  return deltas;
+}
+
+module.exports = {
+  applyStockDelta, applyDeltaMap, isStockOut, orderStockNets, settleDeltas, settleOrderStock,
+};

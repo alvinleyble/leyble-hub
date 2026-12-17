@@ -668,13 +668,13 @@ export default function OrdersPage({ website = WEBSITE }) {
 
   const confirmBulkDispatch = () => setBulkConfirm({
     label: 'Dispatch Selected',
-    message: `Stock will be deducted from inventory for ${selectedIds.size} order(s). This cannot be undone without cancelling each order individually.`,
+    message: `Confirm that ${selectedIds.size} order(s) are leaving the store.`,
     onConfirm: () => runBulkTransition('in_transit', 'dispatched'),
   });
 
   const confirmBulkPickup = () => setBulkConfirm({
     label: 'Mark Picked Up',
-    message: `Stock will be deducted from inventory for ${selectedIds.size} pickup order(s). This cannot be undone without cancelling each order individually.`,
+    message: `Confirm that the customers picked up ${selectedIds.size} pickup order(s).`,
     onConfirm: async () => {
       const succeeded = await runBulkTransition('completed', 'marked as picked up');
       if (succeeded.length > 0) setReviewPrompt({ ids: succeeded, verb: 'marked as picked up' });

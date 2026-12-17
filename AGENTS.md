@@ -156,10 +156,13 @@ Skip), because that combination means the tag is lying about the account. Pricin
 either way — the prompt only corrects the label — and it deliberately has no dismissal memory, so
 it asks again until someone fixes the tag.
 
-**Stock deducts at dispatch, not at save** ([ADR 0012](docs/adr/0012-stock-deducts-at-dispatch-not-at-save.md)):
-`pending → in_transit` for a delivery, `pending → completed` for a pickup. Creating, finalizing
-and draining an order move nothing, which is what keeps inventory out of the offline path. Every
-stock decision is gated on `isStockOut()` (net audit-log delta), not on the status name — see
+**Stock is taken out when an order is saved** ([ADR 0028](docs/adr/0028-stock-taken-out-when-an-order-is-saved.md),
+superseding ADR 0012's deduction at dispatch): created as Pending, finalized from a draft, or
+drained from a tablet's outbox (once — the request key answers a replay before anything moves).
+Cancel gives it back, an edit moves the difference, no status change moves it, a draft never
+does; `settleOrderStock` works each out from the order's own audit-log deltas. Nothing from
+before 12am Dec 7, 2026 Manila (`lib/stockStart.js`: an order's `created_at`, an SIV's
+`received_at`) moves stock again — see
 [docs/architecture/order-lifecycle.md](docs/architecture/order-lifecycle.md#stock-movement).
 
 ### Persistent delivery fee (see [proposal](docs/product/proposals/persistent-delivery-fee.md))
@@ -732,7 +735,7 @@ settled rules. What a future session most needs to know:
   holds synced orders too. Only a genuinely unsynced order gets ADR 0015 §5's offline
   forward transitions (`transitionLocalOrder` in `posSave.js`, queued as its own
   `POST /orders/:receipt/status` record behind the order's creation — `POST /orders` cannot
-  express a status, and stock deducts on the transition, ADR 0012). Reversals, Cancel and
+  express a status; no status change moves stock, ADR 0028). Reversals, Cancel and
   Close stay online-only in every case.
 - **Content edits (price, quantity, customer, adjustment, notes) follow the same unsynced-local
   boundary as status transitions** — ADR 0015 §5, settled 2026-08-28. A synced order (which
@@ -766,7 +769,7 @@ Every V1 screen now works blind. What a future session most needs to know:
   counted**, and the prompt lives on the Inventory page (flag-independent) rather than
   in `StatusLight` (which returns null without `V25_OFFLINE_CORE`).
 - **A conflict is another HUMAN's edit, not the server's number moving.** Stock moves
-  all day on its own — every dispatch deducts, every delivery adds. `findCompetingEdit`
+  all day on its own — every order saved deducts, every delivery adds. `findCompetingEdit`
   in `productMutations.js` looks for an `inventory_audit_logs` row with `action_type`
   `manual_adjustment` on `current_stock` (or `price_change` on `base_wholesale_price`)
   dated after the record was queued. Widening that to "the value changed" would fire on

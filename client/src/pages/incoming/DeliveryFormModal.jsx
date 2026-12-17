@@ -26,6 +26,7 @@ import {
   applyEmptiesDeposits, deliveryToSiv, emptyLine, filledLines, formAmount, formToPayload, formTotals, lineWorkedOut,
   removeLine as removeFormLine, stockedCases, sivToFormState, unmatchedLines, validateSivForm, withFullRows,
 } from './sivForm.js';
+import { countsStock } from '../../utils/stockStart.js';
 
 const INPUT = `w-full h-12 px-3 border border-slate-300 rounded-lg text-base text-slate-900 bg-white
                focus:outline-none focus:ring-2 focus:ring-blue-600`;
@@ -248,7 +249,7 @@ export default function DeliveryFormModal({
       }
       addToast(
         synced
-          ? `SIV ${payload.delivery_no} confirmed. Stock is up.`
+          ? `SIV ${payload.delivery_no} confirmed. ${countsStock(day) ? 'Stock is up.' : 'Stock not changed: this truck came before Dec 7, 2026.'}`
           : `SIV ${payload.delivery_no} saved on this device (${deliveryRef}) · will sync when connected.`,
         'success'
       );

@@ -302,7 +302,8 @@ describe('ADR 0027 — the website makes no orders, and edits and deletes them',
     const { rows } = await db.query('SELECT id FROM orders WHERE customer_id = $1', [customerId]);
     const ids = rows.map((r) => r.id);
     if (ids.length) {
-      await db.query('DELETE FROM inventory_audit_logs WHERE order_id = ANY($1)', [ids]).catch(() => {});
+      // Orders take their stock out when saved (ADR 0028), so they carry stock history.
+      await db.query('DELETE FROM inventory_audit_logs WHERE related_order_id = ANY($1)', [ids]);
       await db.query('DELETE FROM request_keys WHERE entity_id = ANY($1)', [ids]).catch(() => {});
       await db.query('DELETE FROM orders WHERE id = ANY($1)', [ids]);
     }

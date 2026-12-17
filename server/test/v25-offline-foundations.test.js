@@ -232,12 +232,12 @@ describe('V2.5 offline foundations — stations, receipt numbers, resend, attrib
 
       const first = await call('/orders', { method: 'POST', body: JSON.stringify(orderBody({ receipt_number: receipt, items: [{ product_id: productId, quantity: 3, unit_price: 100 }] })) });
       const order = await first.json();
-      // ADR 0012 — a drained order is created, not dispatched; the stock moves later.
-      assert.equal(await stock(), before);
+      // ADR 0028 — a drained order takes its stock out when the server saves it.
+      assert.equal(await stock(), before - 3);
 
       await call(`/orders/${receipt}/status`, { method: 'POST', body: JSON.stringify({ status: 'in_transit' }) });
       const afterDispatch = await stock();
-      assert.equal(afterDispatch, before - 3);
+      assert.equal(afterDispatch, before - 3, 'dispatching moves nothing');
 
       const replay = await call('/orders', { method: 'POST', body: JSON.stringify(orderBody({ receipt_number: receipt, items: [{ product_id: productId, quantity: 3, unit_price: 100 }] })) });
       assert.equal((await replay.json()).id, order.id);

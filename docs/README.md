@@ -39,7 +39,7 @@ Antipolo, Philippines. This folder is the single home for project documentation.
     [0009](adr/0009-custom-pricing-derived-from-saved-prices.md) custom pricing derived from saved prices *(supersedes 0001)*,
     [0010](adr/0010-receipt-number-addresses-order-across-sync-boundary.md) receipt number addresses order across sync boundary,
     [0011](adr/0011-tablets-as-stations-browser-as-dev-tier.md) tablets as stations / browser as dev tier,
-    [0012](adr/0012-stock-deducts-at-dispatch-not-at-save.md) stock deducts at dispatch *(provisional)*,
+    [0012](adr/0012-stock-deducts-at-dispatch-not-at-save.md) stock deducts at dispatch *(superseded by 0028)*,
     [0013](adr/0013-unswitched-offline-core-no-flag-rollback.md) unswitched offline core *(supersedes 0008)*,
     [0014](adr/0014-v3-release-sequencing.md) release sequencing (database before server/APK).
   - Full-app offline accessibility:
@@ -59,6 +59,8 @@ Antipolo, Philippines. This folder is the single home for project documentation.
     [0025](adr/0025-whats-new-showcase.md) one showcase packed in the app, shown once per person per device.
   - The website:
     [0027](adr/0027-website-as-a-back-office-client.md) a back-office client on Cloudflare, sign-in only, never a station *(amends 0011)*.
+  - Stock:
+    [0028](adr/0028-stock-taken-out-when-an-order-is-saved.md) stock is taken out when an order is saved, counted from 12am Dec 7, 2026 *(supersedes 0012)*.
 
 ### Operations
 - [operations/local-development.md](operations/local-development.md) — run it locally (3-tier model).
