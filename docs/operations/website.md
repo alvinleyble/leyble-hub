@@ -145,9 +145,19 @@ blocked on it and should stay off for `hub-staging` and `hub`.
 ## Production: `hub.leyblestore.com`
 
 Production is built from `main` and talks to the production server (Northflank). Set staging
-up first; production is the same steps 1–4 with these values:
+up first; production is the same steps 1–4 with these values, but **the gate comes first**:
+the first production build adds `hub.leyblestore.com` at once, so the address must already
+be behind the gate. Access accepts an application for an address that does not exist yet.
 
-1. **Step 1**, a second Worker (Import a repository again, same `leyble-hub` repository):
+1. **Step 3 first**, a second Access application (One-time PIN is already on from staging):
+   - **Application name:** `Leyble Hub website`.
+   - **Public hostname:** subdomain `hub`, domain `leyblestore.com`, no path.
+   - The same policy: `Approved people`, **Allow**, Include → **Emails**: `<your-email>`,
+     `<second-email>`.
+   - **Login methods:** only **One-time PIN**, with **Apply instant authentication** on.
+
+   Save it before importing the Worker.
+2. **Step 1**, a second Worker (Import a repository again, same `leyble-hub` repository):
 
    | Field | Value |
    |---|---|
@@ -158,16 +168,7 @@ up first; production is the same steps 1–4 with these values:
 
    Branch control: **Production branch** `main`; **builds for non-production branches** off
    (and preview builds off).
-2. **Step 2**, the address: `hub.leyblestore.com` should be listed as a custom domain. Do not
-   open it yet.
-3. **Step 3**, a second Access application (One-time PIN is already on from staging):
-   - **Application name:** `Leyble Hub website`.
-   - **Public hostname:** subdomain `hub`, domain `leyblestore.com`, no path.
-   - The same policy: `Approved people`, **Allow**, Include → **Emails**: `<your-email>`,
-     `<second-email>`.
-   - **Login methods:** only **One-time PIN**, with **Apply instant authentication** on.
-
-   Save the gate before opening the address, so the site is never open without it.
+3. **Step 2**, the address: `hub.leyblestore.com` should be listed as a custom domain.
 4. **Step 4**, try it at `https://hub.leyblestore.com`. The production server does not sleep,
    so the first sign-in needs no wait. Signing in here signs the same account out of its
    tablet, as on staging.
