@@ -1,4 +1,4 @@
-import { orderRef } from './orderRef';
+import { orderMatchesSearch } from './orderSearch';
 
 // Slice 3.2 — the offline Outgoing Orders directory.
 //
@@ -41,16 +41,12 @@ export function localOrderMatches(order, { statusTab = 'all', fromDate = '', toD
     if (to !== null && at > to) return false;
   }
 
-  const q = String(search || '').trim().toLowerCase();
-  if (q) {
-    const qClean = q.replace(/^#/, '');
-    const matches =
-      String(order.customer_name || '').toLowerCase().includes(q) ||
-      String(order.id || '').toLowerCase().includes(qClean) ||
-      String(order.receipt_number || '').toLowerCase().includes(q) ||
-      orderRef(order).toLowerCase().includes(q);
-    if (!matches) return false;
-  }
+  // ADR 0017 #11 — the one search rule the server and the list's own filter apply:
+  // bare digits (with or without `#`) are a receipt sequence or a legacy row id, matched
+  // exactly; anything else is a substring of the customer's name or the receipt number.
+  // A looser rule here counted and paged every order whose id merely held the digit,
+  // and the list then hid all but the real match — which could sit on a later page.
+  if (!orderMatchesSearch(order, search)) return false;
 
   return true;
 }
