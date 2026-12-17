@@ -10,7 +10,7 @@ const jwt = require('jsonwebtoken');
 const http = require('node:http');
 
 const { arDashboard, arLines, readingState, oldFrom } = require('../src/lib/arDashboard');
-const { sivCredits, creditNotTakenOff } = require('../src/lib/partnerKonnectCheck');
+const { sivCredits, creditNotTakenOff, comparePartnerKonnect } = require('../src/lib/partnerKonnectCheck');
 const { computeAmountToPay } = require('../src/lib/sivReturns');
 
 // A Manila wall-clock time as an instant (UTC+8 all year).
@@ -235,6 +235,48 @@ describe('the AR tab', () => {
   });
 });
 
+// ── AR bills not in Hub yet (the line at the top, pointing to To enter) ────────
+
+describe('the count of AR bills not in Hub yet', () => {
+  it('every bill still open to pay with no SIV, today\'s and yesterday\'s included; paid ones not', () => {
+    const t = arDashboard({ check: BUSY, credits: CREDITS, now: mnl('2026-12-16T12:00:00') });
+    // 900000008 and 900000009 (listed), 900000010 (yesterday) and 900000011 (today);
+    // 900000012 is paid
+    assert.equal(t.not_in_hub, 4);
+    assert.equal(t.lines.filter((l) => l.kind === 'not_in_hub').length, 2, 'the Not in Hub lines keep their before-yesterday rule');
+  });
+
+  it('a bill with an SIV is not counted, from the AR check itself', () => {
+    const readings = [{ id: 1, read_at: '2026-12-10T06:41:00.000Z', outcome: 'read', document_count: 4, offsetting_outcome: 'all' }];
+    const doc = (no, dn, date) => ({
+      document_no: no, doc_date: date, reference_no: `0${dn}`, assignment_no: `0${dn}`, delivery_no: dn,
+      due_date: '2026-12-18', invoice_amount: '10000.00',
+      first_seen_at: readings[0].read_at, last_seen_reading_id: 1, last_seen_at: readings[0].read_at,
+    });
+    const sivs = [{
+      id: 1, delivery_no: '819000101', truck_day: '2026-12-01', truckload_id: 71, due_date: '2026-12-18',
+      printed: 1000000, amount: 1000000, empties_total: 0, goods_total: 0, deposits_total: 0, taken_off: 0, missing: [],
+    }];
+    const c = comparePartnerKonnect({
+      sivs, readings, offsetting: [], today: '2026-12-11',
+      documents: [
+        doc('5900000001', '819000101', '2026-12-02'), // has its SIV
+        doc('5900000002', '819000102', '2026-12-11'), // today
+        doc('5900000003', '819000103', '2026-12-10'), // yesterday
+        doc('5900000004', '819000104', '2026-12-01'),
+      ],
+    });
+    const t = arDashboard({ check: c, now: mnl('2026-12-11T12:00:00') });
+    assert.equal(t.not_in_hub, 3);
+    assert.deepEqual(t.lines.filter((l) => l.kind === 'not_in_hub').map((l) => l.delivery_no), ['819000104']);
+  });
+
+  it('none, or before the first reading: 0', () => {
+    assert.equal(arDashboard({ check: check({}), now: mnl('2026-12-16T12:00:00') }).not_in_hub, 0);
+    assert.equal(arDashboard({ check: check(BUSY.bills, { statement: null }), now: mnl('2026-12-16T12:00:00') }).not_in_hub, 0);
+  });
+});
+
 describe('GET /api/v1/dashboard/ar', () => {
   let server;
   let baseUrl;
@@ -270,7 +312,7 @@ describe('GET /api/v1/dashboard/ar', () => {
     const res = await fetch(baseUrl, { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(res.status, 200);
     const body = await res.json();
-    for (const k of ['today', 'reading', 'lines', 'matches', 'badge']) assert.ok(k in body, k);
+    for (const k of ['today', 'reading', 'lines', 'matches', 'badge', 'not_in_hub']) assert.ok(k in body, k);
     assert.ok(Array.isArray(body.lines));
   });
 });

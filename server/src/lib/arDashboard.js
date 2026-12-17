@@ -33,6 +33,9 @@
 //               and `old_from`, the moment it turns old with no new reading, so a copy
 //               held on the device stops being trusted on its own
 //   badge       the number of lines, only while the reading is ok
+//   not_in_hub  the AR bills still open to pay with no SIV, today's and yesterday's
+//               included (the line at the top of the tab, pointing to To enter); 0
+//               before the first reading
 
 const { comparePartnerKonnect, manilaDay, creditNotTakenOff } = require('./partnerKonnectCheck');
 const { listSivs, loadPartnerKonnectKept } = require('./sivList');
@@ -83,6 +86,9 @@ function readingState({ statement, daily, now }) {
 /** Still to pay as the AR shows it; with the paying state not known, on the statement. */
 const stillToPay = (b) => (b.payment ? b.payment.state === 'to_pay' : true);
 
+/** An AR bill with no SIV that is still open to pay: the Not in Hub lines, any day. */
+const openNotEntered = (check) => (check?.bills?.not_entered || []).filter((b) => b.open_to_pay);
+
 /** The lines, worst first. Pure. */
 function arLines({ check, credits = new Map() }) {
   const out = [];
@@ -106,8 +112,8 @@ function arLines({ check, credits = new Map() }) {
   for (const o of check.bills.others || []) {
     if (Number.isInteger(o.amount) && o.amount > 0) out.push({ kind: 'charge', day: o.doc_date, label: o.label, amount: o.amount });
   }
-  for (const b of check.bills.not_entered || []) {
-    if (b.open_to_pay && b.doc_date && b.doc_date < yesterday) {
+  for (const b of openNotEntered(check)) {
+    if (b.doc_date && b.doc_date < yesterday) {
       out.push({ kind: 'not_in_hub', day: b.doc_date, delivery_no: b.delivery_no, amount: b.total });
     }
   }
@@ -134,6 +140,7 @@ function arDashboard({ check, credits, daily = null, now }) {
     lines,
     matches: reading ? check.counts?.matches ?? 0 : 0,
     badge: reading?.state === 'ok' && lines.length ? lines.length : null,
+    not_in_hub: reading ? openNotEntered(check).length : 0,
   };
 }
 
