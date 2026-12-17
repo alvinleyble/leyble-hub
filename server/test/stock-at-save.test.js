@@ -11,7 +11,7 @@ process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgresql://localhost/l
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret-key-32-chars-minimum!!';
 
 const db = require('../src/db');
-const { orderStockNets, settleDeltas } = require('../src/lib/inventory');
+const { applyDeltaMap, orderStockNets, settleDeltas } = require('../src/lib/inventory');
 const { STOCK_START, countsStock } = require('../src/lib/stockStart');
 const orderRoutes = require('../src/routes/orders');
 const incomingRoutes = require('../src/routes/incoming');
@@ -236,6 +236,50 @@ describe('Stock is taken out when an order is saved (ADR 0028)', () => {
       assert.deepEqual([a.status, b.status].sort(), [200, 201]);
       assert.equal(a.body.id, b.body.id);
       assert.equal(await stockOf(p.id), 96);
+    });
+  });
+
+  describe('1b. Two saves at once that share a product', () => {
+    // Each save inserts its lines (their foreign key holds FOR KEY SHARE on the product
+    // until COMMIT) before it takes the stock out. Postgres's row-lock table: FOR UPDATE
+    // conflicts with KEY SHARE, FOR NO KEY UPDATE does not. So with both saves holding
+    // their lines, the stock lock must let the first through and make the second wait,
+    // never deadlock (40P01) the pair.
+    it('both take their stock out, one after the other', async () => {
+      const p = await createProduct(50);
+      const a = await db.connect();
+      const b = await db.connect();
+      const outcome = (promise) => promise.then(() => 'ok', (err) => err.code || err.message);
+      try {
+        const saveLines = async (c, qty) => {
+          await c.query('BEGIN');
+          const { rows: [o] } = await c.query(
+            `INSERT INTO orders (customer_id, status, order_type, total_amount, created_at, created_by)
+             VALUES ($1, 'pending', 'delivery', 0, NOW(), $2) RETURNING id`,
+            [testCustomerId, testUserId]
+          );
+          await c.query(
+            'INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES ($1, $2, $3, 100)',
+            [o.id, p.id, qty]
+          );
+          return o.id;
+        };
+        const orderA = await saveLines(a, 3);
+        const orderB = await saveLines(b, 4);
+        const opts = (orderId) => ({ actionType: 'order_fulfillment', reason: 'TEST concurrent save', userId: testUserId, orderId });
+        const first = outcome(applyDeltaMap(a, { [p.id]: -3 }, opts(orderA)));
+        const second = outcome(applyDeltaMap(b, { [p.id]: -4 }, opts(orderB)));
+        assert.equal(await first, 'ok');
+        await a.query('COMMIT');
+        assert.equal(await second, 'ok');
+        await b.query('COMMIT');
+        assert.equal(await stockOf(p.id), 43);
+      } finally {
+        await a.query('ROLLBACK').catch(() => {});
+        await b.query('ROLLBACK').catch(() => {});
+        a.release();
+        b.release();
+      }
     });
   });
 

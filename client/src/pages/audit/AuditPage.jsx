@@ -23,8 +23,8 @@ const ACTION_LABELS = {
   manual_adjustment: 'Manual Adjustment',
   restock:           'Restock',
   price_change:      'Price Change',
-  order_fulfillment: 'Order Fulfilled',
-  order_edit:        'Order Edit',
+  order_fulfillment: 'Order Sold',
+  order_edit:        'Order Edited',
   order_cancel:      'Order Cancelled',
   delivery_edit:     'Delivery Edited',
 };

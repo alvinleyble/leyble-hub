@@ -3,7 +3,7 @@
 // from the per-route copies that used to live in orders.js and incoming.js.
 //
 // `client` MUST be a transaction client (BEGIN already issued): the
-// SELECT … FOR UPDATE row lock, the stock UPDATE, and the audit INSERT have to
+// SELECT … FOR NO KEY UPDATE row lock, the stock UPDATE, and the audit INSERT have to
 // commit atomically.
 
 // Apply one stock delta to a product and log it. No-op when delta is 0.
@@ -15,7 +15,7 @@ async function applyStockDelta(
   if (delta === 0) return;
 
   const { rows: [product] } = await client.query(
-    'SELECT current_stock FROM products WHERE id = $1 FOR UPDATE',
+    'SELECT current_stock FROM products WHERE id = $1 FOR NO KEY UPDATE',
     [productId]
   );
   const newStock = Number(product.current_stock) + delta;
@@ -41,10 +41,16 @@ async function applyStockDelta(
 //
 // The three guarantees the per-product loop gave are each preserved deliberately:
 //
-//  • Lock ORDER. `ORDER BY id … FOR UPDATE` locks the rows in ascending id order — the
-//    LockRows node sits above the Sort, so it takes each lock as the sorted row reaches
-//    it. Concurrent transactions therefore still queue in the same order and cannot
-//    deadlock against each other, exactly as the old ascending-id loop ensured.
+//  • Lock ORDER. `ORDER BY id … FOR NO KEY UPDATE` locks the rows in ascending id order —
+//    the LockRows node sits above the Sort, so it takes each lock as the sorted row
+//    reaches it. Concurrent transactions therefore still queue in the same order and
+//    cannot deadlock against each other, exactly as the old ascending-id loop ensured.
+//    NO KEY UPDATE, not UPDATE: an order save or an SIV entry has already inserted its
+//    lines in the same transaction, and their foreign key to products holds FOR KEY SHARE
+//    on each product until COMMIT. FOR UPDATE conflicts with that, so two saves sharing a
+//    product would each wait on the other's lines; NO KEY UPDATE does not, and still
+//    serialises every stock writer against every other. It is the lock the UPDATE below
+//    takes anyway.
 //  • Arithmetic. The new stock is still computed in JS from the locked previous value and
 //    written as a literal, so the stored number and the audit row's `new_value` text are
 //    byte-for-byte what the loop produced.
@@ -66,7 +72,7 @@ async function applyDeltaMap(client, deltaMap, opts) {
     `SELECT id, current_stock FROM products
       WHERE id = ANY($1::int[])
       ORDER BY id
-        FOR UPDATE`,
+        FOR NO KEY UPDATE`,
     [ids]
   );
   const previousById = new Map(locked.map((r) => [Number(r.id), r.current_stock]));

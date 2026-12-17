@@ -112,8 +112,9 @@ than treating a passing run as "all correct".
   (`applyDeltaMap` in [server/src/lib/inventory.js](server/src/lib/inventory.js)) are all
   set-based over `unnest(...)` arrays — **never add a loop of `await client.query` over
   items or products to these paths.** `applyDeltaMap` still locks products in ascending id
-  order (`ORDER BY id … FOR UPDATE`, LockRows above Sort) and still computes the new stock
-  in JS, so the deadlock ordering and the audit rows are exactly what the loop wrote.
+  order (`ORDER BY id … FOR NO KEY UPDATE`, LockRows above Sort — NO KEY so it does not
+  conflict with the KEY SHARE the lines' foreign key already holds) and still computes the
+  new stock in JS, so the deadlock ordering and the audit rows are exactly what the loop wrote.
   `server/test/orders-edit-batching.test.js` fails if the shape regresses.
 
 ### Pricing and stock — the two rules that are invisible on screen
