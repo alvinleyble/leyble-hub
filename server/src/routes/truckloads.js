@@ -305,7 +305,8 @@ async function liveTruckloadOrRefuse(client, id) {
   return { t };
 }
 
-// PATCH /api/v1/incoming/truckloads/:id — the day the truck came. Its SIVs follow it.
+// PATCH /api/v1/incoming/truckloads/:id — the day the truck came. Its SIVs follow it, and
+// their stock follows a day moved across the start of stock counting (ADR 0028).
 // Does not touch the papers check, so a Complete truckload stays Complete. A day saved
 // here is a person's (migration 060): a reading of the AR never replaces it, even when
 // it is the day the truckload already had.
@@ -326,7 +327,7 @@ router.patch('/truckloads/:id', async (req, res, next) => {
         'UPDATE supplier_truckloads SET received_at = $1::date, updated_at = NOW() WHERE id = $2',
         [day, t.id]
       );
-      await syncTruckloadDay(client, t.id);
+      await syncTruckloadDay(client, t.id, req.user.id);
       await logTruckload(client, t.id, 'edited', `Truck came '${before}' → '${day}'`, req.user.id);
     }
     if (t.day_source && t.day_source !== 'person') {

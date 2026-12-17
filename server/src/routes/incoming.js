@@ -2,6 +2,7 @@ const express = require('express');
 const db = require('../db');
 const { requireAuth } = require('../middleware/auth');
 const { applyDeltaMap } = require('../lib/inventory');
+const { countsStock } = require('../lib/stockStart');
 const { parseDeliveryRef } = require('../lib/receiptNumbers');
 const { assertIssuableStation } = require('../lib/personNumbers');
 const { logActivity } = require('../lib/activityLog');
@@ -14,7 +15,7 @@ const {
 } = require('../lib/sivTotals');
 const {
   normalizeClientKey, normalizeTruckloadId, placeInTruckload, logTruckload, lockTruckload,
-  createTruckload, afterPapersChanged, truckloadLabels, allQueries,
+  createTruckload, afterPapersChanged, truckloadLabels, allQueries, stockForDayMoves,
 } = require('../lib/truckloads');
 const { loadPartnerKonnectCheck } = require('../lib/sivList');
 const { compactCheck } = require('../lib/partnerKonnectCheck');
@@ -906,16 +907,20 @@ router.post('/', async (req, res, next) => {
     await rememberSizes(client, returned, req.user.id);
     await rememberEmptiesDeposits(client, empties, req.user.id);
 
-    const deltas = {};
-    for (const r of rows) {
-      deltas[r.product_id] = (deltas[r.product_id] || 0) + Number(r.quantity_received);
+    // ADR 0028 — an SIV delivered before the start of stock counting (its truck's day,
+    // received_at) adds nothing: the count at the start already stands for it.
+    if (countsStock(delivery.received_at)) {
+      const deltas = {};
+      for (const r of rows) {
+        deltas[r.product_id] = (deltas[r.product_id] || 0) + Number(r.quantity_received);
+      }
+      await applyDeltaMap(client, deltas, {
+        actionType: 'restock',
+        reason:     siv ? `${deliveryName(delivery)} (${supplier_name})` : `Supplier delivery: ${supplier_name}`,
+        userId:     req.user.id,
+        deliveryId: delivery.id,
+      });
     }
-    await applyDeltaMap(client, deltas, {
-      actionType: 'restock',
-      reason:     siv ? `${deliveryName(delivery)} (${supplier_name})` : `Supplier delivery: ${supplier_name}`,
-      userId:     req.user.id,
-      deliveryId: delivery.id,
-    });
 
     const names = await productNameMap(client, rows.map((r) => r.product_id));
     await logActivity(client, {
@@ -1131,8 +1136,11 @@ router.patch('/:id', async (req, res, next) => {
       const after = describeLines(newRows, names);
       if (before !== after) changes.push(`Lines were: ${before}. Now: ${after}`);
 
-      await reconcileDeliveryStock(client, oldItems, newRows, delivery.id, req.user.id,
-        `${deliveryName(next_.delivery_no ? next_ : delivery)} corrected`);
+      // ADR 0028 — a correction of an SIV delivered before the start moves no stock.
+      if (countsStock(delivery.received_at)) {
+        await reconcileDeliveryStock(client, oldItems, newRows, delivery.id, req.user.id,
+          `${deliveryName(next_.delivery_no ? next_ : delivery)} corrected`);
+      }
     }
 
     if (newEmpties) {
@@ -1217,8 +1225,13 @@ router.delete('/:id', async (req, res, next) => {
       [delivery.id]
     );
 
-    await reconcileDeliveryStock(client, items, [], delivery.id, req.user.id,
-      `${deliveryName(delivery)} voided`);
+    // ADR 0028 — voiding an SIV delivered before the start of stock counting takes
+    // nothing back, whatever stock history it has: the count at the start stands for it.
+    const movesStock = countsStock(delivery.received_at);
+    if (movesStock) {
+      await reconcileDeliveryStock(client, items, [], delivery.id, req.user.id,
+        `${deliveryName(delivery)} voided`);
+    }
 
     await client.query(
       'UPDATE supplier_deliveries SET voided_at = NOW(), voided_by = $1 WHERE id = $2',
@@ -1227,7 +1240,9 @@ router.delete('/:id', async (req, res, next) => {
 
     await logActivity(client, {
       entityType: 'delivery', entityId: delivery.id, action: 'voided',
-      summary: `${deliveryName(delivery)} voided; the stock it added was taken back`,
+      summary: movesStock
+        ? `${deliveryName(delivery)} voided; the stock it added was taken back`
+        : `${deliveryName(delivery)} voided; stock not changed`,
       performedBy: req.user.id,
     });
     await logTruckload(client, delivery.truckload_id, 'siv_voided', `${deliveryName(delivery)} voided`, req.user.id);
@@ -1331,8 +1346,9 @@ router.post('/:id/reported', async (req, res, next) => {
 
 // POST /api/v1/incoming/:id/move — move an SIV to another truckload: `truckload_id`
 // for an existing one, or `new_truckload: true` for a new one (which is also how an SIV
-// is taken out of a truckload it does not belong to). Stock does not change. Kept in
-// the SIV's history and in both truckloads'. Needs a connection.
+// is taken out of a truckload it does not belong to). It takes the day of the truckload
+// it joins, and stock follows that day (ADR 0028). Kept in the SIV's history and in both
+// truckloads'. Needs a connection.
 router.post('/:id/move', async (req, res, next) => {
   let targetId = null;
   try {
@@ -1385,6 +1401,10 @@ router.post('/:id/move', async (req, res, next) => {
       'UPDATE supplier_deliveries SET truckload_id = $1, received_at = $2 WHERE id = $3',
       [to.id, to.received_at, delivery.id]
     );
+    const [restocked] = await stockForDayMoves(client, [{
+      id: delivery.id, delivery_no: delivery.delivery_no, voided_at: null,
+      was: delivery.received_at, received_at: to.received_at,
+    }], req.user.id);
 
     const name = deliveryName(delivery);
     await afterPapersChanged(client, from.id, `${name} moved away`, req.user.id);
@@ -1392,7 +1412,9 @@ router.post('/:id/move', async (req, res, next) => {
     const labels = await truckloadLabels(client, [from.id, to.id]);
     await logActivity(client, {
       entityType: 'delivery', entityId: delivery.id, action: 'moved',
-      summary: `${name} moved from ${labels.get(from.id)} to ${labels.get(to.id)}. Stock unchanged.`,
+      summary: `${name} moved from ${labels.get(from.id)} to ${labels.get(to.id)}. ${
+        !restocked ? 'Stock not changed.'
+          : countsStock(to.received_at) ? 'Its cases were added to stock.' : 'The stock it added was taken back.'}`,
       performedBy: req.user.id,
     });
     await logTruckload(client, from.id, 'siv_moved_out', `${name} moved to ${labels.get(to.id)}`, req.user.id);

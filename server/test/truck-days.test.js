@@ -281,4 +281,29 @@ describe('the truck\'s day — routes', () => {
     assert.equal(again.status, 200);
     assert.deepEqual(await truck(a.truckload_id), { day_source: 'person', day: '2026-12-03', guess: '2026-12-09', ar: '2026-12-08' });
   });
+
+  it('the AR moving a guessed day across 12am Dec 7, 2026 adds a live SIV\'s cases or takes them back; a voided one moves nothing', async () => {
+    const stock = async () => Number((await db.query('SELECT current_stock FROM products WHERE id = $1', [productId])).rows[0].current_stock);
+    const deltas = async (id) => (await db.query(
+      'SELECT delta FROM inventory_audit_logs WHERE related_delivery_id = $1 ORDER BY id', [id]
+    )).rows.map((r) => Number(r.delta));
+
+    const start = await stock();
+    const earlyLoad = loadNo();
+    const early = await postSiv({ load_no: earlyLoad, received_at: '2026-12-06', day_source: 'guess' });
+    const earlyVoided = await postSiv({ load_no: earlyLoad, received_at: '2026-12-06', day_source: 'guess' });
+    const late = await postSiv({ load_no: loadNo(), received_at: '2026-12-08', day_source: 'guess' });
+    assert.equal(earlyVoided.truckload_id, early.truckload_id);
+    assert.equal(await stock(), start + 2, 'only the SIV from Dec 7 on added its 2 cases');
+    assert.equal((await call(`/incoming/${earlyVoided.id}`, { method: 'DELETE' })).status, 204);
+    assert.equal(await stock(), start + 2);
+
+    await read([bill(early.delivery_no, '12/07/26'), bill(late.delivery_no, '12/06/26')]);
+    assert.equal((await truck(early.truckload_id)).day, '2026-12-07');
+    assert.equal((await truck(late.truckload_id)).day, '2026-12-06');
+    assert.deepEqual(await deltas(early.id), [2], 'moved to the start: its cases are added');
+    assert.deepEqual(await deltas(late.id), [2, -2], 'moved before the start: they are taken back');
+    assert.deepEqual(await deltas(earlyVoided.id), [], 'voided: nothing');
+    assert.equal(await stock(), start + 2);
+  });
 });

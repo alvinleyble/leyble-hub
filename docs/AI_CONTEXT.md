@@ -67,8 +67,9 @@ docs/                   ← you are here
   [order-lifecycle](architecture/order-lifecycle.md).
 - **Stock changes go through `lib/inventory.js` only**, always inside a transaction, always
   logging an audit row. Don't `UPDATE products.current_stock` directly elsewhere.
-- **Stock deducts at dispatch, not at save** ([ADR 0012](adr/0012-stock-deducts-at-dispatch-not-at-save.md)):
-  `pending → in_transit` for delivery, `pending → completed` for pickup.
+- **Stock is taken out when an order is saved** ([ADR 0028](adr/0028-stock-taken-out-when-an-order-is-saved.md),
+  superseding ADR 0012's deduction at dispatch): given back on cancel, an edit moves the
+  difference, no stage moves it. Nothing from before 12am Dec 7, 2026 moves stock again.
 - **Customer types are `regular`, `wholesaler`, `discounted`, `markup`** (migration 034).
   These are purely descriptive labels for the owners ([ADR 0009](adr/0009-custom-pricing-derived-from-saved-prices.md));
   custom pricing is derived dynamically from saved prices in `customer_product_prices`, not from customer type tags.

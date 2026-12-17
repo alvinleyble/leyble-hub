@@ -26,6 +26,7 @@ import {
   applyEmptiesDeposits, deliveryToSiv, emptyLine, filledLines, formAmount, formToPayload, formTotals, lineWorkedOut,
   removeLine as removeFormLine, stockedCases, sivToFormState, unmatchedLines, validateSivForm, withFullRows,
 } from './sivForm.js';
+import { countsStock } from '../../utils/stockStart.js';
 
 const INPUT = `w-full h-12 px-3 border border-slate-300 rounded-lg text-base text-slate-900 bg-white
                focus:outline-none focus:ring-2 focus:ring-blue-600`;
@@ -43,8 +44,9 @@ const dayOf = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v) : new Da
  * truckload with no other truckload holding the number, it stays, and the truckload
  * carries the new number. A truckload a move leaves with no live SIV is not shown on
  * the list (IncomingPage shownOnList); a load manifest stored by an older build does
- * not keep it there. Stock never changes on a move. Returns the truckload id it ended
- * on, or null when it stayed.
+ * not keep it there. A move changes stock only when the truckload it joins came on the
+ * other side of 12am Dec 7, 2026 (ADR 0028). Returns the truckload id it ended on, or
+ * null when it stayed.
  */
 export async function followLoadNo({ delivery, loadNo, truckloads = [], current = null, post }) {
   const from = { id: delivery.truckload_id };
@@ -226,7 +228,7 @@ export default function DeliveryFormModal({
         const name = payload.delivery_no ? `SIV ${payload.delivery_no}` : 'Entry';
         addToast(movedTo
           ? `${name} corrected and moved to the truckload of Load No ${payload.load_no || '—'}.`
-          : `${name} corrected; stock updated.`, 'success');
+          : countsStock(ownDay) || countsStock(day) ? `${name} corrected; stock updated.` : `${name} corrected. Stock not changed.`, 'success');
         onSaved({ movedTo });
         return;
       }
@@ -248,7 +250,7 @@ export default function DeliveryFormModal({
       }
       addToast(
         synced
-          ? `SIV ${payload.delivery_no} confirmed. Stock is up.`
+          ? `SIV ${payload.delivery_no} confirmed. ${countsStock(day) ? 'Stock is up.' : 'Stock not changed.'}`
           : `SIV ${payload.delivery_no} saved on this device (${deliveryRef}) · will sync when connected.`,
         'success'
       );

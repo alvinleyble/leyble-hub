@@ -233,17 +233,18 @@ describe('request-key idempotency on order mutations (migration 050)', () => {
   });
 
   it('keeps an items edit exactly once, stock included', async () => {
-    const order = await createOrder();
-    const dispatched = await call(order.id, '/status', {
-      body: { status: 'in_transit', expected_status: 'pending', revision: order.revision },
+    // Saved through the route, so it holds its 2 cases out (ADR 0028).
+    const saved = await call('', '', {
+      body: { customer_id: customerId, items: [{ product_id: productId, quantity: 2, unit_price: 100 }] },
     });
-    assert.equal(dispatched.status, 200);
+    assert.equal(saved.status, 201);
+    const order = saved.body;
 
     const beforeStock = await stockOf();
     const key = nextKey();
     const body = {
       items: [{ product_id: productId, quantity: 5, unit_price: 100 }],
-      revision: dispatched.body.revision,
+      revision: order.revision,
       request_key: key,
     };
 
@@ -295,7 +296,7 @@ describe('request-key idempotency on order mutations (migration 050)', () => {
 
     const first = await call(order.id, '/status', { body });
     assert.equal(first.status, 200);
-    assert.equal(await stockOf(), beforeStock - 2);
+    assert.equal(await stockOf(), beforeStock, 'dispatching moves no stock (ADR 0028)');
 
     // The outbox re-sends the same record after a lost response. Without the key the
     // state machine answers 422 ("cannot go pending → in_transit", it is already
@@ -307,7 +308,7 @@ describe('request-key idempotency on order mutations (migration 050)', () => {
     const stored = await storedOrder(order.id);
     assert.equal(stored.status, 'in_transit');
     assert.equal(stored.revision, first.body.revision);
-    assert.equal(await stockOf(), beforeStock - 2, 'stock deducted once');
+    assert.equal(await stockOf(), beforeStock, 'and the replay moves none either');
     assert.equal(await activityCount(order.id, 'status_changed'), 1);
   });
 

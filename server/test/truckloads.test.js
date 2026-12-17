@@ -432,7 +432,7 @@ describe('truckloads — routes', () => {
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.siv.truckload_id, b.t);
     assert.deepEqual([await stock(productIds[0]), await stock(productIds[1])], before, 'stock does not change');
-    assert.ok(r.body.siv.history.some((h) => h.action === 'moved' && /Stock unchanged/.test(h.summary)));
+    assert.ok(r.body.siv.history.some((h) => h.action === 'moved' && /Stock not changed\./.test(h.summary)));
     assert.ok((await history(a.t)).some((h) => h.action === 'siv_moved_out'));
     assert.ok((await history(b.t)).some((h) => h.action === 'siv_moved_in'));
     assert.equal((await truckload(a.t)).sivs.length, 1);
@@ -521,13 +521,13 @@ describe('truckloads — routes', () => {
     // Device A: an SIV of this truck, in a truckload it started blind.
     const a = await postSiv(siv({
       truckload_key: `tl-dev-a-${stamp}`, truckload_number: `000${ship}`, load_no: `000${ship}`,
-      request_key: `siv-dev-a2-${stamp}`, received_at: '2026-12-06',
+      request_key: `siv-dev-a2-${stamp}`, received_at: '2026-12-08',
       items: [{ product_id: productIds[0], article_no: a1, cases: 7, unit_price: '100.00' }],
     }));
     // Device B: the same truck's manifest, then the SAME SIV typed again, in its own blind truckload.
     const bManifest = await postManifest(manifest({
       shipment_no: ship, truckload_key: `tl-dev-b-${stamp}`, truckload_number: ship,
-      request_key: `man-dev-b-${stamp}`, received_at: '2026-12-06', lines: [{ article_no: a1, cases: 7 }],
+      request_key: `man-dev-b-${stamp}`, received_at: '2026-12-08', lines: [{ article_no: a1, cases: 7 }],
     }));
     const bSiv = await postSiv(siv({
       delivery_no: a.body.delivery_no, truckload_key: `tl-dev-b-${stamp}`, truckload_number: ship,
@@ -563,7 +563,7 @@ describe('truckloads — routes', () => {
     assert.notEqual(alone.body.truckload_id, m.body.truckload_id, 'no Load No: a truckload of its own');
     const before = await stock(productIds[1]);
     const old = await postSiv({
-      supplier_name: 'TEST other supplier', received_at: '2026-12-01',
+      supplier_name: 'TEST other supplier', received_at: '2026-12-08',
       items: [{ product_id: productIds[1], quantity_received: 2.5, unit_cost: 90 }],
     });
     assert.equal(old.status, 201);
