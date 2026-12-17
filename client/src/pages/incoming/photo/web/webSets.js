@@ -266,17 +266,17 @@ export async function fetchWebPhoto(photoId) {
 const photoIdsOf = (pages) => [...new Set(pages.map((pg) => pg.photo_id).filter(Boolean))];
 
 /**
- * Throw one photo of the set away, on the server, now. The set's photo count comes down
- * with it, so no device ever lists the set as still arriving for want of it.
+ * Throw one photo of the set away, on the server, now. The server lowers the set's photo
+ * count in the same call (DELETE /incoming/photos/:id?set_count=lower), so no device ever
+ * lists the set as still arriving for want of it, and a retry after no answer changes
+ * nothing more.
  * @returns {Promise<object>} the session without the page
  */
 export async function removeWebPage(session, pageId) {
   const page = session.pages.find((p) => p.id === pageId);
   if (!page) return session;
-  await io.request(`/incoming/photos/${page.photo_id}`, { method: 'DELETE' });
-  const next = rebuild({ ...session, pages: session.pages.filter((p) => p.id !== pageId) });
-  await post('/incoming/photo-sets', { client_key: session.set.key, photo_count: next.pages.length }).catch(() => {});
-  return next;
+  await io.request(`/incoming/photos/${page.photo_id}?set_count=lower`, { method: 'DELETE' });
+  return rebuild({ ...session, pages: session.pages.filter((p) => p.id !== pageId) });
 }
 
 /**

@@ -820,7 +820,7 @@ Every V1 screen now works blind. What a future session most needs to know:
 - **Saving a custom price is offline-capable in ONE of its two entry points.** The combined
   "Save as Customer Defaults?" prompt at the end of a sale (`persistDefaultsSave` in
   `OrderCreateModal.jsx`) enqueues; the Customers module's standalone *Add Custom Price*
-  (`handleSetPrice` in `CustomerDetailPanel.jsx`) is a bare `api.post` and fails blind, as
+  (`handleSetPrice` in `CustomerDetailPanel.jsx`) is a bare `api.post` on a tablet and fails blind, as
   do that panel's price list and its product picker. Do not read ADR 0015 §7 as covering
   both — it used to claim that, and the claim was false. Open work, criterion 8.4.
 - **Before filing an offline bug, read the Known Gaps table** at the end of

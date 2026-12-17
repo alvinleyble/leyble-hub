@@ -101,7 +101,14 @@ entered only there: whoever took them had to be the one to enter them.
    of the set to send, and it does not ask again about a paper the server looked at and
    kept. The check costs the same number of queries however many papers are asked about.
    The server lowers the set's photo count by the photos taken out, and the device holding
-   the set stops counting them too, so the two never disagree.
+   the set stops counting them too, so the two never disagree. A photo the website's
+   review removes (`DELETE /incoming/photos/:id?set_count=lower`) lowers the count of every
+   open set it was in, in the same transaction, so a set never reads as still arriving for
+   want of it (fixed 2026-12-17: the website used to lower it in a second call whose
+   failure was dropped); a photo already gone lowers nothing. A tablet's own removal sends
+   no `set_count` and leaves the count alone: the tablet taking the set says its count
+   itself, and a second lowering would let the set read as complete while still being
+   photographed.
 
 ## Consequences
 

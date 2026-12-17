@@ -114,7 +114,18 @@ the rest is recorded so later pieces start from it.
    prices) resolves from the answer just received. A save that does not reach the server
    fails on the spot with **"No connection. Nothing was saved."**; one that timed out, which
    may have landed, says **"No answer from the server. Try again."**; a refusal shows the
-   server's own reason. "Not reached" is the browser's own network failure, or the
+   server's own reason. Trying again is safe: a save with no answer, or answered with a
+   5xx, keeps its retry key until the server saves or refuses it (`sendNow` in
+   `offline/outbox.js`, `holdWebsiteSaveKey` in `offline/intentKeys.js`), so Save pressed
+   again goes under the same key and the server answers with what the first try made — one
+   customer, person, price row or SIV, never two (fixed 2026-12-17: each try used to get a
+   new key). The Customers panel's Add Custom Price goes the same way on the website only;
+   on a tablet it is still the bare post it was. A custom price's held key is dropped once a
+   different price for the same customer, product and order type is sent, so setting the
+   first price again after it appends a new row rather than answering with the older one. `POST /customers`, `/personnel`
+   and `/customers/:id/prices` recognise a spent key for this (`createOnce` in
+   `server/src/lib/idempotency.js`), as `/products`, `/incoming` and the order routes
+   already did. "Not reached" is the browser's own network failure, or the
    forwarder's `502` with `code: 'hub_unreachable'` (it could not reach the Hub's server), or
    a 502/503 with no Hub answer in it (the host answering for a stopped server). Nothing on
    the website offers what cannot happen there: no connection light or waiting count
@@ -286,7 +297,10 @@ the rest is recorded so later pieces start from it.
   stop, "AR readings have stopped. Type the AR login again in Settings." Where the server
   has the reading off, "AR reading is off on this server." and no button.
 - **The login is typed in Settings > AR daily reading,** which shows and works on the
-  website as on the tablet; nothing was changed there.
+  website as on the tablet. Saving it while a reading is running (a Read now, the day's
+  own, an earlier save's) is refused with "A reading is running." and the login stays as
+  it was, so the save never makes a second sign-in beside a running one (ADR 0021's "One
+  reading at a time").
 - **The server's side** is ADR 0021's amendment: from a website request only, one reading
   at a time, recorded as started by Read now with who asked, never the day's own reading.
 
@@ -441,8 +455,9 @@ the rest is recorded so later pieces start from it.
 - **On the website a page with no reading is its own form.** A two-page SIV whose pages
   both have no reading opens as two empty forms: type it in one and leave the other out
   (its photo is then thrown away when the set closes, not kept with the SIV).
-- **A save that got no answer may still have landed.** Confirm again and the server refuses
-  the SIV as already entered, which is the truth.
+- **A save that got no answer may still have landed.** Confirm again and it goes under the
+  same retry key, so the server answers with the SIV the first try entered and the save
+  shows as done; a different SIV with that Delivery No. is still refused as already entered.
 - **Signing in on the website signs that account out of its tablet** (ADR 0017 #8). The tablet
   is asked to sign in again on its next request; nothing it holds is lost.
 - **A tab left open runs the code it loaded** until it is reloaded. The server lets it through

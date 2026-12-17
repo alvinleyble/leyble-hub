@@ -5,6 +5,9 @@ import { isSimulatedOffline } from '../config/features';
 import { markOffline, probeReachability, checkIsOnline } from './status';
 import { handleDrainCompletion, handleDrainCompletionWith } from './drainNotifier.js';
 import { newRequestKey } from './requestKeys.js';
+import {
+  websiteSaveSignature, websiteSaveSlot, heldWebsiteSaveKey, holdWebsiteSaveKey, forgetWebsiteSaveKey,
+} from './intentKeys.js';
 import { putOrderSnapshot, getReceipt } from './receiptHistory.js';
 import { WEBSITE, websiteSaveFailure } from '../config/website.js';
 
@@ -808,6 +811,14 @@ async function runDrainPass() {
 // stored, so there is nothing to wait, retry or show as waiting. A `ref()` to an earlier
 // write of the same save (a customer, then her price) resolves from what that write's
 // answer said, held in memory for this page only.
+//
+// A save that got no answer ("No answer from the server. Try again.") may still have
+// landed. Its key is held (intentKeys.js holdWebsiteSaveKey) until the server saves or
+// refuses it, so Save pressed again goes under the same key and the server answers with
+// what the first try made instead of making it twice. Only a success or a refusal (4xx)
+// forgets it: a 5xx says nothing about whether the earlier try landed. A custom price's
+// key is also dropped once a different price for the same customer, product and order
+// type is sent (intentKeys.js websiteSaveSlot): the older one is no longer the price in force.
 
 let websiteNextId = 0;
 const websiteRefs = new Map();
@@ -827,7 +838,15 @@ async function sendNow(record) {
       endpoint,
     );
   }
-  const body = withRequestKey(record, await resolvePayload(record.payload, lookup));
+  const resolved = await resolvePayload(record.payload, lookup);
+  // Only a body that carries the key (withRequestKey: a POST) has one to hold.
+  const signature = withRequestKey(record, resolved) !== resolved
+    ? websiteSaveSignature(record.method, endpoint, resolved)
+    : null;
+  const slot = signature ? websiteSaveSlot(endpoint, resolved) : null;
+  const requestKey = (signature && heldWebsiteSaveKey(signature, slot)) || record.request_key;
+  const keyed = { ...record, request_key: requestKey };
+  const body = withRequestKey(keyed, resolved);
 
   let response;
   try {
@@ -837,13 +856,21 @@ async function sendNow(record) {
     const existing = duplicateProduct(record, err);
     if (existing && isSameProduct(record.payload, existing)) response = existing;
     else if (record.method === 'DELETE' && err.status === 404) response = null;
-    else throw websiteSaveFailure(err);
+    else {
+      const failure = websiteSaveFailure(err);
+      // A refusal (4xx) settles the save. Anything else (no answer, the site's own "not
+      // reached", a 5xx) may have come after it landed, so its next try keeps this key.
+      if (failure?.status >= 400 && failure.status < 500) forgetWebsiteSaveKey(signature);
+      else holdWebsiteSaveKey(signature, requestKey, slot);
+      throw failure;
+    }
   }
+  forgetWebsiteSaveKey(signature);
 
   if (response && typeof response === 'object' && response.id !== undefined) {
     websiteRefs.set(record.id, { id: response.id });
   }
-  const sent = { ...record, sent: true, response };
+  const sent = { ...keyed, sent: true, response };
   const snapshot = orderSnapshotFrom(record, response);
   notifyOutboxListeners({ type: 'drain', sent: 1, failed: 0, waiting: 0 });
   // The screens that refresh when a drain sends something hear this one too. Only the
