@@ -8,7 +8,7 @@ import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { api } from '../src/api/client.js';
 import { AuthProvider, __setIsNativeForTest } from '../src/context/AuthContext.jsx';
 import { ToastProvider } from '../src/components/ui/Toast.jsx';
-import { markOnline } from '../src/offline/status.js';
+import { markOnline, markOffline } from '../src/offline/status.js';
 import { refreshApp, useRefreshListener, REFRESH_EVENT } from '../src/offline/refresh.js';
 import { useAppRefresh } from '../src/components/layout/useAppRefresh.js';
 import { usePullToRefresh, shouldIgnorePull, PULL_THRESHOLD } from '../src/components/layout/usePullToRefresh.js';
@@ -106,15 +106,15 @@ test('useRefreshListener: calls the latest handler and hands its promise to the 
 
 // ── Feedback: quiet on success, speaks when offline or failed ─────────────────
 
-function RefreshHarness() {
-  const { refresh, refreshing } = useAppRefresh();
+function RefreshHarness({ website }) {
+  const { refresh, refreshing } = useAppRefresh({ website });
   return h('div', null,
     h('button', { type: 'button', onClick: refresh, 'data-testid': 'go' }, 'go'),
     refreshing ? h('span', { 'data-testid': 'busy' }, 'busy') : null);
 }
 
-async function runHarnessRefresh() {
-  const view = render(h(ToastProvider, null, h(RefreshHarness)));
+async function runHarnessRefresh({ website } = {}) {
+  const view = render(h(ToastProvider, null, h(RefreshHarness, { website })));
   view.click(view.container.querySelector('[data-testid="go"]'));
   assert.ok(view.container.querySelector('[data-testid="busy"]'), 'spinner shows while refreshing');
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 450)); });
@@ -133,6 +133,23 @@ test('useAppRefresh: offline says so', async () => {
   const view = await runHarnessRefresh();
   assert.match(view.text(), /offline/i);
   view.unmount();
+});
+
+// ADR 0027 #15 — the website has nothing saved to show. The screen that reloaded says its
+// own line when its read failed; the refresh itself never says the tablet's sentence.
+test('useAppRefresh on the website: offline, it does not say the tablet\'s "saved on this tablet"', async () => {
+  setOnLine(false);
+  const view = await runHarnessRefresh({ website: true });
+  assert.doesNotMatch(view.text(), /offline|tablet/i);
+  view.unmount();
+});
+
+test('useAppRefresh on the website: one failed request does not make a later refresh say it is offline', async () => {
+  // What a request that never reached the server leaves behind (api/client.js).
+  markOffline();
+  const website = await runHarnessRefresh({ website: true });
+  assert.doesNotMatch(website.text(), /offline|tablet/i);
+  website.unmount();
 });
 
 test('useAppRefresh: a broken refresh says it failed', async () => {

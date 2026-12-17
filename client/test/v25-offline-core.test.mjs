@@ -524,6 +524,34 @@ test('REGRESSION: queueReceiptPrinted does not mutate the caller\'s order refere
   assert.ok(returned.pending_receipt_printed_at, 'the caller must be handed the updated record instead');
 });
 
+// With no copy of the order held (always so on the website, ADR 0027 #15), the tag is
+// worked out from the caller's own order. That object is a screen's state: a tag that
+// then fails to send must not leave the screen saying the order was printed.
+test('REGRESSION: queueReceiptPrinted does not mutate the caller\'s order when no copy of it is held', async () => {
+  await registerStation(1);
+
+  const unheld = (receipt_number) => ({
+    receipt_number,
+    status: 'pending',
+    items: [{ product_id: 1, quantity: 1, unit_price: 100 }],
+    total_amount: 100,
+    created_at: new Date().toISOString(),
+    pending_receipt_printed_at: null,
+    delivered_receipt_printed_at: null,
+  });
+
+  const first = unheld('1-00003');
+  assert.equal(await getReceipt('1-00003'), null, 'no copy held');
+  const pending = await queueReceiptPrinted({ order: first, phase: 'pending', profileKey: 'josie' });
+  assert.equal(first.pending_receipt_printed_at, null, 'the pending tag is not written onto the caller\'s order');
+  assert.ok(pending.pending_receipt_printed_at, 'the tagged order is the one handed back');
+
+  const second = unheld('1-00004');
+  const delivered = await queueReceiptPrinted({ order: second, phase: 'delivered', profileKey: 'josie' });
+  assert.equal(second.delivered_receipt_printed_at, null, 'nor the delivered tag');
+  assert.ok(delivered.delivered_receipt_printed_at);
+});
+
 test('unsynced order in outbox can be edited or discarded on device (D3)', async () => {
   await registerStation(1);
 

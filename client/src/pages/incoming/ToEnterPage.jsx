@@ -32,6 +32,7 @@ import { makeFindDuplicate } from './findDuplicate.js';
 import { fmtDay } from './TruckloadDialogs.jsx';
 import { plural } from './truckloadStatus.js';
 import { WEBSITE, WEBSITE_NO_CONNECTION_READ_MESSAGE } from '../../config/website.js';
+import useLatestRead from '../../utils/useLatestRead.js';
 import { openWebSet, throwAwayWebSet } from './photo/web/webSets.js';
 import WebSetScreen from './photo/web/WebSetScreen.jsx';
 
@@ -231,11 +232,14 @@ function WebToEnterPage({ now: nowProp } = {}) {
   const [opened, setOpened] = useState(null); // the set's session (webSets.js)
   const { isOnline } = useOfflineStatus();
   const ctx = useEnteringContext();
+  const startRead = useLatestRead();
 
   const load = useCallback(async () => {
+    const isLatest = startRead();
     const out = await loadToEnter().catch(() => null);
-    if (out) setList(out);
-  }, []);
+    if (!out || ((out.fromCache || out.error) && !isLatest())) return;
+    setList(out);
+  }, [startRead]);
   useEffect(() => {
     load();
     const timer = setInterval(() => { if (checkIsOnline()) load(); }, LIST_REFRESH_MS);
@@ -268,15 +272,19 @@ function WebToEnterPage({ now: nowProp } = {}) {
 
   const groups = list ? byDay(list.sets) : [];
   const n = list?.sets.length || 0;
+  // The one line a failed read left when no copy is held, shown where the list would be.
+  const loadError = list?.error ? list.error.message || 'Failed to load the photos.' : '';
 
   return (
     <Page>
       <BackLink onClick={() => navigate('/incoming')} className="mb-1">Incoming Supplies</BackLink>
-      <PageHeader title={`To enter${list ? ` (${n})` : ''}`} />
+      <PageHeader title={`To enter${list && !loadError ? ` (${n})` : ''}`} />
       {list?.fromCache && <OfflineBanner cachedAt={list.cachedAt} />}
 
       {!list ? (
         <div className="flex items-center justify-center h-64"><Spinner size="lg" /></div>
+      ) : loadError ? (
+        <p role="alert" data-testid="toenter-load-error" className="text-center text-slate-700 text-base py-20">{loadError}</p>
       ) : n === 0 ? (
         <p className="text-center text-slate-600 text-base py-20" data-testid="toenter-empty">Nothing to enter.</p>
       ) : (

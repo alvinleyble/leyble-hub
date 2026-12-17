@@ -443,8 +443,9 @@ const readAheadReady = (ahead, photos) => {
  */
 export async function loadToEnter() {
   await mirrorSessions().catch(() => {});
+  let error = null; // the server's list failed and no copy of it is held
   const [held, recs, dev, ahead] = await Promise.all([
-    loadWithCache(PHOTO_SETS_CACHE, () => api.get('/incoming/photo-sets')).catch(() => null),
+    loadWithCache(PHOTO_SETS_CACHE, () => api.get('/incoming/photo-sets')).catch((err) => { error = err; return null; }),
     listRecords(),
     deviceKey(),
     listPrepared().catch(() => []),
@@ -494,6 +495,7 @@ export async function loadToEnter() {
     keptForYears: typeof data?.kept_for_years === 'boolean' ? data.kept_for_years : await photosKeptForYears(),
     fromCache: Boolean(held?.fromCache),
     cachedAt: held?.cachedAt || null,
+    error,
   };
 }
 

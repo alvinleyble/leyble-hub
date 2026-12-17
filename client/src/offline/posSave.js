@@ -271,7 +271,7 @@ export async function queueReceiptPrinted({ order, phase = 'pending', profileKey
   const printedAt = new Date().toISOString();
   let updatedOrder = order;
   if (order.receipt_number) {
-    const local = (await getReceipt(order.receipt_number)) || order;
+    const local = { ...((await getReceipt(order.receipt_number)) || order) };
     if (phase === 'pending') {
       local.pending_receipt_printed_at = printedAt;
     } else {

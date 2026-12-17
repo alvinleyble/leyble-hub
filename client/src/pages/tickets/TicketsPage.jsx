@@ -14,9 +14,11 @@ import TicketFormModal from './TicketFormModal';
 import TicketDetailPanel from './TicketDetailPanel';
 import { orderRefFromId, keepRefsWhole } from '../../utils/orderRef';
 import { loadWithCache, TICKETS_CACHE } from '../../offline/backOfficeCache.js';
+import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 import { checkIsOnline } from '../../offline/status.js';
 
-export default function TicketsPage() {
+export default function TicketsPage({ website = WEBSITE } = {}) {
   const { addToast } = useToast();
 
   const [tickets, setTickets]     = useState([]);
@@ -27,6 +29,10 @@ export default function TicketsPage() {
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt]   = useState(null);
   const [unreachable, setUnreachable] = useState(false);
+  // The website only: the one line a failed read left when no copy is held, shown where
+  // the list would be.
+  const [loadError, setLoadError] = useState('');
+  const startRead = useLatestRead();
 
   // ADR 0015 §9 — tickets are readable offline from a quietly-kept copy.
   //
@@ -38,21 +44,26 @@ export default function TicketsPage() {
   // line dropped.
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
     return loadWithCache(TICKETS_CACHE, () => api.get('/tickets'))
       .then(({ data, fromCache: cached, cachedAt: at }) => {
+        if (website && cached && !isLatest()) return;
         setTickets(Array.isArray(data) ? data : []);
         setFromCache(cached);
         setUnreachable(cached);
         setCachedAt(at);
+        setLoadError('');
       })
-      .catch(() => {
+      .catch((err) => {
+        if (website && !isLatest()) return;
         // Nothing live and nothing held. Still offline, so the mutation gate below has
         // to hold — a first-run tablet must not offer an action that cannot work.
         setUnreachable(true);
-        addToast('Offline and this device has no tickets saved yet — connect once to set it up.', 'error');
+        if (website) setLoadError(err?.message || 'Failed to load tickets.');
+        else addToast('Offline and this device has no tickets saved yet — connect once to set it up.', 'error');
       })
-      .finally(() => { if (!silent) setLoading(false); });
-  }, [addToast]);
+      .finally(() => { if (website ? isLatest() : !silent) setLoading(false); });
+  }, [addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -125,6 +136,8 @@ export default function TicketsPage() {
         <div className="flex items-center justify-center h-64">
           <Spinner size="lg" />
         </div>
+      ) : loadError ? (
+        <p role="alert" data-testid="tickets-load-error" className="text-center text-slate-700 text-base py-20">{loadError}</p>
       ) : visibleTickets.length === 0 ? (
         <p className="text-center text-slate-500 text-base py-20">
           {statusFilter === 'pending'
