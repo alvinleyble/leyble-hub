@@ -97,8 +97,11 @@ the order is saved — the owner chose the second, with a fresh start:
   nothing in its place. Those words are the only app change, so the tablets need an update
   for them to match; the rule itself is entirely on the server.
 - An SIV's day can move after it is entered (its truckload's day corrected, the AR's Doc. Date,
-  moving it to another truckload). Stock follows the day the SIV had when it was entered,
-  corrected or voided; a day moved across the start in between is not re-settled. A second run
-  of the recount would settle it, at the cost of any count typed by hand since the first.
+  moving it to another truckload). An SIV counts by its delivery date, so a live SIV whose day
+  moves from before the start to on or after it adds the cases its entry would have added, and
+  one whose day moves the other way takes them back, each logged against the SIV like its other
+  movements. A day that stays on one side moves nothing and a voided SIV moves nothing. It is a
+  plain add or take-back of the SIV's stocked cases, not a settle against its stock history: a
+  history from before the start is already counted in the 500.
 - Orders and SIVs from before the start keep whatever stock history they have; it is simply
   never acted on again, and the 500 row at the start sets the count past it.

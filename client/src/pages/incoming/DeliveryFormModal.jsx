@@ -227,7 +227,7 @@ export default function DeliveryFormModal({
         const name = payload.delivery_no ? `SIV ${payload.delivery_no}` : 'Entry';
         addToast(movedTo
           ? `${name} corrected and moved to the truckload of Load No ${payload.load_no || '—'}.`
-          : countsStock(ownDay) ? `${name} corrected; stock updated.` : `${name} corrected. Stock not changed.`, 'success');
+          : countsStock(day) ? `${name} corrected; stock updated.` : `${name} corrected. Stock not changed.`, 'success');
         onSaved({ movedTo });
         return;
       }

@@ -15,7 +15,7 @@ const {
 } = require('../lib/sivTotals');
 const {
   normalizeClientKey, normalizeTruckloadId, placeInTruckload, logTruckload, lockTruckload,
-  createTruckload, afterPapersChanged, truckloadLabels, allQueries,
+  createTruckload, afterPapersChanged, truckloadLabels, allQueries, stockForDayMoves,
 } = require('../lib/truckloads');
 const { loadPartnerKonnectCheck } = require('../lib/sivList');
 const { compactCheck } = require('../lib/partnerKonnectCheck');
@@ -1346,8 +1346,9 @@ router.post('/:id/reported', async (req, res, next) => {
 
 // POST /api/v1/incoming/:id/move — move an SIV to another truckload: `truckload_id`
 // for an existing one, or `new_truckload: true` for a new one (which is also how an SIV
-// is taken out of a truckload it does not belong to). Stock does not change. Kept in
-// the SIV's history and in both truckloads'. Needs a connection.
+// is taken out of a truckload it does not belong to). It takes the day of the truckload
+// it joins, and stock follows that day (ADR 0028). Kept in the SIV's history and in both
+// truckloads'. Needs a connection.
 router.post('/:id/move', async (req, res, next) => {
   let targetId = null;
   try {
@@ -1400,6 +1401,10 @@ router.post('/:id/move', async (req, res, next) => {
       'UPDATE supplier_deliveries SET truckload_id = $1, received_at = $2 WHERE id = $3',
       [to.id, to.received_at, delivery.id]
     );
+    const [restocked] = await stockForDayMoves(client, [{
+      id: delivery.id, delivery_no: delivery.delivery_no, voided_at: null,
+      was: delivery.received_at, received_at: to.received_at,
+    }], req.user.id);
 
     const name = deliveryName(delivery);
     await afterPapersChanged(client, from.id, `${name} moved away`, req.user.id);
@@ -1407,7 +1412,9 @@ router.post('/:id/move', async (req, res, next) => {
     const labels = await truckloadLabels(client, [from.id, to.id]);
     await logActivity(client, {
       entityType: 'delivery', entityId: delivery.id, action: 'moved',
-      summary: `${name} moved from ${labels.get(from.id)} to ${labels.get(to.id)}. Stock unchanged.`,
+      summary: `${name} moved from ${labels.get(from.id)} to ${labels.get(to.id)}. ${
+        !restocked ? 'Stock not changed.'
+          : countsStock(to.received_at) ? 'Its cases were added to stock.' : 'The stock it added was taken back.'}`,
       performedBy: req.user.id,
     });
     await logTruckload(client, from.id, 'siv_moved_out', `${name} moved to ${labels.get(to.id)}`, req.user.id);

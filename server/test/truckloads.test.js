@@ -432,7 +432,7 @@ describe('truckloads — routes', () => {
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.siv.truckload_id, b.t);
     assert.deepEqual([await stock(productIds[0]), await stock(productIds[1])], before, 'stock does not change');
-    assert.ok(r.body.siv.history.some((h) => h.action === 'moved' && /Stock unchanged/.test(h.summary)));
+    assert.ok(r.body.siv.history.some((h) => h.action === 'moved' && /Stock not changed\./.test(h.summary)));
     assert.ok((await history(a.t)).some((h) => h.action === 'siv_moved_out'));
     assert.ok((await history(b.t)).some((h) => h.action === 'siv_moved_in'));
     assert.equal((await truckload(a.t)).sivs.length, 1);

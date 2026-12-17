@@ -525,6 +525,84 @@ describe('Stock is taken out when an order is saved (ADR 0028)', () => {
       assert.equal((await api(`/incoming/${entered.body.id}`, { method: 'DELETE' })).status, 204);
       assert.equal(await stockOf(p.id), 100);
     });
+
+    async function enter(day, qty, productId, extra = {}) {
+      const r = await api('/incoming', { method: 'POST', body: {
+        supplier_name: 'TEST_SAS supplier', received_at: day,
+        items: [{ product_id: productId, quantity_received: qty }], ...extra,
+      } });
+      assert.equal(r.status, 201, JSON.stringify(r.body));
+      return r.body;
+    }
+    const truckDay = async (truckloadId, day) => {
+      const r = await api(`/incoming/truckloads/${truckloadId}`, { method: 'PATCH', body: { received_at: day } });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+    };
+    const deliveryDeltas = async (deliveryId) => (await db.query(
+      'SELECT delta FROM inventory_audit_logs WHERE related_delivery_id = $1 ORDER BY id', [deliveryId]
+    )).rows.map((r) => Number(r.delta));
+
+    it('a truck day moved across the start adds its SIVs\' cases or takes them back; a day on one side moves nothing', async () => {
+      const p = await createProduct(100);
+      const siv = await enter('2026-12-06', 9, p.id);
+      assert.equal(await stockOf(p.id), 100);
+      await truckDay(siv.truckload_id, '2026-12-05');
+      assert.equal(await stockOf(p.id), 100, 'still before the start');
+      await truckDay(siv.truckload_id, '2026-12-07');
+      assert.equal(await stockOf(p.id), 109, 'moved to the start: its cases are added');
+      await truckDay(siv.truckload_id, '2026-12-10');
+      assert.equal(await stockOf(p.id), 109, 'still on or after the start');
+      await truckDay(siv.truckload_id, '2026-12-06');
+      assert.equal(await stockOf(p.id), 100, 'moved before the start: they are taken back');
+      assert.deepEqual(await deliveryDeltas(siv.id), [9, -9]);
+    });
+
+    it('a truck day moved across the start moves nothing for a voided SIV, either way', async () => {
+      const p = await createProduct(100);
+      const live = await enter('2026-12-07', 4, p.id);
+      const voided = await enter('2026-12-07', 7, p.id, { truckload_id: live.truckload_id });
+      assert.equal(voided.truckload_id, live.truckload_id);
+      assert.equal(await stockOf(p.id), 111);
+      assert.equal((await api(`/incoming/${voided.id}`, { method: 'DELETE' })).status, 204);
+      assert.equal(await stockOf(p.id), 104);
+      await truckDay(live.truckload_id, '2026-12-06');
+      assert.equal(await stockOf(p.id), 100, 'only the live SIV\'s cases are taken back');
+      await truckDay(live.truckload_id, '2026-12-08');
+      assert.equal(await stockOf(p.id), 104, 'only the live SIV\'s cases are added');
+      assert.deepEqual(await deliveryDeltas(voided.id), [7, -7], 'its entry and its void, nothing more');
+    });
+
+    it('an SIV moved to a truckload on the other side of the start adds its cases or takes them back', async () => {
+      const p = await createProduct(100);
+      const host = await createProduct(100);
+      const early = await enter('2026-12-06', 1, host.id);
+      const late = await enter('2026-12-08', 1, host.id);
+      const siv = await enter('2026-12-05', 6, p.id);
+      assert.equal(await stockOf(p.id), 100);
+      const move = async (body) => {
+        const r = await api(`/incoming/${siv.id}/move`, { method: 'POST', body });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+      };
+      await move({ truckload_id: late.truckload_id });
+      assert.equal(await stockOf(p.id), 106);
+      await move({ truckload_id: early.truckload_id });
+      assert.equal(await stockOf(p.id), 100);
+      await move({ new_truckload: true });
+      assert.equal(await stockOf(p.id), 100, 'a new truckload keeps the day it had');
+      assert.deepEqual(await deliveryDeltas(siv.id), [6, -6]);
+      const { rows: moves } = await db.query(
+        `SELECT summary FROM activity_logs WHERE entity_type = 'delivery' AND entity_id = $1 AND action = 'moved' ORDER BY id`,
+        [siv.id]
+      );
+      assert.deepEqual(moves.map((m) => m.summary.split('. ').at(-1)), [
+        'Its cases were added to stock.', 'The stock it added was taken back.', 'Stock not changed.',
+      ]);
+
+      assert.equal((await api(`/incoming/${siv.id}`, { method: 'DELETE' })).status, 204);
+      const refused = await api(`/incoming/${siv.id}/move`, { method: 'POST', body: { truckload_id: late.truckload_id } });
+      assert.equal(refused.status, 400);
+      assert.equal(await stockOf(p.id), 100, 'a voided SIV is not moved and moves nothing');
+    });
   });
 
   describe('5. The settle arithmetic', () => {

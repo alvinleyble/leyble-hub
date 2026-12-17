@@ -72,7 +72,10 @@ was set to 500 at that moment by the one-time recount (`server/scripts/recount-s
 every SIV delivered since, minus every order saved since. An order saved (`created_at`) before
 it never moves stock again — not on save, edit, any status change or cancel — and an SIV
 delivered (`received_at`) before it neither adds on entry nor moves on correction or void,
-whatever stock history either already has.
+whatever stock history either already has. A live SIV whose day moves across the start (its
+truckload's day, the AR's Doc. Date, a move to another truckload) adds its stocked cases as it
+moves on or after it and takes them back as it moves before it (`stockForDayMoves` in
+`lib/truckloads.js`).
 
 ## Totals, deposits & bottle returns
 

@@ -325,6 +325,37 @@ test('Correct SIV: the toast says stock was updated only for an SIV delivered fr
   assert.match(first, /SIV 0042001 corrected; stock updated\./);
 });
 
+test('Correct SIV with the truck\'s day changed: the toast follows the day after the change (ADR 0028)', async () => {
+  const patched = [];
+  api.patch = async (url, body) => { patched.push([url, body.received_at]); return {}; };
+  const correct = async (receivedAt, newDay) => {
+    const delivery = {
+      id: 35, truckload_id: 8, supplier_name: 'Coca-Cola', ...PAPER, received_at: receivedAt,
+      items: PAPER.lines.map((l, i) => ({ ...l, unit_cost: l.unit_price, product_id: i + 1, bo_cases: 0, cancelled_cases: 0 })),
+      returned_empties: [],
+    };
+    const r = mountForm({ delivery });
+    await settle();
+    r.click($(r.container, 'siv-change-day'));
+    await settle();
+    input(document.querySelector('[data-testid="truckload-day"] input[type="date"]'), newDay);
+    await settle();
+    r.click(document.querySelector('[data-testid="truckload-day-save"]'));
+    await settle();
+    r.click($(r.container, 'siv-confirm'));
+    await settle(60);
+    const text = r.container.textContent;
+    r.unmount();
+    return text;
+  };
+  const added = await correct('2026-12-06', '2026-12-07');
+  assert.match(added, /SIV 0042001 corrected; stock updated\./);
+  const takenBack = await correct('2026-12-08', '2026-12-06');
+  assert.match(takenBack, /SIV 0042001 corrected\. Stock not changed\./);
+  assert.deepEqual(patched.filter(([url]) => url === '/incoming/truckloads/8'),
+    [['/incoming/truckloads/8', '2026-12-07'], ['/incoming/truckloads/8', '2026-12-06']]);
+});
+
 test('Void SIV: the toast says "Stock not changed." for an SIV delivered before Dec 7, 2026 (ADR 0028)', async () => {
   const voidIt = async (receivedAt) => {
     api.del = async () => ({});
