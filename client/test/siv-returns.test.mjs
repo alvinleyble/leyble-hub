@@ -302,6 +302,29 @@ test('Correct SIV: an entry stored with BO and Cancelled cases shows them as the
   r.unmount();
 });
 
+test('Correct SIV: the toast says stock was updated only for an SIV delivered from Dec 7, 2026 on (ADR 0028)', async () => {
+  api.patch = async () => ({});
+  const correct = async (receivedAt) => {
+    const delivery = {
+      id: 33, supplier_name: 'Coca-Cola', ...PAPER, received_at: receivedAt,
+      items: PAPER.lines.map((l, i) => ({ ...l, unit_cost: l.unit_price, product_id: i + 1, bo_cases: 0, cancelled_cases: 0 })),
+      returned_empties: [],
+    };
+    const r = mountForm({ delivery });
+    await settle();
+    r.click($(r.container, 'siv-confirm'));
+    await settle(60);
+    const text = r.container.textContent;
+    r.unmount();
+    return text;
+  };
+  const before = await correct('2026-11-27');
+  assert.match(before, /SIV 0042001 corrected\. Stock not changed\./);
+  assert.doesNotMatch(before, /stock updated/);
+  const first = await correct('2026-12-07');
+  assert.match(first, /SIV 0042001 corrected; stock updated\./);
+});
+
 // ── The SIV in its truckload ──────────────────────────────────────────────────
 
 test('an opened SIV shows what went back, the amount with its parts, and the due date', async () => {

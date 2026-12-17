@@ -10,8 +10,9 @@
 // Without --write it only reports: per product, the count it would set and its parts
 // (500, cases in, stock out), and the totals. Nothing is written. With --write it writes,
 // in one transaction that first locks the order, SIV, product and stock-history tables
-// against writes (an order being saved at the same moment waits for the recount, or the
-// recount waits for it), and writes the list of every stock-history row it added and every
+// against writes (an order save already in flight at that moment can deadlock with the
+// recount: Postgres aborts one of the two, nothing is corrupted, and an aborted recount can
+// simply be run again), and writes the list of every stock-history row it added and every
 // count it changed, with the count before, to the --list file. The address is read only
 // from TARGET_DATABASE_URL (never DATABASE_URL, never a .env file) and is never printed.
 //
@@ -116,7 +117,10 @@ async function connect(url) {
 
 // The tables whose writes the recount must not interleave with. SHARE ROW EXCLUSIVE lets
 // every read through and refuses every INSERT/UPDATE/DELETE until COMMIT, and it conflicts
-// with itself, so two recounts cannot run at once either.
+// with itself, so two recounts cannot run at once either. The tables are locked one after
+// another, so a save that already holds one of them (its order row inserted) and then
+// reaches for products, which the recount already holds, deadlocks with it: Postgres aborts
+// one side, the aborted transaction rolls back whole, and the recount can simply be run again.
 async function lockForWrite(client) {
   await client.query("SET LOCAL lock_timeout = '60s'");
   await client.query(
