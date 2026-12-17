@@ -680,6 +680,24 @@ function auditWithOneReadWaiting(waiting) {
   return (list) => act(async () => { fail[list](); });
 }
 
+test('the Audit Log outside the website keeps one offline line for both lists (Android unchanged)', async () => {
+  await writeBackOfficeCache(AUDIT_INVENTORY_CACHE, []);
+  api.get = async () => { throw new TypeError('Failed to fetch'); };
+  const view = page(AuditPage, false);
+  await settle(80);
+  assert.match(view.text(), /Viewing offline data/);
+  assert.match(view.text(), /Last updated/);
+
+  await view.click($('audit-tab-activity'));
+  await settle(80);
+  assert.match(document.body.textContent, /this device has no activity log saved yet/);
+  assert.match(view.text(), /No activity recorded yet\./);
+  assert.match(view.text(), /Viewing offline data/, 'the line stays up over the list with no copy held');
+  assert.match(view.text(), /Last updated/);
+  assert.equal($('audit-activity-load-error'), null);
+  view.unmount();
+});
+
 test('the Audit Log on the website: the stock list\'s read failing late leaves the activity list as it was read', async () => {
   const failLate = auditWithOneReadWaiting('stock');
   const view = page(AuditPage, true);
