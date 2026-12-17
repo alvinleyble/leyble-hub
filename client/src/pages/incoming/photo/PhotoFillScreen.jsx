@@ -41,6 +41,7 @@ import { arOnDevice, enteredMatchingAr, placeByStanding, takeMatchingReturns } f
 import { AgreedGroup } from './ArStandingLine.jsx';
 import { expireOldPhotos, holdOpenSession } from '../../../offline/photoExpiry.js';
 import { manilaDay } from '../../../utils/sivArchive.js';
+import { countsStock } from '../../../utils/stockStart.js';
 
 // Papers by photo: a set of photos — opened from "To enter" (offline/photoSets.js), or
 // taken here inside a truckload — every page in any order, one truck's or a whole dump
@@ -896,6 +897,7 @@ const whereWords = (w) => (w.kind === 'new'
 export function ResultView({ result, onClose, onBack }) {
   const sivs = result.entered.length;
   const { waiting } = result;
+  const movesStock = result.entered.some((p) => countsStock(p.entered?.dest?.day));
   const todo = [];
   for (const r of result.refused) todo.push(`SIV ${r.paper.form.delivery_no} was not saved: ${r.reason}`);
   return (
@@ -937,7 +939,9 @@ export function ResultView({ result, onClose, onBack }) {
         )}
         {sivs > 0 && !result.finished && (
           <p className="text-base text-slate-800">
-            {waiting ? 'Saved on this device. They will sync, and stock will go up on every device, when connected.' : 'Stock is up.'}
+            {waiting
+              ? (movesStock ? 'Saved on this device. They will sync, and stock will go up on every device, when connected.' : 'Saved on this device. They will sync when connected.')
+              : (movesStock ? 'Stock is up.' : 'Stock not changed.')}
           </p>
         )}
         {todo.length > 0 && (

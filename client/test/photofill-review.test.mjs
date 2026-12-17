@@ -19,6 +19,7 @@ import { __setTextReader } from '../src/pages/incoming/photo/textReader.js';
 import { TRUCK, manifestPage, notAPaper, paperRead, sivPages } from './fixtures/syntheticPapers.mjs';
 
 const PhotoFillScreen = (await import('../src/pages/incoming/photo/PhotoFillScreen.jsx')).default;
+const { ResultView } = await import('../src/pages/incoming/photo/PhotoFillScreen.jsx');
 const { NOT_ON_THIS_DEVICE, NO_PHOTOS } = await import('../src/pages/incoming/photo/PaperPhotos.jsx');
 const TruckloadPanel = (await import('../src/pages/incoming/TruckloadPanel.jsx')).default;
 
@@ -360,7 +361,7 @@ test('the match question is asked on this screen before Confirm; then Confirm en
   assert.deepEqual(b.items.map((i) => [i.product_id, i.cases, i.bo_cases, i.cancelled_cases, i.cancel_reason ?? null, i.quantity_received, i.match_source]),
     [[3, 4, 0, 1, null, 3, null], [4, 8, 2, 0, null, 6, 'asked']]);
   assert.match(view.$('photofill-result').textContent, /Entered: 2 SIVs\./);
-  assert.match(view.$('photofill-result').textContent, /Stock is up\./);
+  assert.match(view.$('photofill-result').textContent, /Stock not changed\./, 'the truck came Dec 2, 2026, before the start');
   assert.equal(view.$('photofill-result-complete'), null);
   // The photos are kept, tied to their papers — the set-aside load manifest’s too; the session is gone.
   const kept = await listKeptPhotos();
@@ -770,4 +771,23 @@ test('a set left behind with its photo file already gone opens and can be thrown
   await settle(60);
   assert.equal((await listSessions()).length, 0);
   view.unmount();
+});
+
+test('the result says "Stock not changed." when every SIV entered came before 12am Dec 7, 2026 (ADR 0028)', () => {
+  const entered = (no, day) => ({ id: `p-${no}`, kind: 'siv', form: { delivery_no: no }, entered: { dest: { key: `d-${day}`, kind: 'new', number: '9001', day } } });
+  const shown = (papers, waiting = false) => {
+    const view = render(React.createElement(ResultView, {
+      result: { entered: papers, where: [], refused: [], waiting, done: true, matchedAr: null },
+      onClose: () => {}, onBack: () => {},
+    }));
+    const text = view.container.querySelector('[data-testid="photofill-result"]').textContent;
+    view.unmount();
+    return text;
+  };
+  const before = shown([entered('800000201', '2026-11-27'), entered('800000202', '2026-12-06')]);
+  assert.match(before, /Stock not changed\./);
+  assert.doesNotMatch(before, /Stock is up/);
+  assert.doesNotMatch(shown([entered('800000201', '2026-11-27')], true), /stock will go up/);
+  assert.match(shown([entered('800000201', '2026-11-27'), entered('800000203', '2026-12-07')]), /Stock is up\./);
+  assert.match(shown([entered('800000203', '2026-12-07')], true), /stock will go up on every device/);
 });

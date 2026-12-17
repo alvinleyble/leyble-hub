@@ -353,6 +353,43 @@ describe('the one-time stock recount (ADR 0028)', () => {
     assert.equal(await stockOf(pid), 496, 'the order saved meanwhile is counted');
   });
 
+  it('a cancel and an edit that start while the write holds its locks wait, then work from the history it wrote', async () => {
+    // Both orders were saved since the start with no history (the old rule moved none).
+    // By the rule, 500 − every uncancelled order's stock: the cancelled one counts for
+    // nothing and the edited one for its new 5, so 495, with each order's own history at
+    // what it now takes (0 and −5).
+    const pid = await product('F', 1);
+    const cancelled = await order('2026-12-08T03:00:00Z', 'pending', [[pid, 3]]);
+    const edited = await order('2026-12-08T04:00:00Z', 'pending', [[pid, 2]]);
+    const client = await recount.connect(process.env.DATABASE_URL);
+    let during = null;
+    const pausedAfterLocking = {
+      query: async (...args) => {
+        const out = await client.query(...args);
+        if (!during && /^\s*LOCK TABLE/i.test(String(args[0]))) {
+          during = [
+            api(`/orders/${cancelled}/status`, { method: 'POST', body: { status: 'cancelled' } }),
+            api(`/orders/${edited}`, { method: 'PATCH', body: { items: [{ product_id: pid, quantity: 5, unit_price: 100 }] } }),
+          ];
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        return out;
+      },
+    };
+    try {
+      await recount.runRecount({ client: pausedAfterLocking, write: true, onList: async () => {} });
+    } finally {
+      await client.end();
+    }
+    assert.ok(during, 'the cancel and the edit started while the write held its locks');
+    const [cancel, edit] = await Promise.all(during);
+    assert.equal(cancel.status, 200, JSON.stringify(cancel.body));
+    assert.equal(edit.status, 200, JSON.stringify(edit.body));
+    assert.equal(await netOf('related_order_id', cancelled, pid), 0);
+    assert.equal(await netOf('related_order_id', edited, pid), -5);
+    assert.equal(await stockOf(pid), 495);
+  });
+
   it('the command line needs the address, never prints it, and writes only with a list', () => {
     const env = { ...process.env, TARGET_DATABASE_URL: '' };
     assert.throws(() => execFileSync('node', [SCRIPT], { env, stdio: 'pipe' }), /TARGET_DATABASE_URL is required/);

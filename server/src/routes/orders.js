@@ -1242,18 +1242,9 @@ router.post('/:id/finalize', async (req, res, next) => {
     }
 
     // One read for both questions: is there a line at all, and (ADR 0028) what do the lines
-    // and the order's own stock history add up to, for the stock it takes out below.
-    const { rows: [{ lines, nets }] } = await client.query(
-      `SELECT
-         (SELECT COALESCE(json_agg(json_build_object(
-                   'product_id', oi.product_id, 'quantity', oi.quantity)), '[]'::json)
-            FROM order_items oi WHERE oi.order_id = $1) AS lines,
-         (SELECT COALESCE(json_agg(json_build_object(
-                   'product_id', n.product_id, 'net', n.net)), '[]'::json)
-            FROM (SELECT ial.product_id, SUM(ial.delta) AS net
-                    FROM inventory_audit_logs ial
-                   WHERE ial.related_order_id = $1 AND ial.field_changed = 'current_stock'
-                   GROUP BY ial.product_id) n) AS nets`,
+    // add up to, for the stock it takes out below.
+    const { rows: lines } = await client.query(
+      'SELECT product_id, quantity FROM order_items WHERE order_id = $1',
       [order.id]
     );
     if (lines.length === 0) {
@@ -1274,12 +1265,11 @@ router.post('/:id/finalize', async (req, res, next) => {
 
     // ADR 0028 — the draft becomes a real order, so it takes its stock out now, exactly as
     // POST / does. A replay of this finalize was answered above by its request key; one
-    // without a key finds a 'pending' order and is refused before reaching here. Settled
-    // against the order's own history, which a draft never has, so this takes exactly its
-    // lines.
+    // without a key finds a 'pending' order and is refused before reaching here. A draft
+    // never has stock history, so this takes exactly its lines.
     if (countsStock(order.created_at)) {
       await settleOrderStock(client, {
-        orderId: order.id, items: lines, nets: stockNetsFromRows(nets), actionType: 'order_fulfillment',
+        orderId: order.id, items: lines, actionType: 'order_fulfillment',
         reason: `Order ${orderLabel(order)} saved`, userId: req.user.id,
       });
     }

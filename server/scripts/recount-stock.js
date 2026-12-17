@@ -10,9 +10,10 @@
 // Without --write it only reports: per product, the count it would set and its parts
 // (500, cases in, stock out), and the totals. Nothing is written. With --write it writes,
 // in one transaction that first locks the order, SIV, product and stock-history tables
-// against writes (an order save already in flight at that moment can deadlock with the
-// recount: Postgres aborts one of the two, nothing is corrupted, and an aborted recount can
-// simply be run again), and writes the list of every stock-history row it added and every
+// against writes and row locks (a save or a cancel that starts meanwhile waits and then
+// works from the history the recount wrote; one already holding a lock on one of those
+// tables can deadlock with the recount: Postgres aborts one of the two, nothing is
+// corrupted, and an aborted run can simply be repeated), and writes the list of every stock-history row it added and every
 // count it changed, with the count before, to the --list file. The address is read only
 // from TARGET_DATABASE_URL (never DATABASE_URL, never a .env file) and is never printed.
 //
@@ -115,18 +116,21 @@ async function connect(url) {
   return client;
 }
 
-// The tables whose writes the recount must not interleave with. SHARE ROW EXCLUSIVE lets
-// every read through and refuses every INSERT/UPDATE/DELETE until COMMIT, and it conflicts
-// with itself, so two recounts cannot run at once either. The tables are locked one after
-// another, so a save that already holds one of them (its order row inserted) and then
-// reaches for products, which the recount already holds, deadlocks with it: Postgres aborts
-// one side, the aborted transaction rolls back whole, and the recount can simply be run again.
+// The tables whose writes the recount must not interleave with. EXCLUSIVE lets every plain
+// read through and makes every INSERT/UPDATE/DELETE and every row lock (SELECT … FOR
+// UPDATE on an order or an SIV, FOR NO KEY UPDATE on a product, a foreign key's check) wait
+// until COMMIT, so a cancel or an edit cannot read an order's stock history before the
+// recount writes to it and settle against the old one. It conflicts with itself, so two
+// recounts cannot run at once either. The tables are locked one after another, so a save
+// that already holds one of them (its order row inserted) and then reaches for one the
+// recount already holds deadlocks with it: Postgres aborts one side, the aborted
+// transaction rolls back whole, and the recount can simply be run again.
 async function lockForWrite(client) {
   await client.query("SET LOCAL lock_timeout = '60s'");
   await client.query(
     `LOCK TABLE products, orders, order_items, supplier_deliveries, supplier_delivery_items,
                 inventory_audit_logs
-       IN SHARE ROW EXCLUSIVE MODE`
+       IN EXCLUSIVE MODE`
   );
 }
 
