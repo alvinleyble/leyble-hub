@@ -249,7 +249,7 @@ export default function DeliveryFormModal({
       }
       addToast(
         synced
-          ? `SIV ${payload.delivery_no} confirmed. ${countsStock(day) ? 'Stock is up.' : 'Stock not changed: this truck came before Dec 7, 2026.'}`
+          ? `SIV ${payload.delivery_no} confirmed. ${countsStock(day) ? 'Stock is up.' : 'Stock not changed.'}`
           : `SIV ${payload.delivery_no} saved on this device (${deliveryRef}) · will sync when connected.`,
         'success'
       );

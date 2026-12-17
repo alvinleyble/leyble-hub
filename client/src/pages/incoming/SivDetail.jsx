@@ -440,7 +440,7 @@ export function SivDetail({
               <p className="text-sm text-red-800 mb-4">
                 {countsStock(delivery.received_at)
                   ? 'The stock it added will be taken back out of inventory.'
-                  : 'Stock is not changed: this truck came before stock counting started on Dec 7, 2026.'}
+                  : 'Stock not changed.'}
                 {' '}It stays in the history and audit log, and its Delivery No can be entered again.
                 This can't be undone.
               </p>
