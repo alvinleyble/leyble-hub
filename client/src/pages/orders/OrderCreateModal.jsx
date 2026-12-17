@@ -1275,12 +1275,6 @@ export default function OrderCreateModal({
 
                 {/* Scrollable Order Items & Sections */}
                 <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-4">
-                  {isEdit && ['in_transit', 'completed', 'done'].includes(editOrder?.status) && (
-                    <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-lg text-sm text-amber-900">
-                      This order has been dispatched — changing items will automatically adjust inventory.
-                    </div>
-                  )}
-
                   {/* Line Items List */}
                   <div>
                     {errors.items && <p className="text-sm text-red-700 mb-2 font-medium">{errors.items}</p>}

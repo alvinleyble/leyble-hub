@@ -155,7 +155,7 @@ export function SivDetail({
       await api.del(`/incoming/${delivery.id}`);
       addToast(countsStock(delivery.received_at)
         ? `${name} voided; its stock was taken back.`
-        : `${name} voided; stock not changed (delivered before Dec 7, 2026).`, 'success');
+        : `${name} voided. Stock not changed.`, 'success');
       onVoided?.();
     } catch (err) {
       addToast(err.message || 'Failed to void the SIV.', 'error');

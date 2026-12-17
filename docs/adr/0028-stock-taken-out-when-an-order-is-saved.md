@@ -87,8 +87,10 @@ the order is saved — the owner chose the second, with a fresh start:
 - The app's words about stock were wrong under this rule and were changed: the confirm boxes
   of Start Dispatch, Mark as Picked Up, Back to Pending and Cancel (and the bulk Dispatch /
   Picked Up on the Orders list, and Cancel in the review queue); the product panel's
-  stock-movement label "Order Dispatched" became "Order Sold"; voiding an SIV, and confirming
-  one typed in by hand, say "stock not changed" for a truck from before Dec 7, 2026. Those
+  stock-movement label "Order Dispatched" became "Order Sold"; voiding an SIV, correcting one,
+  and confirming one typed in by hand, say "Stock not changed." for a truck from before Dec 7,
+  2026; the Edit Order form's "This order has been dispatched — changing items will
+  automatically adjust inventory." was removed, with nothing in its place. Those
   words are the only app change, so the tablets need an update for them to match; the rule
   itself is entirely on the server. One line is left as it was: the photo review's "Stock is
   up." after entering papers, which would be wrong only for a truck from before the start.

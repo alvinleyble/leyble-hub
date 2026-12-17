@@ -2,7 +2,7 @@ const express = require('express');
 const db = require('../db');
 const { requireAuth } = require('../middleware/auth');
 const { logActivity } = require('../lib/activityLog');
-const { orderStockNets, settleOrderStock } = require('../lib/inventory');
+const { orderStockNets, settleOrderStock, stockNetsFromRows } = require('../lib/inventory');
 const { countsStock } = require('../lib/stockStart');
 const { parseReceiptNumber, parseBareSequence } = require('../lib/receiptNumbers');
 const { assertIssuableStation } = require('../lib/personNumbers');
@@ -481,11 +481,6 @@ async function getFullOrder(orderId, runner = db) {
 // negative — orders are never blocked by low inventory.
 function orderCountsStock(order) {
   return order.status !== 'draft' && countsStock(order.created_at);
-}
-
-// The per-product nets a batched read returned as JSON, in orderStockNets' shape.
-function netsMap(rows) {
-  return new Map(rows.map((n) => [Number(n.product_id), Math.round(Number(n.net) * 100)]));
 }
 
 // ─── routes ─────────────────────────────────────────────────────────────────
@@ -1171,7 +1166,7 @@ router.patch('/:id', async (req, res, next) => {
       // order saved before the start of stock counting move nothing.
       if (orderCountsStock(order) && order.status !== 'cancelled') {
         await settleOrderStock(client, {
-          orderId: order.id, items, nets: netsMap(snapshot.stock_nets), actionType: 'order_edit',
+          orderId: order.id, items, nets: stockNetsFromRows(snapshot.stock_nets), actionType: 'order_edit',
           reason: `Order ${orderLabel(order)} items edited`, userId: req.user.id,
         });
       }
@@ -1284,7 +1279,7 @@ router.post('/:id/finalize', async (req, res, next) => {
     // lines.
     if (countsStock(order.created_at)) {
       await settleOrderStock(client, {
-        orderId: order.id, items: lines, nets: netsMap(nets), actionType: 'order_fulfillment',
+        orderId: order.id, items: lines, nets: stockNetsFromRows(nets), actionType: 'order_fulfillment',
         reason: `Order ${orderLabel(order)} saved`, userId: req.user.id,
       });
     }

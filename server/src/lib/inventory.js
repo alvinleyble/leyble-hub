@@ -148,6 +148,11 @@ async function isStockOut(client, orderId) {
 // becomes a movement of its own.
 const hundredths = (v) => Math.round(Number(v) * 100);
 
+/** Rows of { product_id, net } as the nets settleDeltas takes: Map(productId → hundredths). */
+function stockNetsFromRows(rows) {
+  return new Map(rows.map((r) => [Number(r.product_id), hundredths(r.net)]));
+}
+
 /** Net movement per product already logged against this order: Map(productId → hundredths). */
 async function orderStockNets(client, orderId) {
   const { rows } = await client.query(
@@ -157,7 +162,7 @@ async function orderStockNets(client, orderId) {
       GROUP BY product_id`,
     [orderId]
   );
-  return new Map(rows.map((r) => [Number(r.product_id), hundredths(r.net)]));
+  return stockNetsFromRows(rows);
 }
 
 /**
@@ -188,4 +193,5 @@ async function settleOrderStock(client, { orderId, items = [], nets = new Map(),
 
 module.exports = {
   applyStockDelta, applyDeltaMap, isStockOut, orderStockNets, settleDeltas, settleOrderStock,
+  stockNetsFromRows,
 };

@@ -409,3 +409,23 @@ test('G27: submitting before the early draft-creation POST resolves still saves 
 
   r.unmount();
 });
+
+test('ADR 0028: editing an order shows its lines and no "dispatched" notice, whatever its status', async () => {
+  for (const status of ['pending', 'in_transit', 'completed', 'done']) {
+    const r = render(
+      React.createElement(ToastProvider, null,
+        React.createElement(OrderCreateModal, {
+          editOrder: {
+            id: 700, status, customer_id: 2, customer_name: 'Buddy Wholesaler', order_type: 'delivery',
+            created_at: '2026-12-10T02:00:00.000Z', revision: '1', personnel: [],
+            items: [{ product_id: 1, product_name: 'Coke Sakto 200ml', quantity: 2, unit_price: 300 }],
+          },
+          onClose: () => {}, onSaved: () => {},
+        }))
+    );
+    await act(async () => { await new Promise((res) => setTimeout(res, 40)); });
+    assert.match(r.text(), /Coke Sakto 200ml/, `${status}: the order's line is shown`);
+    assert.doesNotMatch(r.text(), /dispatched|adjust inventory/i, `${status}: no stock notice`);
+    r.unmount();
+  }
+});
