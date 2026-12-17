@@ -14,6 +14,8 @@ import Modal from '../../components/ui/Modal';
 import FormField from '../../components/ui/FormField';
 import Combobox from '../../components/ui/Combobox';
 import OfflineBanner from '../../components/ui/OfflineBanner';
+import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 import NavIcon from '../../components/layout/NavIcon';
 import PriceChart from '../../components/priceHistory/PriceChart.jsx';
 import PriceHistoryList from '../../components/priceHistory/PriceHistoryList.jsx';
@@ -241,26 +243,35 @@ export function ArticlePanel({ row, products, readOnly, onClose, onChanged }) {
   );
 }
 
-export default function ArticlesPage() {
+export default function ArticlesPage({ website = WEBSITE } = {}) {
   const navigate = useNavigate();
   const { addToast } = useToast();
   const [data, setData] = useState(null);
   const [fromCache, setFromCache] = useState(false);
   const [cachedAt, setCachedAt] = useState(null);
   const [loading, setLoading] = useState(true);
+  // The website only: the one line a failed read left when no copy is held, shown where
+  // the list would be.
+  const [loadError, setLoadError] = useState('');
   const [query, setQuery] = useState('');
   const [openKey, setOpenKey] = useState(null);
   const [products, setProducts] = useState([]);
+  const startRead = useLatestRead();
 
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
     return loadArticlePrices()
-      .then((res) => { setData(res.data); setFromCache(res.fromCache); setCachedAt(res.cachedAt); })
-      .catch(() => {
-        if (!silent) addToast('Offline, and this device has not read the Coca-Cola articles yet. Connect once to see them.', 'error');
+      .then((res) => {
+        if (website && res.fromCache && !isLatest()) return;
+        setData(res.data); setFromCache(res.fromCache); setCachedAt(res.cachedAt); setLoadError('');
       })
-      .finally(() => { if (!silent) setLoading(false); });
-  }, [addToast]);
+      .catch((err) => {
+        if (website) { if (isLatest()) setLoadError(err?.message || 'Failed to load the articles.'); }
+        else if (!silent) addToast('Offline, and this device has not read the Coca-Cola articles yet. Connect once to see them.', 'error');
+      })
+      .finally(() => { if (website ? isLatest() : !silent) setLoading(false); });
+  }, [addToast, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
@@ -296,6 +307,8 @@ export default function ArticlesPage() {
 
       {loading ? (
         <div className="flex items-center justify-center h-64"><Spinner size="lg" /></div>
+      ) : loadError ? (
+        <p role="alert" data-testid="articles-load-error" className="text-center text-slate-700 text-base py-20">{loadError}</p>
       ) : shown.length === 0 ? (
         <p className="text-center text-slate-600 text-base py-20" data-testid="articles-empty">
           {query.trim() ? 'No article matches your search.' : 'No Coca-Cola articles yet. They appear here once an SIV is entered.'}

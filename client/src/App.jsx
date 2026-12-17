@@ -29,7 +29,7 @@ import { WEBSITE } from './config/website';
 import { WhatsNewProvider } from './whatsNew/WhatsNew';
 
 // Layout route: guards all children behind auth check.
-function ProtectedLayout() {
+function ProtectedLayout({ website }) {
   const { user, loading } = useAuth();
 
   if (loading) {
@@ -42,25 +42,27 @@ function ProtectedLayout() {
 
   if (!user) return <Navigate to="/login" replace />;
 
-  return <AuthedShell />;
+  return <AuthedShell website={website} />;
 }
 
 // The V1 shell for a signed-in user. ADR 0017 §5 removed the "who's using this" picker
 // that used to overlay it: each person signs in with their own account, so the identity
 // is settled by the time this renders.
-function AuthedShell() {
+function AuthedShell({ website }) {
   // V2.5 (D1) / ADR 0017 #2 — allocate this person's device letter once, then keep the
   // outbox draining in the background. It runs after sign-in because registration is an
   // authenticated call, and because the letter belongs to the account, not the tablet.
   useEffect(() => {
-    startOfflineCore();
+    startOfflineCore({ website });
     return stopOfflineCore;
-  }, []);
+  }, [website]);
 
   // ADR 0019 — the ONE time a tablet is held up by a sync: its very first (or the
   // resume of one that was interrupted), when it does not yet hold the complete order
   // history required to work offline. Every later login and reconnect is a delta and
   // never reaches this gate — see useSyncGate's own doc in offline/sync.js.
+  // The website has no first setup (ADR 0027 #15): its sync never runs, so this never
+  // blocks there and it opens at once.
   const sync = useSyncGate();
   if (sync.blocking) return <FirstSetupGateScreen />;
 
@@ -109,7 +111,7 @@ export function AppRoutes({ website = WEBSITE }) {
       {!website && <Route path="/signup" element={<SignupPage />} />}
 
       {/* All authenticated pages live inside ProtectedLayout */}
-      <Route element={<ProtectedLayout />}>
+      <Route element={<ProtectedLayout website={website} />}>
         <Route index element={<Navigate to="/orders" replace />} />
 
         <Route element={<AppLayout />}>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useRefreshListener } from '../../offline/refresh';
 import { api } from '../../api/client';
@@ -19,7 +19,7 @@ import { useShowEverything } from '../../config/showEverything';
 import PrinterPicker from './PrinterPicker';
 import { orderRef } from '../../utils/orderRef';
 import { WEBSITE } from '../../config/website';
-import { WEBSITE_OFFLINE_BANNER } from '../../components/ui/OfflineBanner';
+import useLatestRead from '../../utils/useLatestRead';
 import {
   getReceipt, putOrderSnapshot, updateLocalOrder, transitionLocalOrder,
   canTransitionOffline, isOrderUnsynced,
@@ -157,6 +157,9 @@ export default function OrderDetailPage({ website = WEBSITE }) {
   const [order, setOrder]           = useState(null);
   const [loading, setLoading]       = useState(true);
   const [notFound, setNotFound]     = useState(false);
+  // The website only (ADR 0027 #15): the one line a failed read left. It holds no copy of
+  // the order to show instead, so this line is the whole screen until Try Again works.
+  const [loadError, setLoadError]   = useState('');
   // G27 — true while this order only exists in local receipt history (D9), not yet
   // drained to the server. Gates the "Waiting to sync" banner and which actions G28
   // allows offline.
@@ -203,6 +206,10 @@ export default function OrderDetailPage({ website = WEBSITE }) {
   // The one dirty gate. Every deferral below — the two event handlers and the two
   // deferred-flush effects — reads this single value, so they cannot drift apart.
   const hasUnsavedEdits = Boolean(editing || adjDirty || returnsDirty || closing || confirmAction);
+  // The same gate, as it stands when a re-read that was already under way comes back.
+  const hasUnsavedEditsRef = useRef(hasUnsavedEdits);
+  useEffect(() => { hasUnsavedEditsRef.current = hasUnsavedEdits; }, [hasUnsavedEdits]);
+  const startRead = useLatestRead();
 
   const {
     handlePrint, printing,
@@ -222,8 +229,10 @@ export default function OrderDetailPage({ website = WEBSITE }) {
     setAdjExpanded(false);
     setAdjDirty(false);
     setReturnsDirty(false);
-    putOrderSnapshot(current).catch(() => {});
-  }, []);
+    setLoadError('');
+    // The device's own copy of the order. The website stores none (ADR 0027 #15).
+    putOrderSnapshot(current, { website }).catch(() => {});
+  }, [website]);
 
   // G27 — silent background sync, zero spinner flashes. `silent` is used for the
   // re-read triggered by leyble:drain-complete: it must never touch `loading`, or
@@ -231,6 +240,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
   // operator is actively looking at.
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) setLoading(true);
+    const isLatest = startRead();
     return api.get(`/orders/${id}`)
       .then((o) => {
         // ADR 0015 §4 — every order this device has ever SEEN is held in full, not just
@@ -247,7 +257,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
         // receipt history (D9) before giving up.
         const offlineOrMissing = err.status === 404 || !err.status;
         if (offlineOrMissing) {
-          const local = await getReceipt(id).catch(() => null);
+          const local = await getReceipt(id, { website }).catch(() => null);
           if (local) {
             setOrder(local);
             // Slice 3.2 — "we read this from the device" and "this order has never
@@ -267,13 +277,22 @@ export default function OrderDetailPage({ website = WEBSITE }) {
           }
         }
         if (err.status === 404) setNotFound(true);
-        else if (!silent) {
+        else if (website) {
+          if (!isLatest()) return;
+          // The website holds no copy: a read that failed, first or repeated, leaves its
+          // one line in place of the order (the card below), never an order it could
+          // not re-read. One that fails behind unsaved input waits for the screen to be
+          // idle, like a re-read that had not started yet.
+          if (silent && hasUnsavedEditsRef.current) { setPendingSilentReload(true); return; }
+          setOrder(null);
+          setLoadError(err?.message || 'Failed to load order.');
+        } else if (!silent) {
           const msg = err?.friendlyMessage || 'Failed to load order.';
           addToast(msg, 'error', { label: 'Retry', onClick: () => load() });
         }
       })
-      .finally(() => { if (!silent) setLoading(false); });
-  }, [id, addToast, adoptAuthoritativeOrder]);
+      .finally(() => { if (website ? isLatest() : !silent) setLoading(false); });
+  }, [id, addToast, adoptAuthoritativeOrder, website, startRead]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -397,6 +416,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
     } catch (err) {
       const stale = await handleStaleOrderWrite(err, {
         addToast,
+        website,
         onCurrent: (current) => {
           setPendingRemoteOrder(null);
           adoptAuthoritativeOrder(current);
@@ -459,6 +479,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
     } catch (err) {
       const stale = await handleStaleOrderWrite(err, {
         addToast,
+        website,
         onCurrent: (current) => {
           setPendingRemoteOrder(null);
           adoptAuthoritativeOrder(current);
@@ -492,6 +513,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
     } catch (err) {
       const stale = await handleStaleOrderWrite(err, {
         addToast,
+        website,
         onCurrent: (current) => {
           setPendingRemoteOrder(null);
           adoptAuthoritativeOrder(current);
@@ -525,10 +547,16 @@ export default function OrderDetailPage({ website = WEBSITE }) {
           <div className="w-12 h-12 mx-auto mb-4 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700" aria-hidden="true">
             <NavIcon name="warning" className="w-7 h-7" />
           </div>
-          <h2 className="text-lg font-semibold text-slate-900 mb-2">Unable to reach the server to load this order.</h2>
-          <p className="text-sm text-slate-600 mb-6">
-            Please check your network connection or try again.
-          </p>
+          {website ? (
+            <h2 role="alert" className="text-lg font-semibold text-slate-900 mb-6">{loadError || 'Failed to load order.'}</h2>
+          ) : (
+            <>
+              <h2 className="text-lg font-semibold text-slate-900 mb-2">Unable to reach the server to load this order.</h2>
+              <p className="text-sm text-slate-600 mb-6">
+                Please check your network connection or try again.
+              </p>
+            </>
+          )}
           <div className="flex items-center justify-center gap-3">
             <Button variant="secondary" onClick={() => navigate('/orders')}>
               ← Back to Orders
@@ -616,9 +644,7 @@ export default function OrderDetailPage({ website = WEBSITE }) {
       {!unsynced && fromLocalSnapshot && (
         <div className="mb-4 flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-medium text-amber-900">
           <NavIcon name="clock" className="w-5 h-5 shrink-0" />
-          <span>{website
-            ? WEBSITE_OFFLINE_BANNER
-            : "Offline — showing this device's saved copy of this order. Status changes need a connection."}</span>
+          <span>Offline — showing this device's saved copy of this order. Status changes need a connection.</span>
         </div>
       )}
 

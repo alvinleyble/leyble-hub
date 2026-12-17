@@ -23,6 +23,7 @@ import { formatPeso } from '../../utils/money';
 import { parseCustomerEntry } from '../../utils/customerEntry';
 import { orderCustomerMatches, isExistingOrderCustomer } from '../../utils/customerSearch';
 import { WEBSITE } from '../../config/website';
+import { WEBSITE_OFFLINE_BANNER } from '../../components/ui/OfflineBanner';
 
 // Money on screen: the shared formatter (design standard Q15) — "−₱96.00", not "₱-96.00".
 const PHP = formatPeso;
@@ -159,6 +160,20 @@ export default function OrderCreateModal({
   const [customers, setCustomers]               = useState([]);
   const [products, setProducts]                 = useState([]);
   const [activePersonnel, setActivePersonnel]   = useState([]);
+  // The website only (ADR 0027 #15): the one line the lists' read left when it failed
+  // and no copy is held, shown where the product list would be.
+  const [catalogueError, setCatalogueError]     = useState('');
+  // The website only: the lists, or this customer's prices, are a held copy after a
+  // read that failed.
+  const [catalogueHeld, setCatalogueHeld]       = useState(false);
+  const [pricesHeld, setPricesHeld]             = useState(false);
+  // The website only: this customer's prices are being read; and the one line their
+  // read left when it failed and no copy is held, shown where the products would be.
+  const [pricesReading, setPricesReading]       = useState(false);
+  const [pricesError, setPricesError]           = useState('');
+  // On the website a line is added, or priced again, only from prices that were read
+  // or are held: never at the standard price in their place.
+  const pricesUnread = pricesReading || Boolean(pricesError);
   const [loading, setLoading]                   = useState(true);
   const [saving, setSaving]                     = useState(false);
 
@@ -285,7 +300,7 @@ export default function OrderCreateModal({
   // so it round-trips unchanged on save (see assignedPersonnel below).
   useEffect(() => {
     Promise.all([loadCatalogue(), queuedCustomersFromOutbox()])
-      .then(([{ products: prods, customers: served, personnel: pers, fromCache }, queued]) => {
+      .then(([{ products: prods, customers: served, personnel: pers, fromCache, error }, queued]) => {
         // Slice 3.2 — a customer added from the Customers directory while offline is
         // queued in the outbox, not on the server, so the catalogue above cannot know
         // about her. Merge those in (same `local-<outboxId>` shape the inline
@@ -312,11 +327,13 @@ export default function OrderCreateModal({
         setCustomers(custs);
         setProducts(prods);
         setActivePersonnel(pers);
+        setCatalogueHeld(fromCache && prods.length > 0);
 
         // The one corner D16 accepts: a device that has never synced and has no line
         // now holds nothing to sell. Say so plainly rather than showing a blank grid.
         if (fromCache && prods.length === 0) {
-          addToast('Offline and this device has no catalogue yet — connect once to set it up.', 'error');
+          if (website) setCatalogueError(error?.message || 'Failed to load form data.');
+          else addToast('Offline and this device has no catalogue yet — connect once to set it up.', 'error');
         }
       })
       .catch(() => addToast('Failed to load form data.', 'error'))
@@ -341,19 +358,26 @@ export default function OrderCreateModal({
     // fetch them from, since it has no real id yet); default to base wholesale prices.
     if (!customerId || isLocalCustomer(customerId)) {
       setCustomPrices({});
+      setPricesHeld(false);
+      setPricesError('');
+      setPricesReading(false);
       return;
     }
     let cancelled = false;
+    setPricesReading(website);
     loadCustomerPrices(customerId, orderType)
-      .then(({ prices }) => {
+      .then(({ prices, fromCache, held, error }) => {
         if (cancelled) return;
         const map = {};
         prices.forEach((p) => { map[p.product_id] = p; });
         setCustomPrices(map);
+        setPricesHeld(Boolean(fromCache && held));
+        setPricesError(website && fromCache && !held ? error?.message || 'Failed to load prices.' : '');
+        setPricesReading(false);
       })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [customerId, orderType]);
+  }, [customerId, orderType, website]);
 
   // Does this customer hold ANY saved price, on either channel? `/customers/:id/prices` is
   // scoped to one order_type, and the tag is wrong regardless of which channel the rows sit on,
@@ -444,7 +468,7 @@ export default function OrderCreateModal({
 
   // Re-price untouched lines when customer's custom prices arrive or orderType changes
   useEffect(() => {
-    if (isRealEdit) return;
+    if (isRealEdit || pricesUnread) return;
     setItems((prev) => prev.map((i) => {
       if (i._priceEdited) return i;
       const product = products.find((p) => String(p.id) === i.product_id);
@@ -470,6 +494,10 @@ export default function OrderCreateModal({
     setDeliveryFeeValue(e.target.value);
     setDeliveryFeeEdited(true);
   };
+
+  // On the website the form is not saved while it holds a line priced from the list and
+  // this customer's prices are unread: that price was never read for her.
+  const unpricedLines = pricesUnread && items.some((i) => !i._priceEdited);
 
   // Map of quantities in order per product id
   const orderQty = useMemo(() => {
@@ -645,7 +673,7 @@ export default function OrderCreateModal({
   // resolves (resolveOrderId), so we switch to the ordinary PATCH rather than losing
   // the edit.
   useEffect(() => {
-    if (!isDraftMode || !draftId || saving) return;
+    if (!isDraftMode || !draftId || saving || unpricedLines) return;
     setDraftStatus('saving');
     const t = setTimeout(async () => {
       autoSaveTimerRef.current = null;
@@ -686,7 +714,7 @@ export default function OrderCreateModal({
     }, 800);
     autoSaveTimerRef.current = t;
     return () => { clearTimeout(t); if (autoSaveTimerRef.current === t) autoSaveTimerRef.current = null; };
-  }, [isDraftMode, draftId, saving, customerId, orderType, notes, items, assignedPersonnel, adjValue, adjReason, deliveryFeeValue]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isDraftMode, draftId, saving, unpricedLines, customerId, orderType, notes, items, assignedPersonnel, adjValue, adjReason, deliveryFeeValue]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Reset Button Handler (decisions.md G10) ────────────────────────────────
   // Clears order lines, adjustment, and notes. Keeps customer, orderType, and draft alive.
@@ -772,7 +800,7 @@ export default function OrderCreateModal({
     const errs = validate();
     if (Object.keys(errs).length) { setErrors(errs); return; }
 
-    const dirtyItems = items.reduce((acc, i) => {
+    const dirtyItems = pricesUnread ? [] : items.reduce((acc, i) => {
       const product = products.find((p) => String(p.id) === i.product_id);
       if (product && Number(i.unit_price) !== priceFor(product)) {
         acc.push({
@@ -932,6 +960,7 @@ export default function OrderCreateModal({
     } catch (err) {
       const stale = await handleStaleOrderWrite(err, {
         addToast,
+        website,
         onCurrent: (current) => onStale?.(current),
       });
       if (!stale) addToast(err.message || 'Failed to save order.', 'error');
@@ -1095,9 +1124,9 @@ export default function OrderCreateModal({
                 <span>{isRealEdit ? `Edit Order ${orderRef(editOrder)}` : isDraftResume ? (editOrder?.receipt_number ? `Draft ${editOrder.receipt_number}` : 'Draft') : 'New Order'}</span>
               </h2>
               {isDraftMode && draftId && (
-                draftStatus === 'failed' ? (
+                draftStatus === 'failed' || (unpricedLines && pricesError) ? (
                   <p role="alert" data-testid="order-draft-status" className="text-sm font-semibold mt-0.5 text-red-700">
-                    ✕ {draftError}
+                    ✕ {(unpricedLines && pricesError) || draftError}
                   </p>
                 ) : (
                   <p data-testid="order-draft-status" className="text-sm font-medium mt-0.5 text-slate-600">
@@ -1120,6 +1149,12 @@ export default function OrderCreateModal({
           {staleWarning && isRealEdit && (
             <div className="shrink-0 border-b border-amber-300 bg-amber-50 px-6 py-3 text-sm font-semibold text-amber-900" role="status">
               This order changed on another device. Your form is unchanged; saving it may be refused. Review the current order and re-enter any still-valid change.
+            </div>
+          )}
+
+          {website && (catalogueHeld || pricesHeld) && !catalogueError && !pricesError && (
+            <div className="shrink-0 border-b border-amber-300 bg-amber-50 px-6 py-3 text-sm font-semibold text-amber-900" role="status" data-testid="order-held-copy">
+              {WEBSITE_OFFLINE_BANNER}
             </div>
           )}
 
@@ -1173,12 +1208,21 @@ export default function OrderCreateModal({
                 </div>
 
                 <div className="min-h-0 flex-1">
-                  <POSProductGrid
-                    products={activeProducts}
-                    orderQty={orderQty}
-                    onAdd={addProduct}
-                    priceFor={priceFor}
-                  />
+                  {catalogueError || pricesError ? (
+                    <p role="alert" data-testid={catalogueError ? 'order-catalogue-error' : 'order-prices-error'}
+                       className="py-12 text-center text-base text-slate-700">
+                      {catalogueError || pricesError}
+                    </p>
+                  ) : pricesUnread ? (
+                    <div className="flex h-full items-center justify-center"><Spinner size="lg" /></div>
+                  ) : (
+                    <POSProductGrid
+                      products={activeProducts}
+                      orderQty={orderQty}
+                      onAdd={addProduct}
+                      priceFor={priceFor}
+                    />
+                  )}
                 </div>
               </div>
 
@@ -1486,6 +1530,7 @@ export default function OrderCreateModal({
                         data-testid="order-edit-save"
                         onClick={handleSubmit}
                         loading={saving}
+                        disabled={unpricedLines}
                         className="whitespace-nowrap font-bold"
                       >
                         {/* Blue like every main action (design standard Q14). */}

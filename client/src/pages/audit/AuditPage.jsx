@@ -16,6 +16,8 @@ import { getCachedEntity } from '../../offline/catalogue.js';
 import {
   loadWithCache, AUDIT_INVENTORY_CACHE, AUDIT_ACTIVITY_CACHE,
 } from '../../offline/backOfficeCache.js';
+import { WEBSITE } from '../../config/website';
+import useLatestRead from '../../utils/useLatestRead';
 
 const ACTION_LABELS = {
   manual_adjustment: 'Manual Adjustment',
@@ -152,7 +154,9 @@ export function filterActivityRows(rows, { entityType, fromDate, toDate }) {
   );
 }
 
-export default function AuditPage() {
+const NOT_READ = { fromCache: false, cachedAt: null, error: '' };
+
+export default function AuditPage({ website = WEBSITE } = {}) {
   const { addToast } = useToast();
 
   const [tab, setTab] = useState('inventory');
@@ -167,8 +171,15 @@ export default function AuditPage() {
   const [fromDate, setFromDate]       = useState('');
   const [toDate, setToDate]           = useState('');
 
-  const [fromCache, setFromCache] = useState(false);
-  const [cachedAt, setCachedAt]   = useState(null);
+  // What a list's last read left: whether its rows are a held copy and of when, and, on
+  // the website only, the one line of a failed read with no copy held, shown where that
+  // list would be. The website keeps one per list; a tablet keeps one for both lists.
+  const [reads, setReads] = useState({ inventory: NOT_READ, activity: NOT_READ });
+  const leaveRead = useCallback((list, read) => {
+    setReads((held) => (website ? { ...held, [list]: read } : { inventory: read, activity: read }));
+  }, [website]);
+  const startInventoryRead = useLatestRead();
+  const startActivityRead  = useLatestRead();
 
   // Load product list once (including inactive — old logs may reference them).
   // Offline this comes from the catalogue the tablet already holds, so the product
@@ -186,6 +197,7 @@ export default function AuditPage() {
 
   const load = useCallback(({ silent = false } = {}) => {
     if (!silent) setLoading(true);
+    const isLatest = startInventoryRead();
     const params = new URLSearchParams();
     if (productId)  params.set('product_id',  productId);
     if (actionType) params.set('action_type', actionType);
@@ -203,14 +215,17 @@ export default function AuditPage() {
     // the same filter controls keep working on the copy.
     return loadWithCache(AUDIT_INVENTORY_CACHE, () => api.get(`/audit?${qs}`), { cacheable: !hasFilters })
       .then(({ data, fromCache: cached, cachedAt: at }) => {
+        if (website && cached && !isLatest()) return;
         const rows = Array.isArray(data) ? data : [];
         setEntries(cached ? filterInventoryRows(rows, { productId, actionType, fromDate, toDate }) : rows);
-        setFromCache(cached);
-        setCachedAt(at);
+        leaveRead('inventory', { fromCache: cached, cachedAt: at, error: '' });
       })
-      .catch(() => addToast('Offline and this device has no audit log saved yet — connect once to set it up.', 'error'))
-      .finally(() => { if (!silent) setLoading(false); });
-  }, [productId, actionType, fromDate, toDate, hasFilters, addToast]);
+      .catch((err) => {
+        if (!website) addToast('Offline and this device has no audit log saved yet — connect once to set it up.', 'error');
+        else if (isLatest()) leaveRead('inventory', { ...NOT_READ, error: err?.message || 'Failed to load the audit log.' });
+      })
+      .finally(() => { if (website ? isLatest() : !silent) setLoading(false); });
+  }, [productId, actionType, fromDate, toDate, hasFilters, addToast, website, startInventoryRead, leaveRead]);
 
   useEffect(() => { if (tab === 'inventory') load(); }, [tab, load]);
 
@@ -226,6 +241,7 @@ export default function AuditPage() {
 
   const loadActivity = useCallback(({ silent = false } = {}) => {
     if (!silent) setActivityLoading(true);
+    const isLatest = startActivityRead();
     const params = new URLSearchParams();
     if (entityType)       params.set('entity_type', entityType);
     if (activityFromDate) params.set('from_date',   activityFromDate);
@@ -235,16 +251,19 @@ export default function AuditPage() {
 
     return loadWithCache(AUDIT_ACTIVITY_CACHE, () => api.get(`/audit/activity?${qs}`), { cacheable: !hasActivityFilters })
       .then(({ data, fromCache: cached, cachedAt: at }) => {
+        if (website && cached && !isLatest()) return;
         const rows = Array.isArray(data) ? data : [];
         setActivityEntries(cached
           ? filterActivityRows(rows, { entityType, fromDate: activityFromDate, toDate: activityToDate })
           : rows);
-        setFromCache(cached);
-        setCachedAt(at);
+        leaveRead('activity', { fromCache: cached, cachedAt: at, error: '' });
       })
-      .catch(() => addToast('Offline and this device has no activity log saved yet — connect once to set it up.', 'error'))
-      .finally(() => { if (!silent) setActivityLoading(false); });
-  }, [entityType, activityFromDate, activityToDate, hasActivityFilters, addToast]);
+      .catch((err) => {
+        if (!website) addToast('Offline and this device has no activity log saved yet — connect once to set it up.', 'error');
+        else if (isLatest()) leaveRead('activity', { ...NOT_READ, error: err?.message || 'Failed to load the activity log.' });
+      })
+      .finally(() => { if (website ? isLatest() : !silent) setActivityLoading(false); });
+  }, [entityType, activityFromDate, activityToDate, hasActivityFilters, addToast, website, startActivityRead, leaveRead]);
 
   useEffect(() => { if (tab === 'activity') loadActivity(); }, [tab, loadActivity]);
 
@@ -279,6 +298,7 @@ export default function AuditPage() {
     activityFromDate && { key: 'from', label: `From ${fmtFilterDate(activityFromDate)}`, onRemove: () => setActivityFromDate('') },
     activityToDate && { key: 'to', label: `To ${fmtFilterDate(activityToDate)}`, onRemove: () => setActivityToDate('') },
   ].filter(Boolean);
+  const openRead = reads[tab];
 
   return (
     <Page>
@@ -307,7 +327,7 @@ export default function AuditPage() {
         </Chip>
       </ChipRow>
 
-      {fromCache && <OfflineBanner cachedAt={cachedAt} />}
+      {openRead.fromCache && <OfflineBanner cachedAt={openRead.cachedAt} />}
 
       {tab === 'inventory' ? (
         <>
@@ -354,6 +374,8 @@ export default function AuditPage() {
             <div className="flex items-center justify-center h-64">
               <Spinner size="lg" />
             </div>
+          ) : reads.inventory.error ? (
+            <p role="alert" data-testid="audit-load-error" className="text-center text-slate-700 text-base py-20">{reads.inventory.error}</p>
           ) : entries.length === 0 ? (
             <p className="text-center text-slate-500 text-base py-20">
               {hasFilters ? 'No entries match your filters.' : 'No audit entries yet.'}
@@ -499,6 +521,8 @@ export default function AuditPage() {
             <div className="flex items-center justify-center h-64">
               <Spinner size="lg" />
             </div>
+          ) : reads.activity.error ? (
+            <p role="alert" data-testid="audit-activity-load-error" className="text-center text-slate-700 text-base py-20">{reads.activity.error}</p>
           ) : activityEntries.length === 0 ? (
             <p className="text-center text-slate-500 text-base py-20">
               {hasActivityFilters ? 'No entries match your filters.' : 'No activity recorded yet.'}

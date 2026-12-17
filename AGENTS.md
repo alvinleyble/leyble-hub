@@ -708,8 +708,9 @@ settled rules. What a future session most needs to know:
   on an already-set-up device.
 - **The app-wide first-setup gate is a separate, broader question from `setup_complete`**
   ([ADR 0019](docs/adr/0019-order-revision-and-delta-sync.md) — see its Implementation
-  status for the mechanism). Invariant: the app must stay unavailable until
-  `orders_backfill_complete` is true, not just `setup_complete` — a tablet that can take
+  status for the mechanism). Invariant: on a tablet the app must stay unavailable until
+  `orders_backfill_complete` is true, not just `setup_complete` (the website build has no
+  first setup and keeps no order history: ADR 0027 decision 15) — a tablet that can take
   an order against a history it does not yet hold is exactly the "required data missing"
   state ADR 0015 §5 exists to prevent everywhere else.
 - **`GET /orders/sync`** (registered above `GET /:id` — Express would read "sync" as an id)

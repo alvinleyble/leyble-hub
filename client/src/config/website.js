@@ -31,6 +31,8 @@
 //     and Save photos saves the SIV's photos to the computer (pages/incoming/SivDetail.jsx);
 //     receipts and lists print to the store's printer over the serial port, never the
 //     browser's print window (usePrintReceipt.js, usePrintList.js, utils/webSerialPrinter.js).
+//   - (decision 15) no first setup and no order history: the website opens at once,
+//     never asks for or stores the history, and its order screens read the server.
 //
 // Functions that branch on it take an explicit `website` argument defaulting to this
 // value, because the test loader stubs import.meta.env to {} (the switch reads off there)
