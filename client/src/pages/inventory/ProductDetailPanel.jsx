@@ -93,10 +93,21 @@ export default function ProductDetailPanel({
   // down, so stock can still be counted and corrected blind. The audit log is the one
   // part that genuinely needs the server (it lives only there, append-only), so it
   // simply shows as unavailable rather than blocking the rest of the panel.
-  const load = useCallback(() => {
-    setLoading(true);
+  //
+  // `quiet` is a re-read because the list behind the panel was read again (the
+  // connection back, a background send finishing, a refresh): no spinner, and it
+  // leaves an open form alone, so what is being typed is not dropped.
+  const cachedRef = useRef(cachedProduct);
+  cachedRef.current = cachedProduct;
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const load = useCallback((quiet = false) => {
+    if (!quiet) setLoading(true);
     api.get(`/products/${productId}`)
-      .then((data) => { hydrate(data); setFromCache(false); setLoadError(''); })
+      .then((data) => {
+        if (quiet && editingRef.current) return;
+        hydrate(data); setFromCache(false); setLoadError('');
+      })
       .catch(async (err) => {
         // The website keeps no copy (ADR 0027): a first read that fails says its line,
         // and a re-read that fails leaves the panel and its form as they are.
@@ -104,16 +115,26 @@ export default function ProductDetailPanel({
           if (!productRef.current) setLoadError(err?.message || 'Failed to load product.');
           return;
         }
-        const held = cachedProduct
+        const held = cachedRef.current
           || (await getCachedEntity('products')).find((p) => String(p.id) === String(productId));
+        if (quiet && editingRef.current) return;
         if (!held) { addToast('Failed to load product.', 'error'); return; }
         hydrate({ ...held, audit_log: [] });
         setFromCache(true);
       })
-      .finally(() => setLoading(false));
-  }, [productId, addToast, cachedProduct, website]);
+      .finally(() => { if (!quiet) setLoading(false); });
+  }, [productId, addToast, website]);
 
   useEffect(() => { load(); }, [load]);
+
+  // Every read of the list hands the panel a new copy of its row; read the product
+  // again then, quietly. Not on the first render: the effect above reads it.
+  const seenCached = useRef(cachedProduct);
+  useEffect(() => {
+    if (seenCached.current === cachedProduct) return;
+    seenCached.current = cachedProduct;
+    load(true);
+  }, [cachedProduct, load]);
 
   // Criteria 7.5's sync-status affordance, panel side: an edit saved blind writes
   // straight onto the held copy, so this panel re-renders showing the operator's own
