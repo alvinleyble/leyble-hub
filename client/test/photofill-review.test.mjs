@@ -17,6 +17,7 @@ import { markOffline, markOnline } from '../src/offline/status.js';
 import { listKeptPhotos, listSessions, saveSession } from '../src/offline/paperPhotos.js';
 import { __setTextReader } from '../src/pages/incoming/photo/textReader.js';
 import { TRUCK, manifestPage, notAPaper, paperRead, sivPages } from './fixtures/syntheticPapers.mjs';
+import { manilaDay } from '../src/utils/sivArchive.js';
 
 const PhotoFillScreen = (await import('../src/pages/incoming/photo/PhotoFillScreen.jsx')).default;
 const { ResultView } = await import('../src/pages/incoming/photo/PhotoFillScreen.jsx');
@@ -758,8 +759,11 @@ test('removing the last photo of a kept set takes the set off the device', async
 
 test('a set left behind with its photo file already gone opens and can be thrown away', async () => {
   // What the old screen left: the stored copy still holds the last photo taken out.
+  // Dated today: a fixed date ages past the 14 days a photo is kept (ADR 0023) and the
+  // set is thrown away before it can be opened.
+  const now = new Date();
   await saveSession({
-    id: 'photofill-left', created_at: '2026-12-01T00:00:00.000Z', day: '2026-12-01', target: { kind: 'new', client_key: 'tl-left' },
+    id: 'photofill-left', created_at: now.toISOString(), day: manilaDay(now), target: { kind: 'new', client_key: 'tl-left' },
     pages: [{ id: 'pg-gone', state: 'refused', refusal: 'not-paper', kind: null, placed: null, photo: photo('gone') }],
     papers: [], repeats: [],
   });

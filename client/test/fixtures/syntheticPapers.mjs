@@ -368,16 +368,26 @@ export const TRUCK = {
 
 /**
  * The same truck with its numbers made from `n` (0–99999), so a device run can enter it
- * again without its Delivery No being taken already. Still invented.
+ * again without its Delivery No being taken already. Still invented. `printed`
+ * ('MM/DD/YYYY') prints every paper on another day than TRUCK's 12/03/2026.
  */
-export function makeTruck(n) {
+export function makeTruck(n, { printed } = {}) {
   const k = String(n).padStart(5, '0');
   const shipment = `55${k}`;
   const other = `56${k}`;
+  const siv = printed ? { date: printed } : {};
+  const manifest = printed ? { date: `${printed.slice(3, 5)}.${printed.slice(0, 2)}.${printed.slice(6)}` } : {};
   return {
-    manifest: { ...TRUCK.manifest, shipment_no: shipment },
-    sivA: { ...TRUCK.sivA, delivery_no: `80${k}01`, order_no: `44${k}`, load_no: shipment },
-    sivB: { ...TRUCK.sivB, delivery_no: `80${k}02`, order_no: `45${k}`, load_no: shipment },
-    sivOther: { ...TRUCK.sivOther, delivery_no: `80${k}99`, order_no: `46${k}`, load_no: other },
+    manifest: { ...TRUCK.manifest, ...manifest, shipment_no: shipment },
+    sivA: { ...TRUCK.sivA, ...siv, delivery_no: `80${k}01`, order_no: `44${k}`, load_no: shipment },
+    sivB: { ...TRUCK.sivB, ...siv, delivery_no: `80${k}02`, order_no: `45${k}`, load_no: shipment },
+    sivOther: { ...TRUCK.sivOther, ...siv, delivery_no: `80${k}99`, order_no: `46${k}`, load_no: other },
   };
 }
+
+/**
+ * The day the device-run papers are printed. Their truck comes the day before (a first
+ * guess), and stock only moves for a truck from 12am Dec 7, 2026 Manila on (ADR 0028,
+ * server/src/lib/stockStart.js), so it is after that and fixed: it never ages out.
+ */
+export const DEVICE_PRINTED = '12/10/2026';

@@ -19,19 +19,19 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDriver, switchToWebview, assert } from '../helpers/driver.js';
+import { testDevice } from '../helpers/devices.js';
 import { loginAs, navigateTo, showEverything } from '../helpers/auth.js';
 import { clickTestId, waitForTestId } from '../helpers/ui.js';
 import { backToIncoming, newSivFromGallery } from '../helpers/toEnter.js';
-import { makeTruck } from '../../../client/test/fixtures/syntheticPapers.mjs';
+import { DEVICE_PRINTED, makeTruck } from '../../../client/test/fixtures/syntheticPapers.mjs';
 import { addStandInAnswers, manifestAnswer, sivAnswers } from '../fixtures/second-reader-answers.mjs';
 
-const serial = process.env.DEVICE_UDID || 'emulator-5558';
+const serial = testDevice();
 const apiBase = process.env.TEST_API_URL;
 const output = process.env.TEST_OUTPUT_DIR;
 const prefix = process.env.SHOT_PREFIX || 'device';
 const password = process.env.LOGIN_PASSWORD || 'leyble123';
 const standIn = process.env.SECOND_READER_STAND_IN_FILE || null;
-if (!['emulator-5556', 'emulator-5558'].includes(serial)) throw new Error('DEVICE_UDID must be a dedicated test emulator (emulator-5556 or emulator-5558).');
 if (!apiBase || !['localhost', '127.0.0.1'].includes(new URL(apiBase).hostname)) throw new Error('TEST_API_URL must point at the throwaway localhost backend.');
 if (!output) throw new Error('TEST_OUTPUT_DIR is required.');
 const adb = process.env.ANDROID_HOME ? `${process.env.ANDROID_HOME}/platform-tools/adb` : 'adb';
@@ -213,7 +213,7 @@ async function run() {
   const fileOf = (made, name) => made.files.find((f) => f.endsWith(name));
   if (standIn) {
     for (const made of [one, two]) {
-      const truck = makeTruck(made.n);
+      const truck = makeTruck(made.n, { printed: DEVICE_PRINTED });
       const a = sivAnswers(truck.sivA);
       const [b] = sivAnswers(truck.sivB);
       addStandInAnswers(standIn, [

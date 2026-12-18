@@ -32,12 +32,13 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDriver, switchToWebview, assert } from '../helpers/driver.js';
+import { testDevice } from '../helpers/devices.js';
 import { loginAs, navigateTo, showEverything } from '../helpers/auth.js';
 import { clickTestId, waitForTestId } from '../helpers/ui.js';
 import {
   backToIncoming, finishTaking, newSivFromGallery as takeAndOpen, openNewestSet, openToEnter, toEnterCount,
 } from '../helpers/toEnter.js';
-import { makeTruck } from '../../../client/test/fixtures/syntheticPapers.mjs';
+import { DEVICE_PRINTED, makeTruck } from '../../../client/test/fixtures/syntheticPapers.mjs';
 import { addStandInAnswers, sivAnswers } from '../fixtures/second-reader-answers.mjs';
 
 // The server's second reader. With a backend started with SECOND_READER=stand-in and
@@ -48,7 +49,7 @@ const standIn = process.env.SECOND_READER_STAND_IN_FILE || null;
 // The second reader's answers for a truck's clean papers, read exactly as printed.
 function answerCleanTruck(made) {
   if (!standIn) return;
-  const truck = makeTruck(made.n);
+  const truck = makeTruck(made.n, { printed: DEVICE_PRINTED });
   const a = sivAnswers(truck.sivA);
   const [b] = sivAnswers(truck.sivB);
   const f = (name) => made.files.find((x) => x.endsWith(name));
@@ -64,11 +65,10 @@ function connection(enabled) {
   if (phoneService.includes(': found')) execFileSync(adb, ['-s', serial, 'shell', 'svc', 'data', enabled ? 'enable' : 'disable']);
 }
 
-const serial = process.env.DEVICE_UDID || 'emulator-5558';
+const serial = testDevice();
 const apiBase = process.env.TEST_API_URL;
 const output = process.env.TEST_OUTPUT_DIR;
 const password = process.env.LOGIN_PASSWORD || 'leyble123';
-if (!['emulator-5556', 'emulator-5558'].includes(serial)) throw new Error('DEVICE_UDID must be a dedicated test emulator (emulator-5556 or emulator-5558).');
 if (!apiBase || !['localhost', '127.0.0.1'].includes(new URL(apiBase).hostname)) throw new Error('TEST_API_URL must point at the throwaway localhost backend.');
 if (!output) throw new Error('TEST_OUTPUT_DIR is required.');
 const adb = process.env.ANDROID_HOME ? `${process.env.ANDROID_HOME}/platform-tools/adb` : 'adb';
@@ -338,9 +338,10 @@ async function run() {
     const rows = list.filter((t) => (t.sivs || []).some((x) => noZeros(x.load_no) === noZeros(made.shipment_no)));
     assert(rows.length === 1, `one truckload holds Load No ${made.shipment_no}`);
     assert(Number(rows[0].siv_count) === 2, `it holds both SIVs (${rows[0].siv_count})`);
-    // The papers are printed 12/03/2026: the truck came the day before, a first guess.
+    // The papers are printed 12/10/2026 (DEVICE_PRINTED): the truck came the day before, a
+    // first guess — after the day stock starts moving, so the stock check below means something.
     const truckDay = truckDayOf(rows[0]);
-    assert(truckDay === '2026-12-02', `the truckload is dated the day before its papers' printed date, not today (${truckDay})`);
+    assert(truckDay === '2026-12-09', `the truckload is dated the day before its papers' printed date, not today (${truckDay})`);
     assert(rows[0].day_source === 'guess', `and it is a first guess the AR may replace (${rows[0].day_source})`);
     const after = await stockOf();
     const expected = {};
@@ -604,7 +605,7 @@ async function secondReader(driver, n) {
   const n3 = (n + 25000) % 100000;
   const made3 = JSON.parse(execFileSync('node', [path.join(here, '../fixtures/make-photofill-papers.mjs'), `${output}/papers3`, String(n3)], { encoding: 'utf8' }));
   const file3 = (name) => made3.files.find((f) => f.endsWith(name));
-  const truck = makeTruck(made3.n);
+  const truck = makeTruck(made3.n, { printed: DEVICE_PRINTED });
   const otherLoad = `57${String(made3.n).padStart(5, '0')}`;
   addStandInAnswers(standIn, [
     [file3('clean/3-siv-b.jpg'), sivAnswers(truck.sivB, ([p]) => [{ ...p, items: p.items.map((it, i) => (i === 0 ? { ...it, unit_price: '430.00', amount: null } : it)) }])[0]],

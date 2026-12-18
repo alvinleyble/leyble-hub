@@ -18,13 +18,14 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import {
-  makeTruck, manifestPage, notAPaper, paperSvg, sivPages,
+  DEVICE_PRINTED, makeTruck, manifestPage, notAPaper, paperSvg, sivPages,
 } from '../../../client/test/fixtures/syntheticPapers.mjs';
 
 const [outDir, nArg] = process.argv.slice(2);
 if (!outDir) throw new Error('usage: node fixtures/make-photofill-papers.mjs <out-dir> [n]');
 const n = Number(nArg ?? Math.floor(Math.random() * 99999));
-const truck = makeTruck(n);
+// Printed after the day stock starts moving (syntheticPapers.mjs DEVICE_PRINTED).
+const truck = makeTruck(n, { printed: DEVICE_PRINTED });
 
 async function jpeg(file, paper, opts = {}) {
   const out = path.join(outDir, file);

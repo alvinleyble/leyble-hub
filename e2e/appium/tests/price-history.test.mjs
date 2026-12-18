@@ -9,7 +9,7 @@
 import { mkdir } from 'node:fs/promises';
 import { withSession, assert } from '../helpers/driver.js';
 import { loginAs, navigateTo, showEverything } from '../helpers/auth.js';
-import { clickTestId, setInputValue, waitForTestId } from '../helpers/ui.js';
+import { clickTestId, setInputValue, visibleTexts, waitForTestId } from '../helpers/ui.js';
 
 const apiBase = process.env.TEST_API_URL;
 const output = process.env.TEST_OUTPUT_DIR;
@@ -88,11 +88,13 @@ withSession(async (driver) => {
   // The list of Coca-Cola articles: the article, its latest prices, up, and its pair.
   await clickTestId(driver, 'incoming-articles');
   await setInputValue(driver, 'articles-search', article);
-  await driver.waitUntil(() => driver.execute((a) => [...document.querySelectorAll('[data-testid="article-row"]')]
-    .some((r) => r.dataset.article === a && r.getBoundingClientRect().height > 0), article),
-  { timeout: 20000, interval: 1000, timeoutMsg: 'the article is not on the list' });
-  const row = await driver.execute((a) => [...document.querySelectorAll('[data-testid="article-row"]')]
-    .find((r) => r.dataset.article === a && r.getBoundingClientRect().height > 0).textContent, article);
+  // The row on screen: the phone card (it carries article-row) or, on a wide tablet, the
+  // table's row (no testid of its own), found by the article number it shows.
+  const articleRow = async () => (await visibleTexts(driver, '[data-testid="article-row"], tbody tr'))
+    .find((text) => text.includes(article));
+  await driver.waitUntil(async () => Boolean(await articleRow()),
+    { timeout: 20000, interval: 1000, timeoutMsg: 'the article is not on the list' });
+  const row = await articleRow();
   assert(row.includes('₱612.00') && row.includes('₱597.00'), `the list shows MSRP ₱612.00 and Discounted MSRP ₱597.00 (${row})`);
   assert(/MSRP up ₱12\.00/.test(row), 'the list says MSRP up ₱12.00 since last time');
   assert(row.includes(sku), `the list says it is paired with ${sku}`);

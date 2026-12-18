@@ -3,13 +3,13 @@
 import { execFileSync } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 import { createDriver, switchToWebview, assert } from '../helpers/driver.js';
+import { twoTestDevices } from '../helpers/devices.js';
 import { loginAs, navigateTo } from '../helpers/auth.js';
 import { clickTestId } from '../helpers/ui.js';
 
-const serials = [process.env.DEVICE_A_UDID, process.env.DEVICE_B_UDID];
+const serials = twoTestDevices();
 const apiBase = process.env.TEST_API_URL;
 const output = process.env.TEST_OUTPUT_DIR;
-if (serials[0] !== 'emulator-5556' || serials[1] !== 'emulator-5558') throw new Error('Set DEVICE_A_UDID=emulator-5556 DEVICE_B_UDID=emulator-5558 (dedicated test devices only).');
 if (!apiBase || !['localhost', '127.0.0.1'].includes(new URL(apiBase).hostname)) throw new Error('TEST_API_URL must point at the throwaway localhost backend.');
 if (!output) throw new Error('TEST_OUTPUT_DIR is required.');
 const adb = process.env.ANDROID_HOME ? `${process.env.ANDROID_HOME}/platform-tools/adb` : 'adb';

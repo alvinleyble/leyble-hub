@@ -17,7 +17,8 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   exactly as before.
 - `tests/personnel.test.mjs` — the Personnel screen is never shown (no tab, `/personnel`
   lands on the Dashboard) with "Show everything" off or on, and the device still holds the
-  synced personnel data.
+  synced personnel data. It adds one made-up person through a throwaway local backend
+  (`TEST_API_URL`) before signing in, so never point it at a shared database.
 - `tests/dashboard.test.mjs`, `orders.test.mjs`, `inventory.test.mjs`, `customers.test.mjs`,
   `tickets.test.mjs`, `audit.test.mjs` — one basic
   test per core screen: its list loads with real data, a filter/search control narrows it (or
@@ -37,8 +38,7 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   one truckload (joined by Load No, leading zeros ignored) with each SIV's stock added once. Same recipe and env as the
   product-code clash run below, plus `TEST_ARTICLE_NO` (an article number with a remembered
   match) and `LOGIN_PASSWORD` if the throwaway accounts do not use the default.
-- `tests/photofill.test.mjs` — Incoming papers by photo on one device (`DEVICE_UDID`,
-  default `emulator-5558`) against a throwaway local backend (`TEST_API_URL`,
+- `tests/photofill.test.mjs` — Incoming papers by photo on one device (`DEVICE_UDID`) against a throwaway local backend (`TEST_API_URL`,
   `TEST_OUTPUT_DIR`): "+ New SIV" takes each set of photos to "To enter", and the test opens
   it from there on the same device (`helpers/toEnter.js`); one photo from the device camera
   (the emulator's made-up scene comes back and is refused), then invented papers of one truck picked in the system photo
@@ -48,22 +48,20 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   stock went up by each article's cases, and the photos reopen full screen. It creates
   four throwaway products for the match question, so never point it at a shared database.
 - `tests/manifest-check.test.mjs` — the load manifest's papers check, on one device
-  (`DEVICE_UDID`, default `emulator-5558`) against a throwaway local backend (`TEST_API_URL`,
+  (`DEVICE_UDID`) against a throwaway local backend (`TEST_API_URL`,
   `TEST_OUTPUT_DIR`, `SHOT_PREFIX`): one invented truck's manifest and both its SIVs picked in
   one go, then a second truck's manifest with one SIV missing; checks nothing is asked about
   the manifest and Confirm is never held, and that the truckload says "Load manifest · All
   papers in", then names each short article and its cases. With
   `SECOND_READER_STAND_IN_FILE` (the backend started with `SECOND_READER=stand-in`) the
   second reader reads the manifest too. Same throwaway products as photofill.
-- `tests/siv-returns.test.mjs` — what went back on the truck, on one device (`DEVICE_UDID`,
-  default `emulator-5556`) against a throwaway local backend (`TEST_API_URL`,
+- `tests/siv-returns.test.mjs` — what went back on the truck, on one device (`DEVICE_UDID`) against a throwaway local backend (`TEST_API_URL`,
   `TEST_OUTPUT_DIR`): an invented SIV with a BO, its deposit typed and empties of a size
   never used before (asked once); checks what PartnerKonnect should ask and the due date
   follow the typing, the server works out the same amount, the size is remembered, and the
   list by SIV finds it by its Delivery No typed with a leading zero. It creates one
   throwaway product and article match, so never point it at a shared database.
-- `tests/siv-archive.test.mjs` — archived SIVs, on one device (`DEVICE_UDID`, default
-  `emulator-5556`) against a throwaway local backend (`TEST_API_URL`, `TEST_OUTPUT_DIR`):
+- `tests/siv-archive.test.mjs` — archived SIVs, on one device (`DEVICE_UDID`) against a throwaway local backend (`TEST_API_URL`, `TEST_OUTPUT_DIR`):
   enters through the API an invented SIV whose truck came 75 days ago, with a made-up photo
   of its paper larger than 1,600 px, and one from today; checks the photo is still full size
   (a photo is kept by the day it was added, not the truck's — ADR 0023); then checks the old
@@ -91,7 +89,13 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
 - `tests/ar-daily-reading.test.mjs` — the server's own daily reading of the made-up AR,
   set up from Settings; see [AR daily reading](#ar-daily-reading-made-up-site-server-side).
 - `helpers/driver.js` — connects to Appium, switches into the Capacitor WebView context, and
-  `withSession(fn)` wraps both plus session teardown around a test body.
+  `withSession(fn)` wraps both plus session teardown around a test body. `DEVICE_UDID` picks
+  the device for every single-device suite (without it, Appium's `--default-capabilities`
+  decides), and `APPIUM_PORT` the Appium server (default 4723).
+- `helpers/devices.js` — `testDevice()` / `twoTestDevices()`: the device(s) a suite that
+  switches Wi-Fi off, pushes photos or fills in invented data may run on — named outright
+  in `DEVICE_UDID` (or `DEVICE_A_UDID` + `DEVICE_B_UDID`, two different ones), and an
+  emulator, any emulator. There is no default device.
 - `helpers/auth.js` — `loginAs(driver)` (the login flow every test starts from; defaults to
   `josie@leyblestore.com`, pass `{ email }` to drive the suite as Alvin or Luis — all three
   accounts share the same password),
@@ -104,7 +108,9 @@ reach. This is a **manual/on-demand tool, not a CI gate** — see "Why this isn'
   Personnel stays hidden even then), tickets, audit and concurrency tests do, and orders does when Pending and Cancelled are
   both empty).
 - `helpers/ui.js` — small `data-testid`-based query/click helpers (`waitForTestId`,
-  `clickTestId`, `allTestId`, `assertCount`, `waitForCountSettled`) used across every test.
+  `clickTestId`, `allTestId`, `assertCount`, `waitForCountSettled`) used across every test,
+  and the ones for a list drawn twice (below): `clickFirstVisibleTestId`, `textsOfTestId`,
+  `visibleTexts`.
 - `package.json` — `appium` (the WebDriver-protocol server), `appium-uiautomator2-driver` (the
   Android driver), `webdriverio` (the client library the tests are written against).
 
@@ -116,6 +122,14 @@ don't depend on visible copy or DOM structure — grep the relevant `client/src/
 `data-testid` to see a screen's hooks. Navigation carries them too: `nav-link-<path>` (e.g. `nav-link-orders`) on each
 top tab and each menu link, and `nav-menu-button` on the hamburger that opens the menu
 (Settings, plus Tickets and Audit Log once "Show everything" is on).
+
+**Every list is drawn twice** (the V3.5 Pocket pattern in CLAUDE.md): the phone cards,
+then the tablet/desktop table, each hidden at the other width, both carrying the row's
+testid. Counting rows is fine at any width, but never tap or read the *first* match — on a
+wide tablet that is the hidden card ("element not interactable", or `""` from
+`getText()`). Tap with `clickFirstVisibleTestId`; read a hook that sits on the cards only
+(`tickets-status-badge`, `audit-action-badge`) with `textsOfTestId`, which reads
+`textContent` and holds at every width.
 
 Nothing here touches `client/` or `server/`'s own build or test setup. The one thing it does
 depend on outside this directory is a debug-build-only Android networking override — see
@@ -282,12 +296,12 @@ devices sit on the login screen's "You're offline" message.
 The staging backend uses the development Supabase database
 **`yzopwoquzfnyqdmuookw`**. Concurrency tests write there — **never production**.
 
-Set both device serials before running the concurrency test (the defaults are the two standard
-local emulators, but setting them explicitly makes physical-device runs unambiguous):
+Set both device serials before running the concurrency test — any two devices, emulators or
+real ones; there are no defaults:
 
 ```bash
-export DEVICE_A_UDID=emulator-5554
-export DEVICE_B_UDID=emulator-5556
+export DEVICE_A_UDID=emulator-5556
+export DEVICE_B_UDID=emulator-5560
 cd e2e/appium && npm run test:concurrency
 ```
 
@@ -297,8 +311,8 @@ two devices into Josie and Luis by default because each account has one active s
 
 ### Product-code clashes (two devices, throwaway local database only)
 
-`tests/product-code-clash.test.mjs` uses the same multi-device harness, but requires
-`emulator-5556` (phone) and `emulator-5558` (tablet) explicitly. It disables Wi-Fi and
+`tests/product-code-clash.test.mjs` uses the same multi-device harness, on any two
+emulators (device A is called the phone, device B the tablet). It disables Wi-Fi and
 mobile data on those devices while entering each product through Inventory → Add Product,
 then reconnects them in order. Never point this test at a shared/production database.
 
@@ -313,7 +327,7 @@ then reconnects them in order. Never point this test at a shared/production data
 3. Run:
 
    ```bash
-   DEVICE_A_UDID=emulator-5556 DEVICE_B_UDID=emulator-5558 \
+   DEVICE_A_UDID=emulator-5556 DEVICE_B_UDID=emulator-5560 \
    TEST_API_URL=http://localhost:<port> TEST_OUTPUT_DIR=/absolute/proof/path \
    npm run test:product-code-clash
    ```
