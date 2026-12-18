@@ -89,3 +89,40 @@ export async function assertCount(driver, id, predicate, msg) {
   assert(predicate(count), `${msg} (count=${count})`);
   return count;
 }
+
+// Every list is drawn twice: the phone cards first, then the tablet/desktop table,
+// each hidden at the other width (`lg:hidden` / `hidden lg:table`), and both carry the
+// row's data-testid. Counting either copy is fine; tapping one or reading what it shows
+// is not — the first match is the hidden card on a wide tablet ("element not
+// interactable", or "" from getText()). These read the copy that is on screen, or both.
+
+// Taps the first on-screen element matching `id` (by a JS click, as clickTestId does).
+export async function clickFirstVisibleTestId(driver, id) {
+  const selector = testId(id);
+  const clicked = await driver.execute((sel) => {
+    const node = [...document.querySelectorAll(sel)].find((n) => n.getClientRects().length > 0);
+    if (!node) return false;
+    node.click();
+    return true;
+  }, selector);
+  assert(clicked === true, `clicked the on-screen ${selector}`);
+}
+
+// The text of every element matching `id`, on screen or not (textContent, not getText(),
+// which reads "" for a hidden one). For a hook the app puts on one copy only — the
+// tickets and audit badges live on the phone cards alone, so on a wide tablet they are
+// in the page but not on screen.
+export async function textsOfTestId(driver, id) {
+  return driver.execute(
+    (sel) => [...document.querySelectorAll(sel)].map((n) => n.textContent.trim()),
+    testId(id),
+  );
+}
+
+// The text of each on-screen element matching `selector` (any CSS selector).
+export async function visibleTexts(driver, selector) {
+  return driver.execute(
+    (sel) => [...document.querySelectorAll(sel)].filter((n) => n.getClientRects().length > 0).map((n) => n.textContent),
+    selector,
+  );
+}

@@ -17,6 +17,7 @@ import { markOffline, markOnline } from '../src/offline/status.js';
 import { listKeptPhotos, listSessions, saveSession } from '../src/offline/paperPhotos.js';
 import { __setTextReader } from '../src/pages/incoming/photo/textReader.js';
 import { TRUCK, manifestPage, notAPaper, paperRead, sivPages } from './fixtures/syntheticPapers.mjs';
+import { manilaDay } from '../src/utils/sivArchive.js';
 
 const PhotoFillScreen = (await import('../src/pages/incoming/photo/PhotoFillScreen.jsx')).default;
 const { ResultView } = await import('../src/pages/incoming/photo/PhotoFillScreen.jsx');
@@ -758,8 +759,11 @@ test('removing the last photo of a kept set takes the set off the device', async
 
 test('a set left behind with its photo file already gone opens and can be thrown away', async () => {
   // What the old screen left: the stored copy still holds the last photo taken out.
+  // Dated today: a fixed date ages past the 14 days a photo is kept (ADR 0023) and the
+  // set is thrown away before it can be opened.
+  const now = new Date();
   await saveSession({
-    id: 'photofill-left', created_at: '2026-12-01T00:00:00.000Z', day: '2026-12-01', target: { kind: 'new', client_key: 'tl-left' },
+    id: 'photofill-left', created_at: now.toISOString(), day: manilaDay(now), target: { kind: 'new', client_key: 'tl-left' },
     pages: [{ id: 'pg-gone', state: 'refused', refusal: 'not-paper', kind: null, placed: null, photo: photo('gone') }],
     papers: [], repeats: [],
   });
@@ -790,4 +794,39 @@ test('the result says "Stock not changed." when every SIV entered came before 12
   assert.doesNotMatch(shown([entered('800000201', '2026-11-27')], true), /stock will go up/);
   assert.match(shown([entered('800000201', '2026-11-27'), entered('800000203', '2026-12-07')]), /Stock is up\./);
   assert.match(shown([entered('800000203', '2026-12-07')], true), /stock will go up on every device/);
+});
+
+test('Answer on an SIV that is not ready to Confirm opens the question for its new article, and the answer pairs the line', async () => {
+  // SIV B's printed Total does not add up, so it is not clean and Confirm stays greyed out;
+  // its water article (900104) is one nobody has matched yet.
+  const view = mount({ target: { id: 41, received_at: '2026-12-02' } });
+  await settle();
+  await pick(view, [photo('b', sivDocs({ ...TRUCK.sivB, printed: { total: 999999 } })[0])]);
+  await until(readingDone(view));
+  await settle();
+  assert.equal(view.$('photofill-confirm').disabled, true, 'not ready to Confirm');
+  const card = view.$$('review-siv')[0];
+  await openCard(view, card);
+  const answer = card.querySelector('[data-testid="review-answer-match"]');
+  assert.ok(answer, 'the new article offers Answer');
+  view.click(answer);
+  await settle();
+  const q = view.$('siv-match-question');
+  assert.ok(q, 'Answer opens the question');
+  assert.match(q.textContent, /Article 900104/);
+  const box = q.querySelector('input[role="combobox"]');
+  act(() => { box.focus(); });
+  input(box, 'TW-5');
+  await settle();
+  const option = [...q.querySelectorAll('li[role="option"] button')].find((o) => /TW-5/.test(o.textContent));
+  act(() => { option.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true })); });
+  await settle();
+  view.click([...q.querySelectorAll('button')].find((b) => /^Remember$/.test(b.textContent.trim())));
+  await settle();
+  assert.equal(view.$('siv-match-question'), null);
+  const after = view.$$('review-siv')[0];
+  assert.match(after.textContent, /Our product: TW-5 · Test Water 500ml/);
+  assert.equal(after.querySelector('[data-testid="review-answer-match"]'), null);
+  assert.equal(sent.filter((s) => s.path === '/incoming').length, 0, 'nothing is entered');
+  view.unmount();
 });

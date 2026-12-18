@@ -583,6 +583,38 @@ test('on screen: a printed sum that does not add up is marked and Confirm waits'
   view.unmount();
 });
 
+test('on screen: Answer on an SIV that is not ready to Confirm opens the question, and the answer pairs the line', async () => {
+  // Its printed Total does not add up, so Confirm waits; its water article is new here.
+  const wrong = SIV_B();
+  wrong.summary.total += 5000;
+  server.addSet([{ kind: 'siv', reading: wrong }]);
+  const known = server.request;
+  server.request = async (path, opts = {}) => (path === '/incoming/article-matches'
+    ? MATCHES.filter((m) => m.article_no !== '900104') : known(path, opts));
+  const { view, $, $$ } = show();
+  await until(() => $('toenter-open'));
+  view.click($('toenter-open'));
+  await until(() => $('webset-paper') && $('webset-confirm'));
+  await until(() => $('review-answer-match'));
+  assert.equal($('webset-confirm').disabled, true, 'not ready to Confirm');
+  view.click($('review-answer-match'));
+  await settle();
+  const q = $('siv-match-question');
+  assert.ok(q, 'Answer opens the question');
+  assert.match(q.textContent, /Article 900104/);
+  // The likely product is offered from the printed name: tap it.
+  view.click([...q.querySelectorAll('[data-testid="siv-match-candidate"]')].find((b) => /SW-5/.test(b.textContent)));
+  await settle();
+  assert.equal($('siv-match-remember').textContent.trim(), 'Remember');
+  view.click($('siv-match-remember'));
+  await until(() => !$('siv-match-question'));
+  await until(() => /Our product: SW-5 · Sample Water 500ml/.test($('webset-paper').textContent));
+  assert.equal($('review-answer-match'), null);
+  assert.equal(server.sivs.length, 0, 'nothing is entered');
+  assert.equal($$('webset-paper').length, 1);
+  view.unmount();
+});
+
 test('on screen: the reader off: an empty form to type, the photo beside it, and no line about it', async () => {
   server.addSet([{ kind: 'siv', no_reading: 'off' }]);
   const { view, $ } = show();

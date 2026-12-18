@@ -177,7 +177,23 @@ test('Returns read from the paper that make the AR match are used by the app, sa
   assert.deepEqual(tapped.returnsTaken, { source: 'paper' });
 });
 
-test('not used: a row not placed, Returns that do not make the match, a paper not otherwise clean', () => {
+test('used on a paper that is not clean: something else open on it (a mark, a new article) does not hold its read Returns back', () => {
+  const s = setOf([['800000574', (r) => { withBox()(r); r.header.terms_days = 9; }]], { unmatched: true });
+  const arCheck = AR({ 800000574: WITH_BOX });
+  const st = reviewState(s, { arCheck });
+  const v = viewOf(st, '800000574');
+  assert.equal(v.clean, false, 'a mark is open on it');
+  assert.ok(v.paper.form.lines.some((l) => l.article_no && !l.product_id), 'and an article waits for Answer');
+  assert.equal(suggestReturns(v.paper, { sizes: SIZES, arCheck }).check.state, 'matches');
+  const used = takeMatchingReturns(s, st, { sizes: SIZES, arCheck });
+  assert.deepEqual(used.papers[0].returnsTaken, { source: 'paper', by: 'app' });
+  assert.deepEqual(used.papers[0].form.returned_empties.map((r) => [r.size_name, r.cases, r.taken_by]), [['Testsize', '10', 'app']]);
+  assert.equal(suggestReturns(used.papers[0], { sizes: SIZES, arCheck }), null, 'nothing left to tap');
+  assert.equal(viewOf(reviewState(used, { arCheck }), '800000574').clean, false, 'still not clean: what makes it clean is unchanged');
+  assert.equal(takeMatchingReturns(used, reviewState(used, { arCheck }), { sizes: SIZES, arCheck }), used, 'once');
+});
+
+test('not used: a row not placed, Returns that do not make the match', () => {
   const unplaced = setOf([['800000571', withBox([...BOX, { article_no: null, description: 'Mystery', full: 1, empties: null, reason: null }])]]);
   let arCheck = AR({ 800000571: WITH_BOX - 48000 });
   assert.equal(takeMatchingReturns(unplaced, reviewState(unplaced, { arCheck }), { sizes: SIZES, arCheck }), unplaced);
@@ -189,8 +205,9 @@ test('not used: a row not placed, Returns that do not make the match, a paper no
   assert.equal(v.ar.kind, 'differs');
   assert.equal(suggestReturns(v.paper, { sizes: SIZES, arCheck }).check.state, 'differs', 'its suggestion still shows');
 
+  // Not clean and not matching: still not used.
   const marked = setOf([['800000573', (r) => { withBox()(r); r.header.terms_days = 9; }]]);
-  arCheck = AR({ 800000573: WITH_BOX });
+  arCheck = AR({ 800000573: WITH_BOX + 100 });
   assert.equal(returnsToUse(viewOf(reviewState(marked, { arCheck }), '800000573'), { sizes: SIZES, arCheck }), null);
 });
 
@@ -381,6 +398,20 @@ test('on screen: the cards in order, the agreeing ones under one heading, the su
   view.click(view.$('photofill-confirm'));
   await until(() => view.$('photofill-entered-some'));
   assert.match(view.$('photofill-entered-some').textContent, /Entered: 6 SIVs\. 4 of them went in matching the AR\. 1 SIV still to enter\./);
+  view.unmount();
+});
+
+test('on screen: an SIV with something still open gets its matching read Returns used, with no button to tap', async () => {
+  const view = await shown([['800000321', (r) => { withBox()(r); r.header.terms_days = 9; }]], AR({ 800000321: WITH_BOX }));
+  await until(() => view.$('review-siv') && view.$('photofill-confirm') && !view.$('review-second-waiting'));
+  assert.equal(view.$('photofill-confirm').disabled, true, 'not clean: a mark is open');
+  const card = view.$('review-siv');
+  if (!card.querySelector('[data-testid="review-cases"]')) view.click(card.querySelector('[data-testid="review-siv-toggle"]'));
+  await until(() => card.querySelector('[data-testid="returns-row-source"]'));
+  const source = card.querySelector('[data-testid="returns-row-source"]');
+  assert.equal(source.dataset.by, 'app');
+  assert.match(source.textContent, /Used because, with them, this matches what the AR asks\./);
+  assert.equal(card.querySelector('[data-testid="suggested-returns"]'), null, 'no "Use these returns" left');
   view.unmount();
 });
 

@@ -14,15 +14,15 @@
 import { mkdir } from 'node:fs/promises';
 import sharp from 'sharp';
 import { createDriver, switchToWebview, assert } from '../helpers/driver.js';
+import { testDevice } from '../helpers/devices.js';
 import { loginAs, navigateTo, showEverything } from '../helpers/auth.js';
 import { clickTestId, waitForTestId } from '../helpers/ui.js';
 import { makeTruck, paperSvg, sivPages } from '../../../client/test/fixtures/syntheticPapers.mjs';
 
-const serial = process.env.DEVICE_UDID || 'emulator-5556';
+const serial = testDevice();
 const apiBase = process.env.TEST_API_URL;
 const output = process.env.TEST_OUTPUT_DIR;
 const password = process.env.LOGIN_PASSWORD || 'leyble123';
-if (!['emulator-5556', 'emulator-5558'].includes(serial)) throw new Error('DEVICE_UDID must be a dedicated test emulator (emulator-5556 or emulator-5558).');
 if (!apiBase || !['localhost', '127.0.0.1'].includes(new URL(apiBase).hostname)) throw new Error('TEST_API_URL must point at the throwaway localhost backend.');
 if (!output) throw new Error('TEST_OUTPUT_DIR is required.');
 let token;

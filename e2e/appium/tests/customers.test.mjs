@@ -2,7 +2,9 @@
 
 import { withSession, assert } from '../helpers/driver.js';
 import { loginAs, navigateTo } from '../helpers/auth.js';
-import { waitForTestId, allTestId, assertCount, waitForCountSettled, setInputValue } from '../helpers/ui.js';
+import {
+  waitForTestId, allTestId, assertCount, waitForCountSettled, setInputValue, clickFirstVisibleTestId,
+} from '../helpers/ui.js';
 
 withSession(async (driver) => {
   await loginAs(driver);
@@ -22,7 +24,7 @@ withSession(async (driver) => {
   // 3. Opening an item from the list shows its detail view.
   const rows = await allTestId(driver, 'customers-row');
   assert(rows.length > 0, `Customers list has rows to open (found ${rows.length})`);
-  await rows[0].click();
+  await clickFirstVisibleTestId(driver, 'customers-row');
 
   await waitForTestId(driver, 'customer-detail', { timeout: 20000 });
   assert(true, 'clicking a customer row opened the customer detail panel');

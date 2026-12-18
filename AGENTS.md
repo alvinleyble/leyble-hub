@@ -915,14 +915,12 @@ markup (D2). Piece 2's card block for a screen renders as a `lg:hidden` sibling 
 **before** the existing table in the JSX, which is then given `hidden lg:table`; every
 row/container `data-testid` is duplicated onto the card unchanged, since the only
 assertions against those particular testids in `e2e/appium/tests/*.test.mjs` are
-count-inequality (`>0`, `===0`) or click-the-first-match, both indifferent to a doubled
-DOM count as long as the visible (phone-width) copy sorts first.
-**Exception — a testid whose exact text is read via WebDriver's `getText()`
-(`tickets-status-badge`, `audit-action-badge`) must NOT be duplicated**: `getText()`
-returns `""` for a `display:none` element, so a hidden table-row copy carrying the same
-testid makes the Appium assertion fail on a phone-width emulator. For those two, the
-testid lives only on the card's badge; the table's original badge is left rendering
-the same content with no testid at all.
+count-inequality (`>0`, `===0`) or a click on the first *on-screen* match
+(`clickFirstVisibleTestId` in `e2e/appium/helpers/ui.js`), both indifferent to a doubled
+DOM count at any width.
+`tickets-status-badge` and `audit-action-badge` live only on the card's badge (the
+table's badge renders the same content with no testid); the Appium suites read them by
+`textContent` (`textsOfTestId`), which holds whether the card is shown or hidden.
 
 Piece 3 (V3.5 Pocket polish — captain-reviewed fixes on top of Pieces 1/2: Orders'
 Drafts card, Dashboard's whole-card tap target, order creation's personnel picker

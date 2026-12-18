@@ -11,14 +11,14 @@
 //     TEST_OUTPUT_DIR=/tmp/siv-returns npm run test:siv-returns
 import { mkdir } from 'node:fs/promises';
 import { createDriver, switchToWebview, assert } from '../helpers/driver.js';
+import { testDevice } from '../helpers/devices.js';
 import { loginAs, navigateTo, showEverything } from '../helpers/auth.js';
 import { clickTestId, setInputValue, waitForTestId } from '../helpers/ui.js';
 
-const serial = process.env.DEVICE_UDID || 'emulator-5556';
+const serial = testDevice();
 const apiBase = process.env.TEST_API_URL;
 const output = process.env.TEST_OUTPUT_DIR;
 const password = process.env.LOGIN_PASSWORD || 'leyble123';
-if (!['emulator-5556', 'emulator-5558'].includes(serial)) throw new Error('DEVICE_UDID must be a dedicated test emulator (emulator-5556 or emulator-5558).');
 if (!apiBase || !['localhost', '127.0.0.1'].includes(new URL(apiBase).hostname)) throw new Error('TEST_API_URL must point at the throwaway localhost backend.');
 if (!output) throw new Error('TEST_OUTPUT_DIR is required.');
 let token;
@@ -85,11 +85,8 @@ async function run() {
     await setInputValue(driver, 'siv-cases', '40');
     await setInputValue(driver, 'siv-unit-price', '300.00');
     await setInputValue(driver, 'siv-discount', '10.00');
-    await driver.execute(() => {
-      const node = [...document.querySelectorAll('input')].find((i) => i.getAttribute('aria-label') === 'Containers');
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(node, '6000.00');
-      node.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    // The Containers box ("Containers (₱)", typed while no EMPTIES row works it out).
+    await setInputValue(driver, 'siv-containers', '6000.00');
     await driver.execute(() => {
       const label = [...document.querySelectorAll('label')].find((l) => l.textContent.startsWith('Payment terms'));
       const node = document.getElementById(label.htmlFor);

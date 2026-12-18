@@ -433,10 +433,13 @@ export function reviewState(session, { truckloads = [], findDuplicate = null, ar
   };
 }
 
-/** Lines across the papers Confirm will enter (the clean ones) whose article has no product yet. */
-export function matchQuestions(state) {
+/**
+ * Lines across the papers Confirm will enter (the clean ones) whose article has no product
+ * yet — or, given one paper's view (Answer on its line), that paper's own, clean or not.
+ */
+export function matchQuestions(state, only = null) {
   const seen = new Map();
-  for (const v of state.clean || state.toEnter) {
+  for (const v of only ? [only] : (state.clean || state.toEnter)) {
     if (v.paper.kind !== 'siv') continue;
     for (const l of filledLines(v.paper.form)) {
       if (l.product_id) continue;

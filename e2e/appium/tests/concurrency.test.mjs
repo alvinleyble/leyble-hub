@@ -1,15 +1,17 @@
 // ADR 0019 stale-write coverage. This test requires TWO booted Android devices/emulators
-// with the staging debug APK installed and one Appium server running. Set DEVICE_A_UDID
-// and DEVICE_B_UDID to target them; the defaults are the standard two local emulators.
+// with a debug APK installed, both reaching one backend, and one Appium server running.
+// Set DEVICE_A_UDID and DEVICE_B_UDID to target them: any two devices, named outright
+// (helpers/devices.js).
 
 import { createDriver, switchToWebview, assert } from '../helpers/driver.js';
+import { twoTestDevices } from '../helpers/devices.js';
 import { loginAs, navigateTo, showEverything } from '../helpers/auth.js';
 import {
-  allTestId, clickTestId, setInputValue, testId, waitForCountSettled, waitForTestId,
+  allTestId, clickFirstVisibleTestId, clickTestId, setInputValue, testId, waitForCountSettled, waitForTestId,
 } from '../helpers/ui.js';
 
-const DEVICE_A_UDID = process.env.DEVICE_A_UDID || 'emulator-5554';
-const DEVICE_B_UDID = process.env.DEVICE_B_UDID || 'emulator-5556';
+// It only types into the app, so real devices are allowed as well as emulators.
+const [DEVICE_A_UDID, DEVICE_B_UDID] = twoTestDevices({ emulatorOnly: false });
 
 // ADR 0017 allows only one active session per account. Use separate remembered accounts
 // for the concurrent writers; overrides are useful if a staging fixture has different ones.
@@ -29,7 +31,8 @@ async function openFirstNonDraftOrder(driver) {
     const rows = await allTestId(driver, 'orders-row');
     if (rows.length === 0) continue;
 
-    await driver.execute((el) => el.click(), rows[0]);
+    // The row on screen: the phone card, or the table's row on a wide tablet.
+    await clickFirstVisibleTestId(driver, 'orders-row');
     await waitForTestId(driver, 'order-detail');
     const heading = await driver.$(`${testId('order-detail')} h1`);
     await heading.waitForDisplayed({ timeout: 20000 });
@@ -136,8 +139,19 @@ async function run() {
     await setInputValue(driverB, 'order-edit-notes-input', `ADR 0019 Appium B ${Date.now()}`);
     await clickTestId(driverB, 'order-edit-save');
 
-    const conflict = await waitForTestId(driverB, 'toast-error', { timeout: 20000 });
-    const conflictText = await conflict.getText();
+    // Read by its textContent in the page, polled until the message is there. A WebDriver
+    // element handle to the toast was seen to go stale between finding it and reading it
+    // (the toast re-renders as it lands), failing the run with "element wasn't found"
+    // while the device showed the right message.
+    let conflictText = '';
+    await driverB.waitUntil(async () => {
+      const texts = await driverB.execute(
+        (sel) => [...document.querySelectorAll(sel)].map((n) => n.textContent),
+        testId('toast-error'),
+      );
+      conflictText = texts.find((t) => /changed on another device/.test(t)) || texts[0] || '';
+      return /changed on another device/.test(conflictText);
+    }, { timeout: 20000, interval: 500, timeoutMsg: 'no stale-write message showed on session B' });
     assert(
       /changed on another device/.test(conflictText) && /Your change was not saved/.test(conflictText),
       `session B received the ADR 0019 stale-write message: ${conflictText}`
