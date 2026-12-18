@@ -258,7 +258,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const state = useMemo(() => (session ? reviewState(session, { truckloads, findDuplicate: dupFinder, arCheck }) : null),
     [session, truckloads, dupFinder, arCheck]);
 
-  // Returns read from the paper that make an otherwise clean SIV match what the AR asks
+  // Returns read from the paper that make an SIV match what the AR asks, clean or not,
   // are used by the app, without the tap (arStanding.js) — once per paper: a person's
   // removal or change of them stands.
   useEffect(() => {

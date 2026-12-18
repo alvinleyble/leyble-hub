@@ -192,7 +192,7 @@ export default function WebSetScreen({ session: opened, truckloads = [], findDup
     [truckloads, dupFinder, arCheck]);
   const state = useMemo(() => stateOf(session), [session, stateOf]);
 
-  // Returns read from the paper that make an otherwise clean SIV match what the AR asks
+  // Returns read from the paper that make an SIV match what the AR asks, clean or not,
   // are used by the app, once per paper (arStanding.js): this rests on the AR, not on two
   // readings, so it is here too.
   useEffect(() => {
