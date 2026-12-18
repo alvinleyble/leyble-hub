@@ -401,7 +401,10 @@ export function reviewState(session, { truckloads = [], findDuplicate = null, ar
   }
 
   const view = papers.map((p) => {
-    const marks = sivMarks(p, { findDuplicate: p.entered ? null : findDuplicate, repeatedInSession });
+    // A paper whose last save got no answer may be the very SIV the list now holds under
+    // its Delivery No: it is never taken for one entered before. Confirm again asks the
+    // server under the same key (deliveries.js), and the server's answer settles it.
+    const marks = sivMarks(p, { findDuplicate: p.entered || p.unanswered ? null : findDuplicate, repeatedInSession });
     const out = leftOut(p, marks);
     return { paper: p, marks, leftOut: out, blocking: out || p.entered ? [] : blocking(marks) };
   });
@@ -489,6 +492,11 @@ function manifestHome(m, now, session) {
   return truck.length ? null : (now[0] || null);
 }
 
+// A save that threw with no answer in time, or a server error, may have saved the SIV
+// (the website's: offline/deliveries.js). "Nothing was saved" and a refusal are settled.
+const mayHaveSaved = (err) => !err?.websiteNotSaved
+  && (err?.timedOut === true || err?.name === 'AbortError' || Number(err?.status) >= 500);
+
 /**
  * Enter every CLEAN SIV (isClean) — Confirm, the "finalization" — each through the same
  * local-first path as typing it, so each adds its stock exactly as an SIV confirmed today
@@ -559,18 +567,19 @@ export async function confirmSession(session, state, io) {
     try {
       result = await io.logSiv(payload, target, { profileKey: io.profileKey });
     } catch (err) {
-      result = { refused: err?.message || 'It did not save.' };
+      result = { refused: err?.message || 'It did not save.', unanswered: mayHaveSaved(err) };
     }
     // A refused SIV hands its load manifest's photos on to the next one.
     manifestCarry = result?.refused ? manifestIds : [];
     if (result?.refused) {
       refused.push({ paper: p, reason: result.refused });
-      s = await io.save(setPaper(s, p.id, { error: result.refused }));
+      s = await io.save(setPaper(s, p.id, { error: result.refused, unanswered: Boolean(result.unanswered) }));
       continue;
     }
     const where = result?.truckloadFields || {};
     s = await io.save(setPaper(s, p.id, {
       error: null,
+      unanswered: false,
       // The form as entered, with any number put right from what the app knows.
       form: p.form,
       known: p.known || null,

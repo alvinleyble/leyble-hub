@@ -762,6 +762,29 @@ test('on screen: an SIV save whose answer is lost is asked again under its key: 
   view.unmount();
 });
 
+test('on screen: no answer even when asked again: never "Left out"; Confirm again goes under its key and shows it entered', async () => {
+  listEnteredSivs();
+  server.lostReplies = 2; // the first SIV saved, and both answers lost
+  const s = twoSivSet();
+  const { view, $ } = await confirmSet(s);
+  await until(() => /No answer from the server/.test(view.container.textContent));
+  assert.equal(server.sivs.length, 2, 'the server holds both');
+  assert.equal(server.sets.get(s.id).closed_at, undefined, 'the set stays open');
+  assert.equal($('webset-left-out'), null, 'its own SIV on the list is not taken for one entered before');
+  assert.doesNotMatch(view.container.textContent, /Left out|thrown away/);
+
+  await until(() => $('webset-confirm') && !$('webset-confirm').disabled);
+  view.click($('webset-confirm'));
+  await until(() => server.sets.get(s.id).closed_at);
+  assert.equal(server.sets.get(s.id).closed_how, 'entered');
+  assert.deepEqual(server.sets.get(s.id).discard, []);
+  assert.equal(server.sivs.length, 2, 'never entered twice');
+  const posts = sivPosts();
+  assert.equal(posts.at(-1).body.request_key, posts[0].body.request_key, 'Confirm again under the first key');
+  assert.doesNotMatch(view.container.textContent, /No answer|Left out|thrown away/);
+  view.unmount();
+});
+
 test('an SIV save with no answer even when asked again says so; the server keeps one SIV; no connection is not asked again', async () => {
   server.lostReplies = 2;
   await assert.rejects(
