@@ -760,6 +760,24 @@ test('the match question asks only about the papers Confirm will enter', () => {
   assert.deepEqual(matchQuestions(reviewState(s, {})).map((q) => q.article_no), []);
 });
 
+test('Answer on an SIV that is not ready to Confirm asks about that SIV\'s own new articles', () => {
+  const s = markTotal(applyAnswers(sessionOf([...sivDocs(TRUCK.sivA), ...sivDocs(TRUCK.sivB)]), { '900101': 1, '900102': 2, '900103': 3 }), '800000102');
+  const st = reviewState(s, {});
+  const b = st.view.find((v) => v.paper.form.delivery_no === '800000102');
+  assert.equal(b.clean, false, 'SIV B is not ready to Confirm');
+  assert.deepEqual(matchQuestions(st, b).map((q) => q.article_no), ['900104']);
+  // And with nothing clean at all, or a photo still being read.
+  const none = markTotal(s, '800000101');
+  assert.deepEqual(reviewState(none, {}).clean, []);
+  const bNone = reviewState(none, {}).view.find((v) => v.paper.form.delivery_no === '800000102');
+  assert.deepEqual(matchQuestions(reviewState(none, {}), bNone).map((q) => q.article_no), ['900104']);
+  const reading = { ...s, pages: [...s.pages, { id: 'x', state: 'waiting', photo: { path: '/x' } }] };
+  const stR = reviewState(reading, {});
+  assert.deepEqual(matchQuestions(stR, stR.view.find((v) => v.paper.form.delivery_no === '800000102')).map((q) => q.article_no), ['900104']);
+  // Confirm still asks only about the papers it will enter.
+  assert.deepEqual(matchQuestions(st).map((q) => q.article_no), []);
+});
+
 test('the load manifest’s photo goes with its own truckload, on whichever Confirm makes it', async () => {
   // Its truck's only SIV is marked; another truck's is clean.
   let s = markTotal(matched(sessionOf([manifestDoc(), ...sivDocs(TRUCK.sivB), ...sivDocs(TRUCK.sivOther)])), '800000102');
