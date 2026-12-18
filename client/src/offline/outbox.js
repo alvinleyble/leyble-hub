@@ -66,11 +66,14 @@ async function nextRecordId() {
  *                                    — for a record whose URL itself depends on another
  *                                    record's real id (e.g. POST /customers/:customerId/prices
  *                                    for a customer created earlier in this same save).
+ * @param {number}  [rec.timeoutMs]   the website only: this write's own deadline, for a
+ *                                    save slower by its nature than REQUEST_TIMEOUT_MS
+ *                                    (an SIV, deliveries.js). A tablet's drain ignores it.
  */
 export async function enqueue({
   entityType, endpoint, method = 'POST', payload, profileKey,
   receiptNumber = null, dependsOn = [], createdAt = null, endpointParams = null, display = null,
-  website = WEBSITE,
+  website = WEBSITE, timeoutMs = undefined,
 }) {
   if (!entityType) throw new Error('enqueue: entityType is required');
   if (!endpoint) throw new Error('enqueue: endpoint is required');
@@ -90,7 +93,7 @@ export async function enqueue({
       method, payload, profile_key: profileKey, receipt_number: receiptNumber,
       request_key: newRequestKey(), depends_on: dependsOn, status: QUEUED,
       created_at: createdAt || new Date().toISOString(),
-    });
+    }, { timeoutMs });
   }
 
   const id = await nextRecordId();
@@ -828,7 +831,7 @@ function nextWebsiteId() {
   return websiteNextId;
 }
 
-async function sendNow(record) {
+async function sendNow(record, { timeoutMs } = {}) {
   const lookup = async (id) => websiteRefs.get(id) ?? null;
   let endpoint = record.endpoint;
   if (record.endpoint_params) {
@@ -850,7 +853,9 @@ async function sendNow(record) {
 
   let response;
   try {
-    response = await api.request(endpoint, { method: record.method, body: JSON.stringify(body) });
+    response = await api.request(endpoint, {
+      method: record.method, body: JSON.stringify(body), ...(timeoutMs ? { timeoutMs } : {}),
+    });
   } catch (err) {
     // The drain's two answers that mean "already done" read the same here.
     const existing = duplicateProduct(record, err);
