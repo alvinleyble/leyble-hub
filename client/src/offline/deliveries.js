@@ -78,12 +78,31 @@ export async function logDeliveryLocalFirst(payload, { profileKey, website = WEB
   return { record, deliveryRef: delivery_ref, synced: !after };
 }
 
+// An SIV's save does far more than an order's (its truckload, lines, empties, photos,
+// remembered matches and sizes, stock, two logs, the truckload's papers checked) and
+// takes seconds against the production database: past REQUEST_TIMEOUT_MS's 5, the
+// first SIV of a truck the longest, since it also makes the truckload. Given 5 the
+// browser gave up on saves the server then finished, and Confirm took its own SIV for
+// one entered before. So an SIV gets a deadline that fits it.
+export const SIV_SAVE_TIMEOUT_MS = 60_000;
+
 async function logDeliveryOnWebsite(payload, { profileKey }) {
+  const send = () => enqueue({
+    entityType: 'delivery', endpoint: '/incoming', method: 'POST', payload, profileKey, website: true,
+    timeoutMs: SIV_SAVE_TIMEOUT_MS,
+  });
   let record;
   try {
-    record = await enqueue({
-      entityType: 'delivery', endpoint: '/incoming', method: 'POST', payload, profileKey, website: true,
-    });
+    try {
+      record = await send();
+    } catch (err) {
+      // No answer, or the server failed after the request reached it: the SIV may be
+      // saved. Asked again, it goes under the same retry key (outbox.js sendNow holds
+      // it), and the server answers a key it holds with the SIV that first try saved,
+      // or saves it now: so what is said next is what the server holds, never a guess.
+      if (!mayHaveLanded(err)) throw err;
+      record = await send();
+    }
   } catch (err) {
     // The server answered and refused it (a Delivery No already entered, …): its own
     // reason, for the form. Anything else did not reach it, and is the caller's to say.
@@ -95,6 +114,14 @@ async function logDeliveryOnWebsite(payload, { profileKey }) {
   }
   await applyLocalRestock(payload.items);
   return { record, deliveryRef: null, synced: true };
+}
+
+// "No connection. Nothing was saved." (websiteNotSaved) and a refusal (4xx) are settled;
+// no answer in time, or a 5xx, says nothing about whether the server saved it.
+function mayHaveLanded(err) {
+  if (!err || err.websiteNotSaved) return false;
+  const status = Number(err.status);
+  return err.timedOut === true || err.name === 'AbortError' || status >= 500;
 }
 
 // Stock the truck actually left behind, applied to the held catalogue copy so the

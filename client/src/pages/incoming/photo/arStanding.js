@@ -105,13 +105,15 @@ export function placeByStanding(views, held = null) {
 }
 
 /**
- * The Returns the app uses itself, without the tap: an otherwise clean paper whose
+ * The Returns the app uses itself, without the tap: a paper still to enter whose
  * suggested Returns were READ FROM THE PAPER (never worked out from the AR), every row
- * placed, and with them "What the AR should ask" equal to what the AR asks.
+ * placed, and with them "What the AR should ask" equal to what the AR asks — whether or
+ * not the paper is clean (something else still open on it, such as a new article waiting
+ * for Answer, does not hold them back).
  * @returns {object|null}  the suggestion to use, or null
  */
 export function returnsToUse(v, { sizes = new Map(), arCheck = null, truckDay = null } = {}) {
-  if (!arOnDevice(arCheck) || !v?.clean || v.paper.kind !== 'siv') return null;
+  if (!arOnDevice(arCheck) || !v || v.leftOut || v.paper.entered || v.paper.kind !== 'siv') return null;
   const s = suggestReturns(v.paper, { sizes, arCheck, truckDay });
   if (!s || s.source !== 'paper' || !s.rows.length || s.rows.some((r) => r.ask)) return null;
   return s.check?.state === 'matches' ? s : null;

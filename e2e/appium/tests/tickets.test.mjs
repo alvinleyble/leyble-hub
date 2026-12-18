@@ -5,7 +5,9 @@
 
 import { withSession, assert } from '../helpers/driver.js';
 import { loginAs, navigateTo, showEverything } from '../helpers/auth.js';
-import { waitForTestId, clickTestId, allTestId, waitForCountSettled } from '../helpers/ui.js';
+import {
+  waitForTestId, clickTestId, allTestId, waitForCountSettled, textsOfTestId, clickFirstVisibleTestId,
+} from '../helpers/ui.js';
 
 withSession(async (driver) => {
   await loginAs(driver);
@@ -20,21 +22,22 @@ withSession(async (driver) => {
   const allCount = await waitForCountSettled(driver, 'tickets-row');
   assert(allCount > 0, `Tickets "All" tab shows at least one ticket (found ${allCount})`);
 
-  // 2. The status filter narrows the list — every visible row's status badge must
-  // actually read "Pending" once that filter is selected, not just fewer rows by chance.
+  // 2. The status filter narrows the list — every row's status badge must actually read
+  // "Pending" once that filter is selected, not just fewer rows by chance. The badge's
+  // testid is on the phone card only, hidden on a wide tablet, so it is read by its
+  // textContent (helpers/ui.js textsOfTestId), which holds at every width.
   await clickTestId(driver, 'tickets-filter-pending');
   await waitForCountSettled(driver, 'tickets-row');
-  const badges = await allTestId(driver, 'tickets-status-badge');
+  const badges = await textsOfTestId(driver, 'tickets-status-badge');
   assert(badges.length <= allCount, `"Pending" filter shows no more rows than "All" (${badges.length} <= ${allCount})`);
-  for (const badge of badges) {
-    const text = (await badge.getText()).trim();
+  for (const text of badges) {
     assert(text === 'Pending', `ticket row status badge reads "Pending" under the Pending filter (got "${text}")`);
   }
 
   // 3. Opening an item from the list shows its detail view.
   const rows = await allTestId(driver, 'tickets-row');
   assert(rows.length > 0, `Tickets "Pending" tab has rows to open (found ${rows.length})`);
-  await rows[0].click();
+  await clickFirstVisibleTestId(driver, 'tickets-row');
 
   await waitForTestId(driver, 'ticket-detail', { timeout: 20000 });
   assert(true, 'clicking a ticket row opened the ticket detail panel');

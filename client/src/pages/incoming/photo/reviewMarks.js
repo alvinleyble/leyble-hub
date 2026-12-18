@@ -38,6 +38,7 @@ import {
   paperAgainst, validateSivForm, withFullRows,
 } from '../sivForm.js';
 import { missingPages } from './truckloadRead.js';
+import { joinedWords } from './pageJoin.js';
 
 const peso = (cents) => formatPeso(cents / 100);
 const cents = (v) => { try { return toCentavos(v); } catch { return undefined; } };
@@ -273,7 +274,11 @@ export function sivMarks(rawPaper, ctx = {}) {
     marks.push(...sums);
   }
 
-  // Pages.
+  // Pages. A page brought in from another set in "To enter" says so, once (pageJoin.js).
+  const joinedHere = (ctx.joined || []).filter((j) => (paper.pageIds || []).includes(j.pageId));
+  if (joinedHere.length) {
+    marks.push({ id: 'info:joined', type: 'joined', level: 'info', fields: [], text: joinedWords(joinedHere) });
+  }
   const pages = missingPages(paper.pages || []);
   if (pages.known && pages.missing.length) {
     marks.push({

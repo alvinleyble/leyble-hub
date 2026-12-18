@@ -15,6 +15,11 @@ const LOGIN_PASSWORD = process.env.LOGIN_PASSWORD || 'leyble123';
 // originally drove inline (see its history for the full rationale of each step, e.g. why
 // the first-run "Setting up this tablet" sync gate needs a generous timeout).
 export async function loginAs(driver, { email = LOGIN_EMAIL, password = LOGIN_PASSWORD } = {}) {
+  // A WebView can attach before React has painted its first route: wait for the login
+  // form or the app shell, so that blank moment is never read as "already signed in".
+  await driver.waitUntil(() => driver.execute(() => Boolean(
+    document.querySelector('input[type="email"]') || document.querySelector('[data-testid="nav-link-dashboard"]')
+  )), { timeout: 60000, interval: 2000, timeoutMsg: 'the app did not paint its login or Dashboard route' });
   const emailInput = await driver.$('input[type="email"]');
   if (await emailInput.isExisting()) {
     await emailInput.setValue(email);

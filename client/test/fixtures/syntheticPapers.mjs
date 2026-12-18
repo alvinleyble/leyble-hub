@@ -368,16 +368,45 @@ export const TRUCK = {
 
 /**
  * The same truck with its numbers made from `n` (0–99999), so a device run can enter it
- * again without its Delivery No being taken already. Still invented.
+ * again without its Delivery No being taken already. Still invented. `printed`
+ * ('MM/DD/YYYY') prints every paper on another day than TRUCK's 12/03/2026.
  */
-export function makeTruck(n) {
+export function makeTruck(n, { printed } = {}) {
   const k = String(n).padStart(5, '0');
   const shipment = `55${k}`;
   const other = `56${k}`;
+  const siv = printed ? { date: printed } : {};
+  const manifest = printed ? { date: `${printed.slice(3, 5)}.${printed.slice(0, 2)}.${printed.slice(6)}` } : {};
   return {
-    manifest: { ...TRUCK.manifest, shipment_no: shipment },
-    sivA: { ...TRUCK.sivA, delivery_no: `80${k}01`, order_no: `44${k}`, load_no: shipment },
-    sivB: { ...TRUCK.sivB, delivery_no: `80${k}02`, order_no: `45${k}`, load_no: shipment },
-    sivOther: { ...TRUCK.sivOther, delivery_no: `80${k}99`, order_no: `46${k}`, load_no: other },
+    manifest: { ...TRUCK.manifest, ...manifest, shipment_no: shipment },
+    sivA: { ...TRUCK.sivA, ...siv, delivery_no: `80${k}01`, order_no: `44${k}`, load_no: shipment },
+    sivB: { ...TRUCK.sivB, ...siv, delivery_no: `80${k}02`, order_no: `45${k}`, load_no: shipment },
+    sivOther: { ...TRUCK.sivOther, ...siv, delivery_no: `80${k}99`, order_no: `46${k}`, load_no: other },
   };
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+/** 'YYYY-MM-DD' → the 'MM/DD/YYYY' an SIV prints. */
+export const printedDate = (day) => `${day.slice(5, 7)}/${day.slice(8, 10)}/${day.slice(0, 4)}`;
+
+/**
+ * The days the device-run papers are printed, 'YYYY-MM-DD', worked out from the run's
+ * own Manila day. Each truck comes the day before its papers (a first guess). They sit
+ * in a window that never ages out either way:
+ *   - never before 12/10/2026: stock only moves for a truck from 12am Dec 7, 2026 Manila
+ *     on (ADR 0028, server/src/lib/stockStart.js);
+ *   - a few days back from the run: an SIV is archived 60 days after its truck (ADR
+ *     0022) and then leaves the Incoming sheet, which a fixed date would reach.
+ *   main     the photofill truck's papers (and manifest-check's)
+ *   dumpA    the dump's first truck (two SIVs)    dumpB  its second truck (one SIV)
+ *   picked   the truck day picked for the dump's undated truck
+ */
+export function devicePaperDays(now = new Date()) {
+  const today = Date.parse(isoDay(now.getTime() + 8 * 60 * 60 * 1000));
+  const base = Math.max(today - 6 * DAY_MS, Date.parse('2026-12-10'));
+  return { main: isoDay(base + 2 * DAY_MS), dumpA: isoDay(base), dumpB: isoDay(base + 2 * DAY_MS), picked: isoDay(base + 3 * DAY_MS) };
+}
+
+/** The day before 'YYYY-MM-DD': the truck day a printed date makes, as a first guess. */
+export const dayBefore = (day) => isoDay(Date.parse(day) - DAY_MS);
