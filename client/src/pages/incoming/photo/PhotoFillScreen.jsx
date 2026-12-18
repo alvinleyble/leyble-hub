@@ -415,8 +415,8 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   const chooseDay = (d, day) => { holdPlaces(); return update((s) => answerDay(s, d.key, day), { now: true }); };
 
   // ── The match question ──
-  const askMatches = (thenConfirm) => {
-    const qs = matchQuestions(state);
+  const askMatches = (thenConfirm, only = null) => {
+    const qs = matchQuestions(state, only);
     if (!qs.length) return false;
     setQuestion({ mode: thenConfirm ? 'confirm' : 'answer', questions: qs });
     return true;
@@ -579,7 +579,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
     const v = shown.leftOut ? { ...shown, marks: shown.marks.filter((m) => m.type === 'duplicate' || m.type === 'skipped' || m.type === 'apart') } : shown;
     return (
       <SivReviewCard key={v.paper.id} view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
-                     productById={productById} onAnswer={() => askMatches(false)} onChangeMatch={changeMatch}
+                     productById={productById} onAnswer={() => askMatches(false, v)} onChangeMatch={changeMatch}
                      onPhotos={() => photosOf(v.paper)} actions={actionsFor(v)} smallPhoto={smallPhotoOf(v.paper)}
                      keptUntil={v.paper.entered || keptForYears ? null : paperKeptUntil(session, v.paper)}
                      photosRemoved={v.paper.pageIds.every((id) => pages.find((p) => p.id === id)?.removed_at)}

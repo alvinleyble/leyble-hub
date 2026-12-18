@@ -259,8 +259,8 @@ export default function WebSetScreen({ session: opened, truckloads = [], findDup
   const chooseDay = (d, day) => { holdPlaces(); return update((s) => answerDay(s, d.key, day)); };
 
   // ── The match question ──
-  const askMatches = (thenConfirm) => {
-    const qs = matchQuestions(state);
+  const askMatches = (thenConfirm, only = null) => {
+    const qs = matchQuestions(state, only);
     if (!qs.length) return false;
     setQuestion({ mode: thenConfirm ? 'confirm' : 'answer', questions: qs });
     return true;
@@ -438,7 +438,7 @@ export default function WebSetScreen({ session: opened, truckloads = [], findDup
             </div>
           )}
           <SivReviewCard view={v} onPaper={onPaper(v.paper.id)} onAccept={onAccept(v.paper.id)}
-                         productById={productById} onAnswer={() => askMatches(false)} onChangeMatch={changeMatch}
+                         productById={productById} onAnswer={() => askMatches(false, v)} onChangeMatch={changeMatch}
                          onPhotos={() => setViewer({ items: viewerItems(v.paper), start: 0 })} actions={actionsFor(v)}
                          keptUntil={v.paper.entered || keptForYears ? null : paperKeptUntil(session, v.paper)}
                          sizes={sizes} onSizes={(next) => { holdPlaces(); setSizes(next); }} deposits={deposits}

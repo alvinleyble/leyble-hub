@@ -791,3 +791,38 @@ test('the result says "Stock not changed." when every SIV entered came before 12
   assert.match(shown([entered('800000201', '2026-11-27'), entered('800000203', '2026-12-07')]), /Stock is up\./);
   assert.match(shown([entered('800000203', '2026-12-07')], true), /stock will go up on every device/);
 });
+
+test('Answer on an SIV that is not ready to Confirm opens the question for its new article, and the answer pairs the line', async () => {
+  // SIV B's printed Total does not add up, so it is not clean and Confirm stays greyed out;
+  // its water article (900104) is one nobody has matched yet.
+  const view = mount({ target: { id: 41, received_at: '2026-12-02' } });
+  await settle();
+  await pick(view, [photo('b', sivDocs({ ...TRUCK.sivB, printed: { total: 999999 } })[0])]);
+  await until(readingDone(view));
+  await settle();
+  assert.equal(view.$('photofill-confirm').disabled, true, 'not ready to Confirm');
+  const card = view.$$('review-siv')[0];
+  await openCard(view, card);
+  const answer = card.querySelector('[data-testid="review-answer-match"]');
+  assert.ok(answer, 'the new article offers Answer');
+  view.click(answer);
+  await settle();
+  const q = view.$('siv-match-question');
+  assert.ok(q, 'Answer opens the question');
+  assert.match(q.textContent, /Article 900104/);
+  const box = q.querySelector('input[role="combobox"]');
+  act(() => { box.focus(); });
+  input(box, 'TW-5');
+  await settle();
+  const option = [...q.querySelectorAll('li[role="option"] button')].find((o) => /TW-5/.test(o.textContent));
+  act(() => { option.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true })); });
+  await settle();
+  view.click([...q.querySelectorAll('button')].find((b) => /^Remember$/.test(b.textContent.trim())));
+  await settle();
+  assert.equal(view.$('siv-match-question'), null);
+  const after = view.$$('review-siv')[0];
+  assert.match(after.textContent, /Our product: TW-5 · Test Water 500ml/);
+  assert.equal(after.querySelector('[data-testid="review-answer-match"]'), null);
+  assert.equal(sent.filter((s) => s.path === '/incoming').length, 0, 'nothing is entered');
+  view.unmount();
+});
