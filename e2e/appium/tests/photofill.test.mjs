@@ -38,7 +38,7 @@ import { clickTestId, waitForTestId } from '../helpers/ui.js';
 import {
   backToIncoming, finishTaking, newSivFromGallery as takeAndOpen, openNewestSet, openToEnter, toEnterCount,
 } from '../helpers/toEnter.js';
-import { DEVICE_PRINTED, makeTruck } from '../../../client/test/fixtures/syntheticPapers.mjs';
+import { dayBefore, makeTruck, printedDate } from '../../../client/test/fixtures/syntheticPapers.mjs';
 import { addStandInAnswers, sivAnswers } from '../fixtures/second-reader-answers.mjs';
 
 // The server's second reader. With a backend started with SECOND_READER=stand-in and
@@ -49,7 +49,7 @@ const standIn = process.env.SECOND_READER_STAND_IN_FILE || null;
 // The second reader's answers for a truck's clean papers, read exactly as printed.
 function answerCleanTruck(made) {
   if (!standIn) return;
-  const truck = makeTruck(made.n, { printed: DEVICE_PRINTED });
+  const truck = makeTruck(made.n, { printed: printedDate(made.days.main) });
   const a = sivAnswers(truck.sivA);
   const [b] = sivAnswers(truck.sivB);
   const f = (name) => made.files.find((x) => x.endsWith(name));
@@ -338,10 +338,10 @@ async function run() {
     const rows = list.filter((t) => (t.sivs || []).some((x) => noZeros(x.load_no) === noZeros(made.shipment_no)));
     assert(rows.length === 1, `one truckload holds Load No ${made.shipment_no}`);
     assert(Number(rows[0].siv_count) === 2, `it holds both SIVs (${rows[0].siv_count})`);
-    // The papers are printed 12/10/2026 (DEVICE_PRINTED): the truck came the day before, a
-    // first guess — after the day stock starts moving, so the stock check below means something.
+    // The papers are printed on made.days.main (worked out from today, after the day stock
+    // starts moving): the truck came the day before, a first guess.
     const truckDay = truckDayOf(rows[0]);
-    assert(truckDay === '2026-12-09', `the truckload is dated the day before its papers' printed date, not today (${truckDay})`);
+    assert(truckDay === dayBefore(made.days.main), `the truckload is dated the day before its papers' printed date, not today (${truckDay})`);
     assert(rows[0].day_source === 'guess', `and it is a first guess the AR may replace (${rows[0].day_source})`);
     const after = await stockOf();
     const expected = {};
@@ -510,7 +510,7 @@ async function run() {
 }
 
 // ── A dump: several trucks' papers at once ─────────────────────────────────────
-// Three trucks: two SIVs printed 12/08, one printed 12/10, and one SIV with no date
+// Three trucks: two SIVs printed made.days.dumpA, one made.days.dumpB, and one SIV with no date
 // printed. No day is asked of the first two; the third is marked alone. Confirm enters
 // the three clean SIVs and leaves it; its day picked, the same Confirm enters it.
 async function dumpOfTrucks(driver, made, target) {
@@ -549,20 +549,20 @@ async function dumpOfTrucks(driver, made, target) {
   let t1 = null;
   await driver.waitUntil(async () => { t1 = await truckOf(d1.load_no); return Number(t1?.siv_count) === 2; },
     { timeout: 60000, interval: 2000, timeoutMsg: `the truckload of Load No ${d1.load_no} does not hold its two SIVs` });
-  assert(truckDayOf(t1) === '2026-12-07' && t1.day_source === 'guess', `Load No ${d1.load_no}: the day before its SIVs' date, a first guess (${truckDayOf(t1)}, ${t1.day_source})`);
+  assert(truckDayOf(t1) === dayBefore(made.days.dumpA) && t1.day_source === 'guess', `Load No ${d1.load_no}: the day before its SIVs' date, a first guess (${truckDayOf(t1)}, ${t1.day_source})`);
   const t2 = await truckOf(d3.load_no);
-  assert(t2 && truckDayOf(t2) === '2026-12-09' && t2.day_source === 'guess', `Load No ${d3.load_no}: its own day (${t2 && truckDayOf(t2)}, ${t2?.day_source})`);
+  assert(t2 && truckDayOf(t2) === dayBefore(made.days.dumpB) && t2.day_source === 'guess', `Load No ${d3.load_no}: its own day (${t2 && truckDayOf(t2)}, ${t2?.day_source})`);
   assert(!(await truckOf(d4.load_no)), `Load No ${d4.load_no} is not entered yet`);
 
   // Its day picked, the same Confirm enters it.
   await clickTestId(driver, 'photofill-day-pick');
   await waitForTestId(driver, 'truckload-day-save');
-  await driver.execute(() => {
+  await driver.execute((day) => {
     const input = document.querySelector('[data-testid="truckload-day"] input[type="date"]');
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, '2026-12-11');
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, day);
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  }, made.days.picked);
   await clickTestId(driver, 'truckload-day-save');
   await driver.waitUntil(async () => (await statusOf(driver))[d4.delivery_no] === 'Clean', { timeout: 10000, timeoutMsg: 'the SIV did not become clean once its day was picked' });
   await assertNoDayAsked(driver, 'its day picked');
@@ -573,7 +573,7 @@ async function dumpOfTrucks(driver, made, target) {
   await driver.saveScreenshot(`${shots}/photofill-dump-result.png`);
   let t3 = null;
   await driver.waitUntil(async () => { t3 = await truckOf(d4.load_no); return Boolean(t3); }, { timeout: 60000, interval: 2000, timeoutMsg: `Load No ${d4.load_no} was not entered` });
-  assert(truckDayOf(t3) === '2026-12-11' && t3.day_source === 'person', `Load No ${d4.load_no}: the day picked, a person's (${truckDayOf(t3)}, ${t3.day_source})`);
+  assert(truckDayOf(t3) === made.days.picked && t3.day_source === 'person', `Load No ${d4.load_no}: the day picked, a person's (${truckDayOf(t3)}, ${t3.day_source})`);
   assert(Number((await truckOf(d1.load_no)).siv_count) === 2, 'nothing was entered twice');
   await clickTestId(driver, 'photofill-done');
   await driver.waitUntil(async () => !(await (await driver.$('[data-testid="photofill-screen"]')).isExisting()), { timeout: 10000 });
@@ -605,7 +605,7 @@ async function secondReader(driver, n) {
   const n3 = (n + 25000) % 100000;
   const made3 = JSON.parse(execFileSync('node', [path.join(here, '../fixtures/make-photofill-papers.mjs'), `${output}/papers3`, String(n3)], { encoding: 'utf8' }));
   const file3 = (name) => made3.files.find((f) => f.endsWith(name));
-  const truck = makeTruck(made3.n, { printed: DEVICE_PRINTED });
+  const truck = makeTruck(made3.n, { printed: printedDate(made3.days.main) });
   const otherLoad = `57${String(made3.n).padStart(5, '0')}`;
   addStandInAnswers(standIn, [
     [file3('clean/3-siv-b.jpg'), sivAnswers(truck.sivB, ([p]) => [{ ...p, items: p.items.map((it, i) => (i === 0 ? { ...it, unit_price: '430.00', amount: null } : it)) }])[0]],

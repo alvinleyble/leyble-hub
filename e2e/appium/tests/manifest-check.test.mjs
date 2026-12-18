@@ -23,7 +23,7 @@ import { testDevice } from '../helpers/devices.js';
 import { loginAs, navigateTo, showEverything } from '../helpers/auth.js';
 import { clickTestId, waitForTestId } from '../helpers/ui.js';
 import { backToIncoming, newSivFromGallery } from '../helpers/toEnter.js';
-import { DEVICE_PRINTED, makeTruck } from '../../../client/test/fixtures/syntheticPapers.mjs';
+import { makeTruck, printedDate } from '../../../client/test/fixtures/syntheticPapers.mjs';
 import { addStandInAnswers, manifestAnswer, sivAnswers } from '../fixtures/second-reader-answers.mjs';
 
 const serial = testDevice();
@@ -213,7 +213,7 @@ async function run() {
   const fileOf = (made, name) => made.files.find((f) => f.endsWith(name));
   if (standIn) {
     for (const made of [one, two]) {
-      const truck = makeTruck(made.n, { printed: DEVICE_PRINTED });
+      const truck = makeTruck(made.n, { printed: printedDate(made.days.main) });
       const a = sivAnswers(truck.sivA);
       const [b] = sivAnswers(truck.sivB);
       addStandInAnswers(standIn, [
