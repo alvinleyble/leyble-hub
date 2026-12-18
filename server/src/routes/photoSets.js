@@ -24,6 +24,15 @@
 //                        409 arriving while its photos are not all in (fewer than its
 //                        photo_count, or no photo_count said): nothing is taken out
 //
+//   POST   /:id/join-pages  { device_key, wants: [{ delivery_nos, missing: [n], of }] }
+//                        → { set, moved: [{ photo_id, page, of, delivery_no, from: { id,
+//                        client_key, taken_at, closed } }], unread: [{ photo_id, kind }] }:
+//                        the missing pages of this set's SIVs that wait in another set
+//                        (read so by the second reader) move into this one, in one
+//                        transaction; never from a set another device holds or one still
+//                        arriving. A set left with no photo closes as thrown away, its
+//                        photo kept (lib/photoSets.js joinPages). 409 held / set_closed
+//
 // Every set listed carries `entered_removed`, how many papers were taken out that way.
 //
 // A set's photos go up through POST /incoming/photos?set_id=&set_order= (paperPhotos.js).
@@ -130,6 +139,21 @@ router.post('/:id/drop-entered', async (req, res) => {
   if (!Array.isArray(req.body?.papers)) return res.status(400).json({ error: 'papers must be a list' });
   try {
     const out = await inTransaction((c) => sets.dropEntered(c, id, { device, userId: req.user.id, papers: req.body.papers }));
+    if (out.refuse) return refused(res, out.refuse);
+    return res.json(out);
+  } catch {
+    return fail(res);
+  }
+});
+
+router.post('/:id/join-pages', async (req, res) => {
+  const id = idParam(req.params.id);
+  const device = sets.deviceKey(req.body?.device_key);
+  if (!id) return res.status(404).json({ error: 'Photo set not found', code: 'not_found' });
+  if (!device) return res.status(400).json({ error: 'device_key is required' });
+  if (!Array.isArray(req.body?.wants)) return res.status(400).json({ error: 'wants must be a list' });
+  try {
+    const out = await inTransaction((c) => sets.joinPages(c, id, { device, userId: req.user.id, wants: req.body.wants }));
     if (out.refuse) return refused(res, out.refuse);
     return res.json(out);
   } catch {
