@@ -401,7 +401,7 @@ export function reviewState(session, { truckloads = [], findDuplicate = null, ar
   }
 
   const view = papers.map((p) => {
-    const marks = sivMarks(p, { findDuplicate: p.entered ? null : findDuplicate, repeatedInSession });
+    const marks = sivMarks(p, { findDuplicate: p.entered ? null : findDuplicate, repeatedInSession, joined: session.joined });
     const out = leftOut(p, marks);
     return { paper: p, marks, leftOut: out, blocking: out || p.entered ? [] : blocking(marks) };
   });

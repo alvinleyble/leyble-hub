@@ -252,6 +252,62 @@ export function sayKind(session, pageIds, kind) {
   };
 }
 
+// ── A missing page from another set ─────────────────────────────────────────
+
+const JOIN_TIMEOUT_MS = 15_000;
+
+/** Read on the server photos nobody has read yet, READ_AT_ONCE at a time (as any page here). */
+async function readUnread(unread) {
+  const list = [...unread];
+  const worker = async () => {
+    for (let u = list.shift(); u; u = list.shift()) {
+      await post(`/incoming/photos/${u.photo_id}/reading`, { kind: 'siv', ...(u.kind === 'page' ? { guess: true } : {}) },
+        { timeoutMs: READING_TIMEOUT_MS }).catch(() => null);
+    }
+  };
+  await Promise.all(Array.from({ length: READ_AT_ONCE }, worker));
+}
+
+/**
+ * The pages this set's SIVs lack that wait in another set in "To enter" (one SIV
+ * photographed in two goes): the server moves each into this set (lib/photoSets.js
+ * joinPages). When none was found and some photos of the other sets were never read,
+ * they are read now (the website reads any page that way) and the server is asked once
+ * more. A page that left a set open on this page leaves its session too.
+ * @param {object} session
+ * @param {Array} wants  pageJoin.js missingPageWants
+ * @returns {Promise<{ joined: Array<{ page, move }>, moved: number, unread: number } | null>} null: not answered
+ */
+export async function joinWebPages(session, wants, { read = readUnread } = {}) {
+  if (!session?.set?.id || !wants.length) return null;
+  const ask = async () => post(`/incoming/photo-sets/${session.set.id}/join-pages`,
+    { device_key: await io.device(), wants: wants.map((w) => ({ delivery_nos: w.delivery_nos, missing: w.missing, of: w.of })) },
+    { timeoutMs: JOIN_TIMEOUT_MS });
+  let out;
+  try {
+    out = await ask();
+    if (!out?.moved?.length && out?.unread?.length) {
+      await read(out.unread);
+      out = await ask();
+    }
+  } catch {
+    return null;
+  }
+  const moved = Array.isArray(out?.moved) ? out.moved : [];
+  const kindOf = new Map((out?.set?.photos || []).map((p) => [p.id, p.kind]));
+  for (const m of moved) {
+    const from = m.from?.client_key ? sessions.get(m.from.client_key) : null;
+    if (from && !from._done) {
+      sessions.set(m.from.client_key, rebuild({ ...from, pages: from.pages.filter((pg) => pg.photo_id !== m.photo_id) }));
+    }
+  }
+  return {
+    joined: moved.map((m) => ({ page: pageFor({ id: m.photo_id, kind: kindOf.get(m.photo_id) || 'page' }), move: m })),
+    moved: moved.length,
+    unread: Array.isArray(out?.unread) ? out.unread.length : 0,
+  };
+}
+
 // ── The photo ───────────────────────────────────────────────────────────────
 
 /** One photo's bytes from the server, for showing. Never kept by the browser (no-store). */

@@ -24,8 +24,10 @@ import PhotoViewer from '../PhotoViewer.jsx';
 import { arOnDevice, enteredMatchingAr, placeByStanding, takeMatchingReturns } from '../arStanding.js';
 import { DayMark, DiscardWords, ResultView, finishWords, leftOutWhy, matchedWords } from '../PhotoFillScreen.jsx';
 import {
-  askAgain, closeWebSet, dropWebSession, fetchWebPhoto, keepWebSession, maySayKind, readWaitingWeb, removeWebPage, sayKind, stillHeldWeb,
+  askAgain, closeWebSet, dropWebSession, fetchWebPhoto, joinWebPages, keepWebSession, maySayKind, readWaitingWeb, removeWebPage, sayKind,
+  stillHeldWeb,
 } from './webSets.js';
+import { missingPageWants, withJoinedPages } from '../pageJoin.js';
 import WebPhotoPane from './WebPhotoPane.jsx';
 
 // A "To enter" set on the website (ADR 0027 piece 3): each paper with its photo beside
@@ -200,6 +202,24 @@ export default function WebSetScreen({ session: opened, truckloads = [], findDup
     if (takeMatchingReturns(session, state, { sizes, arCheck }) === session) return;
     update((s) => takeMatchingReturns(s, stateOf(s), { sizes, arCheck }));
   }, [session, state, sizes, arCheck, stateOf, update]);
+
+  // A page of an SIV here that waits in another set in "To enter" (one SIV photographed
+  // in two goes) comes into this set by itself, as on the tablet (pageJoin.js). Each
+  // missing page is asked about once while the set is open here.
+  const joinAsked = useRef(new Set());
+  useEffect(() => {
+    if (session._done || state.stillReading) return;
+    const wants = missingPageWants(session).filter((w) => !joinAsked.current.has(w.key));
+    if (!wants.length) return;
+    wants.forEach((w) => joinAsked.current.add(w.key));
+    (async () => {
+      const out = await joinWebPages(session, wants);
+      if (out?.joined.length && !ref.current._done) {
+        await update((s) => withJoinedPages(s, out.joined));
+        onChanged?.();
+      }
+    })().catch(() => {});
+  }, [session, state, update]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Each card held in its place while a person works on it (as on the tablet).
   const pagesSig = session.pages.map((p) => `${p.id}:${p.state}`).join(',');

@@ -35,8 +35,9 @@ import { listPrepared, loadPrepared, releasePrepared, removePrepared, takePrepar
 //                file went, or the server would not keep it). A photo taken here and
 //                sent is deleted from this device (keep_file false): the server has it,
 //                and the device that enters it downloads it. A photo the server took out
-//                of the set as a paper already entered is 'gone' too (why 'entered'), so
-//                the count below never includes it
+//                of the set as a paper already entered is 'gone' too (why 'entered'), and
+//                so is one that moved on to another set as a missing page of its SIV
+//                (why 'moved', joinMissingPages), so the count below never includes it
 //   closing      { how: 'entered'|'thrown', discard: [photo ids] } — a close not sent yet
 //   told_count   the photo count the server was last told (photoCount below)
 //   closed_elsewhere  the server refused a photo of this held set because another device
@@ -689,12 +690,12 @@ async function stillSending(key) {
  * count this device says (a photo added, or its first after opening the set) would be that
  * many too high, and every other device would list the set as still arriving for good.
  */
-async function stopCounting(key, photoIds) {
+async function stopCounting(key, photoIds, why = 'entered') {
   const gone = new Set(photoIds);
   const takenOut = (p) => p.state !== 'gone' && gone.has(p.photo_id);
   const rec = await loadRecord(key);
   if (!rec || !rec.photos.some(takenOut)) return;
-  await update(rec, (cur) => ({ ...cur, photos: cur.photos.map((p) => (takenOut(p) ? { ...p, state: 'gone', why: 'entered' } : p)) }));
+  await update(rec, (cur) => ({ ...cur, photos: cur.photos.map((p) => (takenOut(p) ? { ...p, state: 'gone', why } : p)) }));
   runPhotoSets().catch(() => {});
 }
 
@@ -739,6 +740,68 @@ export async function dropEnteredPapers(set, found, device = null) {
   } catch {
     return null;
   }
+}
+
+const JOIN_TIMEOUT_MS = 15_000;
+
+/**
+ * A page moved out of a set this device has a read session for (it held that set too):
+ * the page leaves that session, its file here with it, and the set's record stops
+ * counting it — the server's count already has. Its photo is not thrown away: it went
+ * on to the set asking. A session left with no page goes; its set closes by itself.
+ */
+async function pageLeftSet(fromKey, photoId) {
+  const s = await findSession(fromKey);
+  if (s) {
+    const pages = (s.pages || []).filter((pg) => pg.photo_id === photoId);
+    if (pages.length) {
+      for (const pg of pages) await io.removeFile(pg.photo?.path);
+      await forgetSecondReadings(pages.map((pg) => pg.id)).catch(() => {});
+      const left = (s.pages || []).filter((pg) => pg.photo_id !== photoId);
+      if (left.length) await saveSession({ ...s, pages: left, papers: (s.papers || []).filter((p) => p.entered || !p.pageIds?.some((id) => pages.some((pg) => pg.id === id))) });
+      else await removeSession(s.id);
+    }
+  }
+  await stopCounting(fromKey, [photoId], 'moved');
+}
+
+/**
+ * The pages this set's SIVs lack that wait in another set in "To enter" (one SIV
+ * photographed in two goes): the server moves each into this set (lib/photoSets.js
+ * joinPages) and each is downloaded here, as a page to read. Needs a connection; no
+ * answer, and nothing changes here (the next open brings a page that moved anyway).
+ * @param {object} session  the read session of the set
+ * @param {Array} wants     pageJoin.js missingPageWants
+ * @returns {Promise<{ joined: Array<{ page, move }>, moved: number, unread: number } | null>}
+ */
+export async function joinMissingPages(session, wants, device = null) {
+  const rec = await loadRecord(sessionSetKey(session));
+  const id = rec?.server_id || session?.set?.id;
+  if (!id || !wants.length || !io.online()) return null;
+  let out;
+  try {
+    out = await io.request(`/incoming/photo-sets/${id}/join-pages`, {
+      method: 'POST',
+      body: JSON.stringify({
+        device_key: device || await deviceKey(),
+        wants: wants.map((w) => ({ delivery_nos: w.delivery_nos, missing: w.missing, of: w.of })),
+      }),
+      timeoutMs: JOIN_TIMEOUT_MS,
+    });
+  } catch {
+    return null;
+  }
+  const moved = Array.isArray(out?.moved) ? out.moved : [];
+  const joined = [];
+  for (const m of moved) {
+    if (m?.from?.client_key) await pageLeftSet(m.from.client_key, m.photo_id).catch(() => {});
+    let photo;
+    try { photo = await download(m.photo_id); } catch { continue; } // the next open brings it (addMissing)
+    const [page] = addPhotos({ ...newSession(null), pages: [] }, [photo], 'set').pages;
+    joined.push({ page: { ...page, photo_id: m.photo_id }, move: m });
+  }
+  if (moved.length) runPhotoSets().catch(() => {});
+  return { joined, moved: moved.length, unread: Array.isArray(out?.unread) ? out.unread.length : 0 };
 }
 
 /**
