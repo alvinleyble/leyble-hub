@@ -12,7 +12,7 @@ import { __resetMemoryBackend } from '../src/offline/nativeStore.js';
 import { findSession, __setPhotoSetIo, deviceKey, joinMissingPages } from '../src/offline/photoSets.js';
 import { saveSession } from '../src/offline/paperPhotos.js';
 import { newSession, placePage, readWaiting, rebuild, reviewState } from '../src/pages/incoming/photo/photoSession.js';
-import { missingPageWants, withJoinedPages } from '../src/pages/incoming/photo/pageJoin.js';
+import { missingPageWants, stillMissing, withJoinedPages } from '../src/pages/incoming/photo/pageJoin.js';
 import {
   __clearWebSessions, __setWebSetIo, heldWebSession, joinWebPages, openWebSet, readWaitingWeb,
 } from '../src/pages/incoming/photo/web/webSets.js';
@@ -33,7 +33,7 @@ const READINGS = DOCS.map((d) => { const pg = placePage(d); return { kind: pg.ki
  * photo as the real one does: by its reading's Delivery No and page, never from a set
  * another device holds; a set left empty closes.
  */
-function fakeServer({ heldElsewhere = null } = {}) {
+function fakeServer({ heldElsewhere = null, noAnswer = false } = {}) {
   const sets = new Map([
     [1, { id: 1, client_key: 'set-1230', taken_at: AT_1230, holder: null, closed: false, photos: [101] }],
     [2, { id: 2, client_key: 'set-1231', taken_at: AT_1231, holder: null, closed: false, photos: [102] }],
@@ -78,6 +78,8 @@ function fakeServer({ heldElsewhere = null } = {}) {
             }
           }
         }
+        // The server moved it, but the answer never came back (the line dropped, or 15 s went by).
+        if (noAnswer) throw new TypeError('Failed to fetch');
         return { set: shape(target), moved, unread: [] };
       }
       m = /^\/incoming\/photos\/(\d+)\/reading$/.exec(path);
@@ -218,4 +220,35 @@ test('website: a set open on this page that gives its page loses it from its ses
   // …then the 12:30 photos: page 2 comes from the 12:31 ones, which this page also holds.
   await openOnWebsite(server, { key: 'set-1230', id: 1, arriving: false });
   assert.equal(heldWebSession('set-1231').pages.length, 0, 'its page left with the photo');
+});
+
+test('tablet: the move answered nothing (no answer in time) — the set as the server has it brings the page, and it leaves the other session here', async () => {
+  const server = fakeServer({ noAnswer: true });
+  tabletIo(server);
+  const dev = await deviceKey();
+  await server.request(`/incoming/photo-sets/2/hold`, { method: 'POST', body: JSON.stringify({ device_key: dev }) });
+  await tabletSession('set-1231', 2, 102, DOCS[1], AT_1231);
+  await server.request(`/incoming/photo-sets/1/hold`, { method: 'POST', body: JSON.stringify({ device_key: dev }) });
+  const a = await tabletSession('set-1230', 1, 101, DOCS[0], AT_1230);
+  const out = await joinMissingPages(a, missingPageWants(a));
+  assert.deepEqual(out.joined.map((j) => j.move.photo_id), [102], 'taken in from the set as the server has it');
+  assert.equal(await findSession('set-1231'), null, 'never counted again in the set it left');
+  let s = withJoinedPages(a, out.joined);
+  const io = { get: () => s, update: async (fn) => { s = fn(s); return s; } };
+  await readWaiting(io, { read: async () => DOCS[1] });
+  const st = reviewState(s);
+  assert.deepEqual(st.view[0].paper.pages.map((p) => p.n), [1, 2]);
+  assert.equal(joinedMark(st).text, 'A page joined from the other photos.');
+});
+
+test('a page still missing after an ask is asked about again; one that joined is not', async () => {
+  // Two SIVs here, each missing a page: the answer brought only SIV A's.
+  const [a1, a2] = DOCS;
+  const b = sivPages({ ...TRUCK.sivA, delivery_no: '800000777', pages: 2 }).map((p) => paperRead(p));
+  const pg = (doc, id) => ({ id, source: 'set', photo: { path: `/f/${id}.jpg` }, photo_id: Number(id.slice(1)), ...placePage(doc) });
+  const before = rebuild({ ...newSession(null), pages: [pg(a1, 'p1'), pg(b[0], 'p3')] });
+  const wants = missingPageWants(before);
+  assert.equal(wants.length, 2);
+  const after = rebuild({ ...before, pages: [...before.pages, pg(a2, 'p2')] });
+  assert.deepEqual(stillMissing(wants, after).map((w) => w.delivery_nos[0]), ['800000777']);
 });

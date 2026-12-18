@@ -216,6 +216,27 @@ describe('a missing page joined from another "To enter" set (routes)', () => {
     assert.deepEqual(after2.body.moved.map((m) => m.photo_id), second.photos);
   });
 
+  it('a set holding the whole SIV again (photographed twice) keeps its pages', async () => {
+    const no = nextNo();
+    const first = await setOf([{ no, page: 1, of: 2 }], { hold: 'dev-reviewing-1', minutesAgo: 1 });
+    const whole = await setOf([{ no, page: 1, of: 2 }, { no, page: 2, of: 2 }]);
+    const r = await join(first.id, [{ delivery_nos: [no], missing: [2], of: 2 }]);
+    assert.deepEqual(r.body.moved, []);
+    assert.deepEqual((await listed(whole.id)).photos.map((p) => p.id), whole.photos);
+  });
+
+  it('a photo the reader already answered (even unusably) is never named back to be read again', async () => {
+    const no = nextNo();
+    const first = await setOf([{ no, page: 1, of: 2 }], { hold: 'dev-reviewing-1', minutesAgo: 1 });
+    const other = await setOf([{ no, page: 2, of: 2 }], { read: false });
+    await db.query(
+      `INSERT INTO second_reader_calls (photo_id, reader, model, outcome, created_by) VALUES ($1, 'stand-in', 'stand-in', 'unusable', $2)`,
+      [other.photos[0], userId]);
+    const r = await join(first.id, [{ delivery_nos: [no], missing: [2], of: 2 }]);
+    assert.deepEqual(r.body.moved, []);
+    assert.ok(!r.body.unread.some((u) => u.photo_id === other.photos[0]), 'not paid for again');
+  });
+
   it('a set still arriving gives nothing', async () => {
     const no = nextNo();
     const first = await setOf([{ no, page: 1, of: 2 }], { hold: 'dev-reviewing-1', minutesAgo: 1 });

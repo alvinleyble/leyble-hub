@@ -290,15 +290,27 @@ export async function joinWebPages(session, wants, { read = readUnread } = {}) {
       await read(out.unread);
       out = await ask();
     }
-  } catch {
-    return null;
+  } catch (err) {
+    if (!notReached(err)) return null; // refused: nothing moved
+    // Asked and not answered: the server may still have moved a page. The set as the
+    // server has it now (its hold) says which photos came in.
+    try {
+      const held = await post(`/incoming/photo-sets/${session.set.id}/hold`, { device_key: await io.device() });
+      const have = new Set(session.pages.map((pg) => pg.photo_id));
+      const came = livePhotos(held?.set).filter((p) => !have.has(p.id));
+      if (!came.length) return null;
+      out = { set: held.set, moved: came.map((p) => ({ photo_id: p.id, page: null, from: null })), unread: [] };
+    } catch {
+      return null;
+    }
   }
   const moved = Array.isArray(out?.moved) ? out.moved : [];
   const kindOf = new Map((out?.set?.photos || []).map((p) => [p.id, p.kind]));
+  // A page that left another set open on this page leaves its session too.
   for (const m of moved) {
-    const from = m.from?.client_key ? sessions.get(m.from.client_key) : null;
-    if (from && !from._done) {
-      sessions.set(m.from.client_key, rebuild({ ...from, pages: from.pages.filter((pg) => pg.photo_id !== m.photo_id) }));
+    for (const [key, other] of sessions) {
+      if (key === session.set.key || other._done || !other.pages.some((pg) => pg.photo_id === m.photo_id)) continue;
+      sessions.set(key, rebuild({ ...other, pages: other.pages.filter((pg) => pg.photo_id !== m.photo_id) }));
     }
   }
   return {

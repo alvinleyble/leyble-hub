@@ -339,9 +339,13 @@ function joinWants(wants) {
  *
  * Refused (409 held) when another device holds this set, and once it is closed.
  *
- * `unread`: photos that could still be one of the pages, not read by the second reader
- * yet — from open sets taken within two days of this one; the device may ask for their
- * reading and ask again.
+ * `unread`: photos that could still be one of the pages, never sent to the second reader
+ * yet (one it already answered, even unusably, is not named again: it would be paid for
+ * again) — from open sets taken within two days of this one; the device may ask for
+ * their reading and ask again.
+ *
+ * A set that holds every page of the SIV (it was photographed whole again) gives none of
+ * them: the page would only be asked back when that set is opened.
  *
  * @param {object[]} wants  [{ delivery_nos: [..], missing: [n], of }]
  * @returns {Promise<{ set, moved: Array<{ photo_id, page, of, delivery_no, from: { id, client_key, taken_at, closed } }>,
@@ -364,6 +368,7 @@ async function joinPages(client, id, { device, userId, wants }) {
   const { rows } = await client.query(
     `SELECT p.id AS photo_id, p.kind, p.page_n, p.page_of, sp.set_id, os.client_key, os.taken_at, os.photo_count,
             (SELECT COUNT(*)::int FROM paper_photo_set_pages x WHERE x.set_id = os.id) AS in_set,
+            EXISTS (SELECT 1 FROM second_reader_calls a WHERE a.photo_id = p.id) AS asked,
             r.reading
        FROM paper_photo_sets os
        JOIN paper_photo_set_pages sp ON sp.set_id = os.id
@@ -381,18 +386,33 @@ async function joinPages(client, id, { device, userId, wants }) {
   // A set whose photos are not all in is left alone, as dropEntered leaves it.
   const candidates = rows.filter((r) => r.photo_count != null && r.in_set >= r.photo_count);
 
+  // Each read candidate as a page of an SIV: its Delivery No's key, its page and its "of".
+  const pageOf = (c) => {
+    const h = c.reading?.header || {};
+    return {
+      key: c.reading ? entered.deliveryNoKey(h.delivery_no) : null,
+      n: Number.isInteger(h.page?.n) ? h.page.n : c.page_n,
+      of: Number.isInteger(h.page?.of) ? h.page.of : c.page_of,
+    };
+  };
+  const sameSiv = (w, pg) => Boolean(pg.key) && w.keys.has(pg.key) && (!w.of || !pg.of || pg.of === w.of);
+  // A set that holds every page of the SIV (photographed whole again) keeps them: taking
+  // one would leave it short, and opening it would take the page back.
+  const wholeIn = (w, setId) => {
+    if (!w.of) return false;
+    const have = new Set(candidates.filter((c) => c.set_id === setId).map(pageOf).filter((pg) => sameSiv(w, pg)).map((pg) => pg.n));
+    for (let i = 1; i <= w.of; i += 1) if (!have.has(i)) return false;
+    return true;
+  };
+
   const chosen = [];
   const taken = new Set();
   for (const w of asked) {
     for (const n of w.missing) {
       const hit = candidates.find((c) => {
         if (taken.has(c.photo_id) || !c.reading) return false;
-        const h = c.reading.header || {};
-        const key = entered.deliveryNoKey(h.delivery_no);
-        if (!key || !w.keys.has(key)) return false;
-        const page = Number.isInteger(h.page?.n) ? h.page.n : c.page_n;
-        const of = Number.isInteger(h.page?.of) ? h.page.of : c.page_of;
-        return page === n && (!w.of || !of || of === w.of);
+        const pg = pageOf(c);
+        return sameSiv(w, pg) && pg.n === n && !wholeIn(w, c.set_id);
       });
       if (!hit) continue;
       taken.add(hit.photo_id);
@@ -463,7 +483,7 @@ async function joinPages(client, id, { device, userId, wants }) {
   const stillMissing = moved.length < asked.reduce((n, w) => n + w.missing.size, 0);
   const near = (at) => Math.abs(new Date(at).getTime() - new Date(s.taken_at).getTime()) <= UNREAD_WITHIN_MS;
   const unread = stillMissing
-    ? candidates.filter((c) => !c.reading && !found.has(c.photo_id) && near(c.taken_at)).slice(0, MAX_UNREAD)
+    ? candidates.filter((c) => !c.reading && !c.asked && !found.has(c.photo_id) && near(c.taken_at)).slice(0, MAX_UNREAD)
       .map((c) => ({ photo_id: c.photo_id, kind: c.kind }))
     : [];
   return { set: await getSet(client, id), moved, unread };

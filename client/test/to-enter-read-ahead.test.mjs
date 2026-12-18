@@ -423,6 +423,11 @@ test('the rule itself: one reading, a number put right, any mark, anything unrea
   assert.equal(found(clean, records).length, 1, 'both readers, the same in everything: it goes');
   assert.deepEqual(found(clean, records)[0].figures, paperFigures(clean.papers[0].form));
 
+  // A page joined from another set (pageJoin.js) is a plain note, nothing in doubt: it still goes.
+  const joined = { ...clean, joined: [{ pageId: pg.id, photoId: 41, n: 1, from: '2026-12-16T04:31:00.000Z' }] };
+  assert.ok(reviewState(joined, ctx).view[0].marks.some((m) => m.type === 'joined'));
+  assert.equal(found(joined, records).length, 1, 'a joined page does not keep an entered SIV in the set');
+
   // The second reading not in yet.
   const waiting = new Map([[pg.id, { ...records.get(pg.id), state: 'waiting', reading: null }]]);
   assert.equal(found(sessionWith([pg], waiting), waiting).length, 0, 'one reading only: it stays');

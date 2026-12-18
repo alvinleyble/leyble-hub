@@ -749,59 +749,80 @@ const JOIN_TIMEOUT_MS = 15_000;
  * the page leaves that session, its file here with it, and the set's record stops
  * counting it — the server's count already has. Its photo is not thrown away: it went
  * on to the set asking. A session left with no page goes; its set closes by itself.
+ * Looked for in every session here but the asking set's own, so it holds whichever set
+ * the photo came from.
  */
-async function pageLeftSet(fromKey, photoId) {
-  const s = await findSession(fromKey);
-  if (s) {
+async function pageLeftSet(photoId, askingKey) {
+  for (const s of await listSessions()) {
+    if (s._done || sessionSetKey(s) === askingKey) continue;
     const pages = (s.pages || []).filter((pg) => pg.photo_id === photoId);
-    if (pages.length) {
-      for (const pg of pages) await io.removeFile(pg.photo?.path);
-      await forgetSecondReadings(pages.map((pg) => pg.id)).catch(() => {});
-      const left = (s.pages || []).filter((pg) => pg.photo_id !== photoId);
-      if (left.length) await saveSession({ ...s, pages: left, papers: (s.papers || []).filter((p) => p.entered || !p.pageIds?.some((id) => pages.some((pg) => pg.id === id))) });
-      else await removeSession(s.id);
-    }
+    if (!pages.length) continue;
+    for (const pg of pages) await io.removeFile(pg.photo?.path);
+    await forgetSecondReadings(pages.map((pg) => pg.id)).catch(() => {});
+    const gone = new Set(pages.map((pg) => pg.id));
+    const left = (s.pages || []).filter((pg) => !gone.has(pg.id));
+    if (left.length) await saveSession({ ...s, pages: left, papers: (s.papers || []).filter((p) => p.entered || !p.pageIds?.some((id) => gone.has(id))) });
+    else await removeSession(s.id);
+    await stopCounting(sessionSetKey(s), [photoId], 'moved');
   }
-  await stopCounting(fromKey, [photoId], 'moved');
 }
 
 /**
  * The pages this set's SIVs lack that wait in another set in "To enter" (one SIV
  * photographed in two goes): the server moves each into this set (lib/photoSets.js
- * joinPages) and each is downloaded here, as a page to read. Needs a connection; no
- * answer, and nothing changes here (the next open brings a page that moved anyway).
+ * joinPages) and each is downloaded here, as a page to read. Needs a connection.
+ *
+ * Asked and not answered (the line dropped, or no answer in time), the server may still
+ * have moved a page: the set as the server has it now is read back (its hold), and any
+ * photo in it this session does not have is taken in the same way, so this device never
+ * goes on counting a page that left another of its sets.
  * @param {object} session  the read session of the set
  * @param {Array} wants     pageJoin.js missingPageWants
- * @returns {Promise<{ joined: Array<{ page, move }>, moved: number, unread: number } | null>}
+ * @returns {Promise<{ joined: Array<{ page, move }>, moved: number, unread: number } | null>} null: no answer
  */
 export async function joinMissingPages(session, wants, device = null) {
-  const rec = await loadRecord(sessionSetKey(session));
+  const key = sessionSetKey(session);
+  const rec = await loadRecord(key);
   const id = rec?.server_id || session?.set?.id;
   if (!id || !wants.length || !io.online()) return null;
-  let out;
+  const dev = device || await deviceKey();
+  let moved;
+  let unread = 0;
+  let answered = true;
   try {
-    out = await io.request(`/incoming/photo-sets/${id}/join-pages`, {
+    const out = await io.request(`/incoming/photo-sets/${id}/join-pages`, {
       method: 'POST',
-      body: JSON.stringify({
-        device_key: device || await deviceKey(),
-        wants: wants.map((w) => ({ delivery_nos: w.delivery_nos, missing: w.missing, of: w.of })),
-      }),
+      body: JSON.stringify({ device_key: dev, wants: wants.map((w) => ({ delivery_nos: w.delivery_nos, missing: w.missing, of: w.of })) }),
       timeoutMs: JOIN_TIMEOUT_MS,
     });
-  } catch {
-    return null;
+    moved = Array.isArray(out?.moved) ? out.moved : [];
+    unread = Array.isArray(out?.unread) ? out.unread.length : 0;
+  } catch (err) {
+    if (!offlineError(err)) return null; // refused: nothing moved
+    answered = false;
+    try {
+      const out = await io.request(`/incoming/photo-sets/${id}/hold`, { method: 'POST', body: JSON.stringify({ device_key: dev }) });
+      // Every photo this set already has here: a page's own, or one sent from here (its
+      // record, its second reading) — a photo just taken here is never taken in twice.
+      const now = await loadRecord(key);
+      const have = new Set([...await photoIdsOf(session.pages), ...(now?.photos || []).map((p) => p.photo_id)].filter(Boolean));
+      moved = (out?.set?.photos || []).filter((p) => !p.removed_at && !have.has(p.id))
+        .map((p) => ({ photo_id: p.id, page: null, from: null }));
+    } catch {
+      return null;
+    }
   }
-  const moved = Array.isArray(out?.moved) ? out.moved : [];
   const joined = [];
   for (const m of moved) {
-    if (m?.from?.client_key) await pageLeftSet(m.from.client_key, m.photo_id).catch(() => {});
+    await pageLeftSet(m.photo_id, key).catch(() => {});
     let photo;
     try { photo = await download(m.photo_id); } catch { continue; } // the next open brings it (addMissing)
     const [page] = addPhotos({ ...newSession(null), pages: [] }, [photo], 'set').pages;
     joined.push({ page: { ...page, photo_id: m.photo_id }, move: m });
   }
   if (moved.length) runPhotoSets().catch(() => {});
-  return { joined, moved: moved.length, unread: Array.isArray(out?.unread) ? out.unread.length : 0 };
+  if (!answered && !joined.length) return null;
+  return { joined, moved: moved.length, unread };
 }
 
 /**

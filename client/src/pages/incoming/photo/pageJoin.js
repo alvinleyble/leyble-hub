@@ -46,6 +46,16 @@ export function missingPageWants(session) {
   return out;
 }
 
+/**
+ * Of the wants just asked about, those still missing from the session as it is now —
+ * per want, never for the whole ask: one SIV's page may have joined while another's is
+ * still in a set not read yet or still arriving, and that one is asked about again.
+ */
+export function stillMissing(wants, session) {
+  const now = new Set(missingPageWants(session).map((w) => w.key));
+  return wants.filter((w) => now.has(w.key));
+}
+
 /** The wants as the server takes them. */
 export const wantsBody = (wants) => wants.map((w) => ({ delivery_nos: w.delivery_nos, missing: w.missing, of: w.of }));
 

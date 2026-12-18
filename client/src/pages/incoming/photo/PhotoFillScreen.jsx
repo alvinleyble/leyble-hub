@@ -31,7 +31,7 @@ import {
   closeSessionSet, dropEnteredPapers, dropLostSession, joinMissingPages, photosKeptForYears, runPhotoSets, sessionOffScreen,
   sessionOnScreen, stillHeld,
 } from '../../../offline/photoSets.js';
-import { missingPageWants, withJoinedPages } from './pageJoin.js';
+import { missingPageWants, stillMissing, withJoinedPages } from './pageJoin.js';
 import { cleanDuplicates, enteredRemovedWords } from './enteredDuplicates.js';
 import { isSmallPhoto, pickPhotos, photoSrc, readerAvailable, screenTurn, takePhoto } from './textReader.js';
 import { SivReviewCard } from './ReviewPaperCard.jsx';
@@ -316,39 +316,46 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   }, [session, state, seconds, dupFinder]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A page of an SIV here that waits in another set in "To enter" (one SIV photographed
-  // in two goes) comes into this set by itself (pageJoin.js; the server moves it). Each
-  // missing page is asked about once; while the other set is not read yet it is asked
-  // again a little later, as the devices read it ahead.
+  // in two goes) comes into this set by itself (pageJoin.js; the server moves it). A page
+  // still missing after the answer — the other set not read yet, or its photos still
+  // arriving — is asked about again a little later, a few times. Confirm, Finish and
+  // throwing the set away wait for a join under way (joinRun): the server may already
+  // have moved the page into this set.
   const joinAsked = useRef(new Set()); // want keys asked and not to be asked again yet
   const joinTries = useRef(new Map()); // want key → times asked
+  const joinRun = useRef(null);
   const [joinTick, setJoinTick] = useState(0);
   const joinTimers = useRef([]);
   useEffect(() => () => joinTimers.current.forEach(clearTimeout), []);
   useEffect(() => {
-    if (!session || !state || session._done || !session.set?.id || state.stillReading) return;
+    if (!session || !state || session._done || !session.set?.id || state.stillReading || joinRun.current) return;
     if (!checkIsOnline()) return;
     const wants = missingPageWants(session).filter((w) => !joinAsked.current.has(w.key));
     if (!wants.length) return;
     wants.forEach((w) => { joinAsked.current.add(w.key); joinTries.current.set(w.key, (joinTries.current.get(w.key) || 0) + 1); });
-    (async () => {
+    const run = (async () => {
       const out = await joinMissingPages(session, wants);
       if (out?.joined.length && ref.current && !ref.current._done) {
         await update((s) => withJoinedPages(s, out.joined), { now: true });
         onChanged?.();
       }
-      // Not answered, or the page may be among photos nobody has read yet: asked again soon.
-      const later = !out || (!out.moved && out.unread > 0);
-      if (later) {
-        joinTimers.current.push(setTimeout(() => {
-          let again = false;
-          for (const w of wants) {
-            if ((joinTries.current.get(w.key) || 0) < JOIN_TRIES) { joinAsked.current.delete(w.key); again = true; }
-          }
-          if (again) setJoinTick((n) => n + 1);
-        }, JOIN_AGAIN_MS));
-      }
+      if (!ref.current || ref.current._done) return;
+      const again = stillMissing(wants, ref.current).filter((w) => (joinTries.current.get(w.key) || 0) < JOIN_TRIES);
+      if (!again.length) return;
+      joinTimers.current.push(setTimeout(() => {
+        again.forEach((w) => joinAsked.current.delete(w.key));
+        setJoinTick((n) => n + 1);
+      }, JOIN_AGAIN_MS));
     })().catch(() => {});
+    joinRun.current = run;
+    run.finally(() => { if (joinRun.current === run) joinRun.current = null; setJoinTick((n) => n + 1); });
   }, [session, state, joinTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** Wait for a join under way; true when it brought a page in (the session changed under the tap). */
+  const joinSettled = async (s) => {
+    if (!joinRun.current) return false;
+    await joinRun.current;
+    return (ref.current?.pages?.length || 0) !== (s?.pages?.length || 0);
+  };
 
   // Where each card sits, sorted by its standing against the AR (placeByStanding). The
   // list sorts itself until a person changes something on the screen — a size chosen,
@@ -500,6 +507,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   };
 
   const doConfirm = async (s = ref.current) => {
+    if (await joinSettled(s)) return; // a page joined: it is read before anything is entered
     const st = reviewState(s, { truckloads, findDuplicate: dupFinder, arCheck });
     if (!st.canConfirm) return;
     setBusy(true);
@@ -571,6 +579,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   };
 
   const discardAll = async () => {
+    await joinSettled(ref.current);
     await closeSet(ref.current, 'thrown');
     onClose();
   };
@@ -578,6 +587,7 @@ export default function PhotoFillScreen({ sessionId = null, target = null, truck
   // Nothing left to enter: Finish closes the set, saying what it entered and what was
   // left out and why.
   const doFinish = async () => {
+    await joinSettled(ref.current);
     const s = ref.current;
     const st = reviewState(s, { truckloads, findDuplicate: dupFinder });
     if (!canFinish(s, st)) return;
