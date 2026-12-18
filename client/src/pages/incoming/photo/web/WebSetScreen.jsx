@@ -24,8 +24,10 @@ import PhotoViewer from '../PhotoViewer.jsx';
 import { arOnDevice, enteredMatchingAr, placeByStanding, takeMatchingReturns } from '../arStanding.js';
 import { DayMark, DiscardWords, ResultView, finishWords, leftOutWhy, matchedWords } from '../PhotoFillScreen.jsx';
 import {
-  askAgain, closeWebSet, dropWebSession, fetchWebPhoto, keepWebSession, maySayKind, readWaitingWeb, removeWebPage, sayKind, stillHeldWeb,
+  askAgain, closeWebSet, dropWebSession, fetchWebPhoto, joinWebPages, keepWebSession, maySayKind, readWaitingWeb, removeWebPage, sayKind,
+  stillHeldWeb,
 } from './webSets.js';
+import { missingPageWants, stillMissing, withJoinedPages } from '../pageJoin.js';
 import WebPhotoPane from './WebPhotoPane.jsx';
 
 // A "To enter" set on the website (ADR 0027 piece 3): each paper with its photo beside
@@ -36,6 +38,10 @@ import WebPhotoPane from './WebPhotoPane.jsx';
 // without a person's say, and no photo can be added. A page the server gave no reading
 // for opens as an empty form to type. Nothing is kept in the browser: every save goes to
 // the server at once, and one that does not get there says so.
+
+// A missing page not found yet in the other sets is asked about again this often, so many times.
+const JOIN_AGAIN_MS = 30_000;
+const JOIN_TRIES = 6;
 
 const SECTION = 'px-4 sm:px-6 py-5 border-b border-slate-300 bg-white';
 const SECTION_TITLE = 'text-sm font-bold text-slate-600 uppercase tracking-widest';
@@ -201,6 +207,46 @@ export default function WebSetScreen({ session: opened, truckloads = [], findDup
     update((s) => takeMatchingReturns(s, stateOf(s), { sizes, arCheck }));
   }, [session, state, sizes, arCheck, stateOf, update]);
 
+  // A page of an SIV here that waits in another set in "To enter" (one SIV photographed
+  // in two goes) comes into this set by itself, as on the tablet (pageJoin.js). A page
+  // still missing after the answer (the other set's photos still arriving) is asked
+  // about again a little later, a few times. Confirm, Finish and throwing the set away
+  // wait for a join under way (joinRun).
+  const joinAsked = useRef(new Set());
+  const joinTries = useRef(new Map());
+  const joinRun = useRef(null);
+  const [joinTick, setJoinTick] = useState(0);
+  const joinTimers = useRef([]);
+  useEffect(() => () => joinTimers.current.forEach(clearTimeout), []);
+  useEffect(() => {
+    if (session._done || state.stillReading || joinRun.current) return;
+    const wants = missingPageWants(session).filter((w) => !joinAsked.current.has(w.key));
+    if (!wants.length) return;
+    wants.forEach((w) => { joinAsked.current.add(w.key); joinTries.current.set(w.key, (joinTries.current.get(w.key) || 0) + 1); });
+    const run = (async () => {
+      const out = await joinWebPages(session, wants);
+      if (out?.joined.length && !ref.current._done) {
+        await update((s) => withJoinedPages(s, out.joined));
+        onChanged?.();
+      }
+      if (ref.current._done) return;
+      const again = stillMissing(wants, ref.current).filter((w) => (joinTries.current.get(w.key) || 0) < JOIN_TRIES);
+      if (!again.length) return;
+      joinTimers.current.push(setTimeout(() => {
+        again.forEach((w) => joinAsked.current.delete(w.key));
+        setJoinTick((n) => n + 1);
+      }, JOIN_AGAIN_MS));
+    })().catch(() => {});
+    joinRun.current = run;
+    run.finally(() => { if (joinRun.current === run) joinRun.current = null; setJoinTick((n) => n + 1); });
+  }, [session, state, update, joinTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** Wait for a join under way; true when it brought a page in (the session changed under the tap). */
+  const joinSettled = async (s) => {
+    if (!joinRun.current) return false;
+    await joinRun.current;
+    return ref.current.pages.length !== s.pages.length;
+  };
+
   // Each card held in its place while a person works on it (as on the tablet).
   const pagesSig = session.pages.map((p) => `${p.id}:${p.state}`).join(',');
   const enteredSig = session.papers.filter((p) => p.entered).map((p) => p.id).join(',');
@@ -295,6 +341,7 @@ export default function WebSetScreen({ session: opened, truckloads = [], findDup
   };
 
   const doConfirm = async (s = ref.current) => {
+    if (await joinSettled(s)) return; // a page joined: it is read before anything is entered
     const st = stateOf(s);
     if (!st.canConfirm) return;
     setBusy(true);
@@ -351,6 +398,7 @@ export default function WebSetScreen({ session: opened, truckloads = [], findDup
 
   const discardAll = async () => {
     try {
+      await joinSettled(ref.current);
       await closeSet(ref.current, 'thrown');
       await onChanged?.();
       onClose();
@@ -360,6 +408,7 @@ export default function WebSetScreen({ session: opened, truckloads = [], findDup
   };
 
   const doFinish = async () => {
+    await joinSettled(ref.current);
     const s = ref.current;
     const st = stateOf(s);
     if (!canFinish(s, st)) return;

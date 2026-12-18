@@ -83,7 +83,8 @@ export function cleanDuplicates(session, state, { findDuplicate, records }) {
     if (!siv || siv._unsynced || String(siv.id || '').startsWith('local-')) continue;
     if (p.second?.state !== 'both' || p.second.one) continue;
     if (p.known?.delivery_no) continue;
-    if (!v.marks.every((m) => m.type === 'duplicate')) continue;
+    // A page joined from another set (pageJoin.js) is a plain note, nothing in doubt.
+    if (!v.marks.every((m) => m.type === 'duplicate' || m.type === 'joined')) continue;
     if (!empty(p.unread) || !empty(p.differ) || !empty(p.agreed) || !empty(p.impossible) || !empty(p.concluded)) continue;
     if (!readersAgreeOnDeliveryNo(p, pages, records)) continue;
     const photoIds = p.pageIds.map(photoIdOf);
