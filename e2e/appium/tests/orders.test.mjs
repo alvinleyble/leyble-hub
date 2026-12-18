@@ -2,7 +2,9 @@
 
 import { withSession, assert } from '../helpers/driver.js';
 import { loginAs, navigateTo, showEverything } from '../helpers/auth.js';
-import { waitForTestId, clickTestId, allTestId, assertCount, waitForCountSettled, setInputValue } from '../helpers/ui.js';
+import {
+  waitForTestId, clickTestId, allTestId, assertCount, waitForCountSettled, setInputValue, clickFirstVisibleTestId,
+} from '../helpers/ui.js';
 
 withSession(async (driver) => {
   await loginAs(driver);
@@ -44,7 +46,7 @@ withSession(async (driver) => {
     await findRows(['in_transit', 'completed', 'done']);
   }
   assert(detailRows.length > 0, `at least one non-draft Orders tab has a row to open (found ${detailRows.length})`);
-  await detailRows[0].click();
+  await clickFirstVisibleTestId(driver, 'orders-row');
 
   await waitForTestId(driver, 'order-detail', { timeout: 20000 });
   assert(true, 'clicking a non-draft order row opened the order detail view');

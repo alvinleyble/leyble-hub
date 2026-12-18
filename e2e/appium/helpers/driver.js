@@ -4,7 +4,8 @@
 import { remote } from 'webdriverio';
 
 const APPIUM_HOSTNAME = 'localhost';
-const APPIUM_PORT = 4723;
+// APPIUM_PORT lets two runs on one machine each talk to their own Appium server.
+const APPIUM_PORT = Number(process.env.APPIUM_PORT) || 4723;
 const APPIUM_PATH = '/wd/hub';
 
 export function assert(cond, msg) {
@@ -16,7 +17,10 @@ export function assert(cond, msg) {
 // APK (appium:noReset) rather than reinstalling/wiping it, so a human poking at the same
 // device isn't disrupted. See README "Clean state matters" for why `pm clear` before a
 // run is still required.
-export async function createDriver({ udid } = {}) {
+//
+// With no `udid`, DEVICE_UDID picks the device, so any single-device suite can run on any
+// booted device; with neither, Appium's own default (--default-capabilities) decides.
+export async function createDriver({ udid = process.env.DEVICE_UDID || undefined } = {}) {
   return remote({
     hostname: APPIUM_HOSTNAME,
     port: APPIUM_PORT,

@@ -8,7 +8,9 @@
 
 import { withSession, assert } from '../helpers/driver.js';
 import { loginAs, navigateTo, showEverything } from '../helpers/auth.js';
-import { waitForTestId, clickTestId, allTestId, assertCount, waitForCountSettled } from '../helpers/ui.js';
+import {
+  waitForTestId, clickTestId, allTestId, assertCount, waitForCountSettled, textsOfTestId, clickFirstVisibleTestId,
+} from '../helpers/ui.js';
 
 // Since #153 every filter on this screen sits in a collapsed "Filters" panel behind one
 // button (SearchFilterBar). Each tab mounts its own bar, so the Activity tab's panel
@@ -39,15 +41,16 @@ withSession(async (driver) => {
   // 2. The action-type filter narrows the list — every visible row's action badge must
   // read "Restock" once that filter is selected. Restock entries come from Incoming
   // Supplies' auto-restock, a long-shipped, actively-used module (CLAUDE.md), so this is
-  // the action type most likely to be non-empty in any dev/QA database.
+  // the action type most likely to be non-empty in any dev/QA database. The badge's
+  // testid is on the phone card only, hidden on a wide tablet, so it is read by its
+  // textContent (helpers/ui.js textsOfTestId), which holds at every width.
   await openFiltersPanel(driver);
   const actionFilter = await waitForTestId(driver, 'audit-filter-action');
   await actionFilter.selectByAttribute('value', 'restock');
   await waitForCountSettled(driver, 'audit-row');
-  const badges = await allTestId(driver, 'audit-action-badge');
+  const badges = await textsOfTestId(driver, 'audit-action-badge');
   assert(badges.length > 0, `"Restock" filter narrows the Audit Log to at least one entry (found ${badges.length})`);
-  for (const badge of badges) {
-    const text = (await badge.getText()).trim();
+  for (const text of badges) {
     assert(text === 'Restock', `audit row action badge reads "Restock" under the Restock filter (got "${text}")`);
   }
 
@@ -62,7 +65,7 @@ withSession(async (driver) => {
 
   const orderLinks = await allTestId(driver, 'audit-order-ref-link');
   assert(orderLinks.length > 0, `Activity tab filtered to "Order" shows at least one order reference (found ${orderLinks.length})`);
-  await orderLinks[0].click();
+  await clickFirstVisibleTestId(driver, 'audit-order-ref-link');
 
   await waitForTestId(driver, 'order-detail', { timeout: 20000 });
   assert(true, 'clicking an audit activity order reference opened the order detail view');
