@@ -215,21 +215,25 @@ test('an SIV with no answer, entered again into a truckload it starts: the same 
     supplier_name: 'Coca-Cola', delivery_no: '0081234567', load_no: '55501', received_at: '2026-12-16',
     items: [{ product_id: 3, quantity_received: 40 }], truckload_key: truckloadKey, truckload_number: '55501',
   });
-  hub.lose = 1;
+  // An SIV's save asks once more by itself when its answer is lost (deliveries.js), so
+  // two lost answers are what reach the person as "No answer".
+  hub.lose = 2;
   await assert.rejects(() => logDeliveryLocalFirst(payload('tl-first'), { profileKey: 'owner@example.test', website: true }));
   const out = await logDeliveryLocalFirst(payload('tl-second'), { profileKey: 'owner@example.test', website: true });
   assert.equal(out.refused, undefined, 'not refused as a Delivery No already entered');
   assert.equal(out.synced, true);
-  assert.equal(hub.calls[1].body.request_key, hub.calls[0].body.request_key);
+  assert.equal(hub.calls.length, 3);
+  assert.equal(new Set(hub.calls.map((c) => c.body.request_key)).size, 1);
   assert.equal(hub.rows.length, 1);
   // Once the list shows that truckload as the server's, the try names it by id: still the same save.
   hub.calls.length = 0;
-  hub.lose = 1;
+  hub.lose = 2;
   const second = { ...payload('tl-x'), delivery_no: '0081234568' };
   await assert.rejects(() => logDeliveryLocalFirst(second, { profileKey: 'owner@example.test', website: true }));
   const { truckload_key: _k, truckload_number: _n, ...byId } = second;
   await logDeliveryLocalFirst({ ...byId, truckload_id: 900 }, { profileKey: 'owner@example.test', website: true });
-  assert.equal(hub.calls[1].body.request_key, hub.calls[0].body.request_key);
+  assert.equal(hub.calls.length, 3);
+  assert.equal(new Set(hub.calls.map((c) => c.body.request_key)).size, 1);
 });
 
 test('a PATCH carries no key and holds none (unchanged)', async () => {

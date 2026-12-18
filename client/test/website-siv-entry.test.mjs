@@ -19,7 +19,7 @@ import { __clearBackOfficeCache } from '../src/offline/backOfficeCache.js';
 import { __clearOutbox, listRecords } from '../src/offline/outbox.js';
 import { __resetIssuance, ensureStationRegistered } from '../src/offline/station.js';
 import { STATION_KEY } from '../src/offline/keys.js';
-import { logDeliveryLocalFirst } from '../src/offline/deliveries.js';
+import { SIV_SAVE_TIMEOUT_MS, logDeliveryLocalFirst } from '../src/offline/deliveries.js';
 import { listSessions } from '../src/offline/paperPhotos.js';
 import { __setPhotoSetIo, deviceKey } from '../src/offline/photoSets.js';
 import { __setSecondReadingIo } from '../src/offline/secondReadings.js';
@@ -89,7 +89,7 @@ function fakeServer() {
     };
   };
   const server = {
-    sets, photos, calls, sivs, online: true, hang: false, truckloads: [],
+    sets, photos, calls, sivs, online: true, hang: false, truckloads: [], saveTakesMs: 0, lostReplies: 0,
     /** A set a tablet took: one photo per `pages` entry ({ kind, reading, no_reading }). */
     addSet(pages, over = {}) {
       const s = { id: nextSet++, client_key: `set-${nextSet}`, taken_at: '2026-12-10T02:00:00.000Z', holder: null, pages: [], ...over };
@@ -173,12 +173,23 @@ function fakeServer() {
         return { set: shape(s), discarded: 0 };
       }
       if (p === '/incoming' && method === 'POST') {
-        if (sivs.some((x) => x.delivery_no === body.delivery_no)) {
-          throw err(409, { code: 'duplicate_delivery_no', error: `SIV ${body.delivery_no} is already entered.` });
+        // As the server does: a key it holds is answered with the SIV it saved.
+        let row = body.request_key && sivs.find((x) => x.request_key === body.request_key);
+        if (!row) {
+          if (sivs.some((x) => x.delivery_no === body.delivery_no)) {
+            throw err(409, { code: 'duplicate_delivery_no', error: `SIV ${body.delivery_no} is already entered.` });
+          }
+          row = { ...body, id: nextSiv++, truckload_id: 900 };
+          sivs.push(row);
+          for (const id of body.photo_ids || []) if (photos.has(id)) photos.get(id).delivery_id = row.id;
         }
-        const row = { ...body, id: nextSiv++, truckload_id: 900 };
-        sivs.push(row);
-        for (const id of body.photo_ids || []) if (photos.has(id)) photos.get(id).delivery_id = row.id;
+        // A slow save: the server finishes it, but the browser stopped waiting first
+        // (its deadline shorter than the save), or the answer was lost on the way.
+        const deadline = opts.timeoutMs ?? 5000;
+        if (deadline < server.saveTakesMs || server.lostReplies > 0) {
+          server.lostReplies = Math.max(0, server.lostReplies - 1);
+          throw Object.assign(new Error('aborted'), { name: 'AbortError', timedOut: true });
+        }
         return row;
       }
       throw err(404);
@@ -680,6 +691,117 @@ test('on screen: a set taken over by a tablet is never confirmed here', async ()
   assert.equal(server.sivs.length, 0);
   assert.match(view.container.textContent, /Josie took these photos over\. Nothing was entered here\./);
   view.unmount();
+});
+
+// ── An SIV save slower than the browser waits ─────────────────────────────────
+//
+// Production, Dec 18 2026: on the website, Confirm of a two-SIV and a four-SIV set each
+// showed its first SIV as "No answer from the server", then "Left out: Already entered"
+// and its photo as one to throw away. The server had saved every SIV, photo linked: the
+// first save of each set (which also makes the truckload) ran past the 5 seconds every
+// request got, the browser stopped waiting, and the list read back afterwards held the
+// SIV that save made, so the screen took it for one entered before.
+
+/** The entered SIVs as the Incoming list shows them, as production's did after Confirm. */
+function listEnteredSivs() {
+  Object.defineProperty(server, 'truckloads', {
+    configurable: true,
+    get: () => (server.sivs.length ? [{
+      id: 900, status: 'open', received_at: '2026-12-02',
+      sivs: server.sivs.map((x) => ({ id: x.id, delivery_no: x.delivery_no, created_at: '2026-12-18T00:26:53.000Z' })),
+    }] : []),
+  });
+}
+const twoSivSet = () => server.addSet([
+  { kind: 'siv', reading: SIV_B() }, ...SIV_A().map((reading) => ({ kind: 'siv', reading })),
+]);
+const sivPosts = () => server.calls.filter((c) => c.method === 'POST' && c.path === '/incoming');
+
+async function confirmSet(s) {
+  const { view, $ } = show();
+  await until(() => $('toenter-open'));
+  view.click($('toenter-open'));
+  await until(() => $('webset-confirm') && !$('webset-confirm').disabled);
+  view.click($('webset-confirm'));
+  await until(() => server.sets.get(s.id).closed_at || /No answer|Left out/.test(view.container.textContent));
+  await settle(80);
+  return { view, $ };
+}
+
+test('on screen: an SIV save slower than 5 seconds is waited for: every SIV entered, none left out, no photo thrown away', async () => {
+  listEnteredSivs();
+  server.saveTakesMs = 5500; // the first SIV of a set in production: 4.6 to 5 seconds and more
+  const s = twoSivSet();
+  const { view, $ } = await confirmSet(s);
+  assert.equal(server.sets.get(s.id).closed_how, 'entered', 'Confirm entered the set and closed it');
+  assert.deepEqual(server.sets.get(s.id).discard, [], 'no photo of the set is thrown away');
+  assert.equal(server.sivs.length, 2);
+  assert.equal(sivPosts().length, 2, 'each SIV sent once');
+  assert.ok(sivPosts().every((c) => c.opts.timeoutMs === SIV_SAVE_TIMEOUT_MS), 'an SIV save has its own deadline');
+  assert.equal($('webset-left-out'), null);
+  assert.doesNotMatch(view.container.textContent, /No answer|Left out|thrown away/);
+  view.unmount();
+});
+
+test('on screen: an SIV save whose answer is lost is asked again under its key: shown entered, never left out', async () => {
+  listEnteredSivs();
+  server.lostReplies = 1; // saved, and the answer never came
+  const s = twoSivSet();
+  const { view, $ } = await confirmSet(s);
+  assert.equal(server.sets.get(s.id).closed_how, 'entered');
+  assert.deepEqual(server.sets.get(s.id).discard, []);
+  assert.equal(server.sivs.length, 2, 'never entered twice');
+  const [first, again] = sivPosts();
+  assert.equal(again.body.delivery_no, first.body.delivery_no, 'the lost one is asked for again');
+  assert.equal(again.body.request_key, first.body.request_key, 'under the same key, which the server answers with what it saved');
+  // The result says what happened: both SIVs entered, on their truckload.
+  await until(() => /800000101/.test(view.container.textContent) && /800000102/.test(view.container.textContent));
+  assert.match(view.container.textContent, /SIV 800000102, 800000101|SIV 800000101, 800000102/);
+  assert.equal($('webset-left-out'), null);
+  assert.doesNotMatch(view.container.textContent, /No answer|Left out|thrown away/);
+  view.unmount();
+});
+
+test('on screen: no answer even when asked again: never "Left out"; Confirm again goes under its key and shows it entered', async () => {
+  listEnteredSivs();
+  server.lostReplies = 2; // the first SIV saved, and both answers lost
+  const s = twoSivSet();
+  const { view, $ } = await confirmSet(s);
+  await until(() => /No answer from the server/.test(view.container.textContent));
+  assert.equal(server.sivs.length, 2, 'the server holds both');
+  assert.equal(server.sets.get(s.id).closed_at, undefined, 'the set stays open');
+  assert.equal($('webset-left-out'), null, 'its own SIV on the list is not taken for one entered before');
+  assert.doesNotMatch(view.container.textContent, /Left out|thrown away/);
+
+  await until(() => $('webset-confirm') && !$('webset-confirm').disabled);
+  view.click($('webset-confirm'));
+  await until(() => server.sets.get(s.id).closed_at);
+  assert.equal(server.sets.get(s.id).closed_how, 'entered');
+  assert.deepEqual(server.sets.get(s.id).discard, []);
+  assert.equal(server.sivs.length, 2, 'never entered twice');
+  const posts = sivPosts();
+  assert.equal(posts.at(-1).body.request_key, posts[0].body.request_key, 'Confirm again under the first key');
+  assert.doesNotMatch(view.container.textContent, /No answer|Left out|thrown away/);
+  view.unmount();
+});
+
+test('an SIV save with no answer even when asked again says so; the server keeps one SIV; no connection is not asked again', async () => {
+  server.lostReplies = 2;
+  await assert.rejects(
+    () => logDeliveryLocalFirst(sivPayload(), { profileKey: 'tester', website: true }),
+    (err) => err.message === 'No answer from the server. Try again.',
+  );
+  assert.equal(sivPosts().length, 2);
+  assert.equal(server.sivs.length, 1, 'saved once');
+  // Save again (Try again): the same key, answered with the SIV saved.
+  const out = await logDeliveryLocalFirst(sivPayload(), { profileKey: 'tester', website: true });
+  assert.equal(out.synced, true);
+  assert.equal(server.sivs.length, 1);
+  assert.equal(new Set(sivPosts().map((c) => c.body.request_key)).size, 1);
+
+  server.online = false;
+  await assert.rejects(() => logDeliveryLocalFirst(sivPayload({ delivery_no: '0061002' }), { profileKey: 'tester', website: true }));
+  assert.equal(sivPosts().length, 4, 'nothing was sent, so it is not asked again');
 });
 
 // ── 7. The typed SIV, with no reference ───────────────────────────────────────
